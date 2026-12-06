@@ -1,3 +1,4 @@
+import { unwrapRecord } from '../../swsd/recordShape.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { GetLookupByIdInput } from '../../schemas/lookup.js';
@@ -108,8 +109,8 @@ function registerGetLookup<T extends Record<string, unknown>>(
         const { body } = await ctx.client.get<unknown>(
           `/${spec.collection}/${String(input.id)}.json`,
         );
-        const record = spec.map(body);
-        if (!record) {
+        const record = spec.map(unwrapRecord(body, spec.key));
+        if (!record || record.id !== input.id) {
           return toolError(
             `Could not parse ${spec.label} ${String(input.id)} response from SWSD.`,
             `Verify the id with swsd_list_${spec.collection}.`,
@@ -159,10 +160,9 @@ export function registerGetGroup(server: McpServer, ctx: ToolContext): void {
       'first to find the id.',
     output: GroupOutput,
     map: (raw) => {
-      const body = raw && typeof raw === 'object' && 'group' in raw ? raw.group : raw;
-      const group = toGroupSummary(body);
+      const group = toGroupSummary(raw);
       if (!group) return null;
-      const members = toGroupMembers(body);
+      const members = toGroupMembers(raw);
       return { ...group, member_count: members.length, members };
     },
   });
@@ -229,8 +229,7 @@ export function registerGetRole(server: McpServer, ctx: ToolContext): void {
       'Fetch one SWSD role by id. Returns name and description. Use swsd_list_roles first to find the id.',
     output: RoleOutput,
     map: (raw) => {
-      const body = raw && typeof raw === 'object' && 'role' in raw ? raw.role : raw;
-      const role = toRoleSummary(body);
+      const role = toRoleSummary(raw);
       return role ? { ...role } : null;
     },
   });

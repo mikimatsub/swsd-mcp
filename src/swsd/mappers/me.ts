@@ -1,3 +1,4 @@
+import { unwrapRecord } from '../recordShape.js';
 import type { UserMeRecord } from '../types.js';
 
 /**
@@ -11,10 +12,11 @@ import type { UserMeRecord } from '../types.js';
  * been observed to occasionally include null entries in array-of-int fields.
  */
 export function toUserMeRecord(
-  raw: unknown,
+  value: unknown,
   profile?: unknown,
 ): UserMeRecord | null {
-  if (!isPlainObject(raw)) return null;
+  const raw = unwrapRecord(value, 'user');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
 

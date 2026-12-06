@@ -115,8 +115,8 @@ describe('swsd_ticket_stats paging and filters', () => {
     const out = await stats({ assigned_to_group: 17 });
     expect(out.window).toEqual(window);
     expect(client.calls).toEqual([
-      { type: 'get', path: '/incidents.json', params: { created_from: window.from, created_to: window.to, assigned_to: 17, page: 1, per_page: 25 } },
-      { type: 'get', path: '/incidents.json', params: { updated_at: ['greater_than', window.from], updated_to: window.to, assigned_to: 17, page: 1, per_page: 25 } },
+      { type: 'get', path: '/incidents.json', params: { created_from: window.from, created_to: window.to, assigned_to_group: [17], page: 1, per_page: 25 } },
+      { type: 'get', path: '/incidents.json', params: { updated_from: window.from, updated_to: window.to, assigned_to_group: [17], page: 1, per_page: 25 } },
     ]);
   });
   it('normalizes offsets and date-only input; defaults from relative to an explicit to', async () => {
@@ -135,11 +135,11 @@ describe('swsd_ticket_stats paging and filters', () => {
   });
   it('continues a remaining scan, follows next_page, and stops at exhaustion', async () => {
     const get = vi.spyOn(client, 'get')
-      .mockResolvedValueOnce(page([row(1)], true, 3))
+      .mockResolvedValueOnce(page([row(1)], true, 2))
       .mockResolvedValueOnce(page([row(1), row(2)]))
       .mockResolvedValueOnce(page([row(3)]));
     const out = await stats({ per_page: 100, max_pages: 10 });
-    expect(get.mock.calls.map(c => c[1]?.page)).toEqual([1, 1, 3]);
+    expect(get.mock.calls.map(c => c[1]?.page)).toEqual([1, 1, 2]);
     expect(get.mock.calls.every(c => c[1]?.per_page === 100)).toBe(true);
     expect(out.scan).toEqual({ pages_scanned: 3, truncated: false });
     expect(out.totals.total).toBe(3);

@@ -36,10 +36,10 @@ interface ProfileMeta {
 const DESCRIPTIONS: Record<keyof typeof PROFILE_TOOLS, string> = {
   triage:
     'Read-heavy first-line support workflow including incident lookup, ' +
-    'comment reading, comment posting, and category/user lookups.',
+    'comment reading, comment posting, assigned tasks, and category/user lookups.',
   agent:
     'Full ticket-handler workflow: incident reads, writes (create / update / ' +
-    'assign / state-transition / link-solution), comment reads and writes ' +
+    'assign / state-transition / link-solution / link-records), assigned tasks, comment reads and writes ' +
     '(public, private, edit), all six lookup tools (categories, sites, ' +
     'departments, users, groups, roles), solution reads (search + get) for KB ' +
     'lookups while triaging, plus custom-field schema introspection and a ' +

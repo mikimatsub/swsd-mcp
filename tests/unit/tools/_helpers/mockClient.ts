@@ -246,3 +246,9 @@ export function getRegisteredTool(server: McpServer, name: string): RegisteredTo
   if (!t) throw new Error(`Tool ${name} not registered`);
   return t;
 }
+
+/** Recorded #257 user and personal-group projections, for tests with an explicit assignee. */
+export function seedPersonalGroup(client: FakeClient, email: string, groupId = 82): void {
+  client.setBodyForPath(path => path === '/users.json', [{ id: 54, email, group_ids: [groupId] }]);
+  client.setBodyForPath(path => path === `/groups/${groupId}.json`, { id: groupId, email, is_user: true });
+}

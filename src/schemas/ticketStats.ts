@@ -4,7 +4,7 @@ import { IsoDateOrDateTimeInput } from './limits.js';
 export const TicketStatsInput = z.object({
   from: IsoDateOrDateTimeInput.optional().describe('Inclusive window start. Date-only values mean UTC midnight. Defaults to seven days before to.'),
   to: IsoDateOrDateTimeInput.optional().describe('Exclusive window end. Date-only values mean UTC midnight. Defaults to now.'),
-  assigned_to_group: z.number().int().positive().optional().describe('Server-side assignment group ID.'),
+  assigned_to_group: z.number().int().positive().optional().describe('Group Assignment queue ID applied to both date scans.'),
   max_pages: z.number().int().min(1).max(10).default(5).describe('Total page budget shared by the created and updated scans (1-10).'),
   per_page: z.number().int().min(1).max(100).default(25).describe('Results per page (1-100), matching swsd_sla_risk.'),
 });

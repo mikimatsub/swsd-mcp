@@ -10,11 +10,15 @@ import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
-import { withTotalScope, type PaginationMeta } from '../../swsd/pagination.js';
+import { emptyPagination, withTotalScope, type PaginationMeta } from '../../swsd/pagination.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, sortByRisk } from '../../swsd/mappers/slaRisk.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
-import { applyDateAlias, passesUpdatedCutoff, planUpdatedFrom } from '../../utils/dateAliases.js';
+import { passesUpdatedCutoff } from '../../utils/dateAliases.js';
+import { planIncidentDates } from '../../utils/incidentDates.js';
+import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
+import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
+import { InputError } from '../../utils/idResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const UI_RESOURCE_URI = 'ui://swsd/sla-risk.html';
@@ -43,21 +47,18 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
     'swsd_sla_risk',
     {
       description:
-        'List open incidents ranked by SLA breach risk. Computes a risk level ' +
+        'Rank the scanned open incidents by SLA breach risk. Computes a risk level ' +
         'for each incident based on due_at and sla_violations: "breached" (overdue ' +
         'or has violations), "critical" (due within 4 hours), "warning" (due within ' +
         'at_risk_within_hours), "ok", or "no_due_date". Results are sorted with ' +
         'breached first (most overdue first), then by time-to-breach ascending, ' +
         'no_due_date last. Defaults to excluding Resolved and Closed states. ' +
-        'Limitation: incident list rows only normally include due_at. The ' +
-        'sla_violations[] array is only present on the long incident layout, so rows ' +
-        'are ranked primarily by due_at and violations are counted only when SWSD ' +
-        'happens to include them on the row. Use swsd_get_incident with ' +
-        'detail_level long for a complete per-incident SLA picture.',
+        'Group Assignment and verified personal assignee filters apply server-side. Use swsd_get_incident with ' +
+        'detail_level long for full per-incident SLA detail.',
       inputSchema: SlaRiskInput,
       outputSchema: z.object({
         incidents: z.array(SlaRiskIncidentOutput),
-        counts: z.record(z.string(), z.number().int()).describe('Count of incidents per risk level.'),
+        counts: z.record(z.string(), z.number().int()).describe('Count of returned incidents per risk level.'),
         now: z.string().describe('ISO timestamp used as the reference clock for risk computation.'),
         pagination: PaginationWithScopeOutput,
         applied_filters: z.record(z.string(), z.unknown()),
@@ -67,7 +68,10 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           unscanned_candidates_remain: z.boolean(),
           client_filter_applied: z.boolean(),
           pages_scanned: z.number().int(),
-          truncated: z.boolean().describe('True when candidate pages remain or max_results omitted scanned matches.'),
+          matches_scanned: z.number().int(),
+          earlier_pages_excluded: z.boolean(),
+          display_cap_applied: z.boolean(),
+          truncated: z.boolean().describe('True when earlier pages were skipped, later pages remain, or max_results omitted scanned matches.'),
         }),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
@@ -75,10 +79,15 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
     },
     async (rawInput) => {
       try {
-        const input = applyDateAlias(rawInput);
+        const input = rawInput;
         const now = new Date();
 
+        const updatedPlan = planIncidentDates(input, now);
+        const assigneeEmail = input.assignee_email?.trim().toLowerCase();
+        const assignee = assigneeEmail ? await resolvePersonalGroup(ctx.client, assigneeEmail) : undefined;
         const params: Record<string, unknown> = {
+          ...updatedPlan.params,
+          ...assignmentParams(input.assigned_to_group, assignee),
           page: input.page,
           per_page: input.per_page,
           sort_by: 'due_at',
@@ -86,40 +95,42 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         };
         if (input.states?.length) params.state = input.states;
         if (input.priorities?.length) params.priority = input.priorities;
-        if (input.assigned_to_group !== undefined) params.assigned_to = input.assigned_to_group;
         if (input.state_is_not?.length) params.state_is_not = input.state_is_not;
-        const updatedPlan = planUpdatedFrom(input.updated_from);
-        if (updatedPlan.upstream) params.updated_at = ['greater_than', updatedPlan.upstream];
-
-        const assigneeLower = input.assignee_email?.toLowerCase();
         const atRiskHours = input.at_risk_within_hours ?? 24;
         const includeNoDue = input.include_no_due_date ?? false;
-        const clientFilterApplied = assigneeLower !== undefined || !includeNoDue || updatedPlan.cutoffMs !== undefined;
+        const clientFilterApplied = assignee !== null && (!includeNoDue || updatedPlan.cutoffMs !== undefined);
         const kept: Array<NonNullable<ReturnType<typeof toIncidentSummary>> & ReturnType<typeof computeSlaRisk>> = [];
         const seen = new Set<number>();
-        let pagination: PaginationMeta;
+        const fallback = emptyPagination(input.page, input.per_page);
+        let pagination: PaginationMeta = fallback;
+        let unreadable = false;
         let page = input.page;
         let pagesScanned = 0;
         let candidatesScanned = 0;
-        do {
+        while (assignee !== null) {
           const response = await ctx.client.get<unknown>('/incidents.json', { ...params, page });
           pagination = response.pagination;
           const raw = requireListArray(response.body);
           pagesScanned++;
           candidatesScanned += raw.length;
           for (const row of raw) {
+            requireAssignmentScope(row, input.assigned_to_group, assignee);
             const inc = toIncidentSummary(row);
-            if (!inc || seen.has(inc.id)) continue;
+            if (!inc) { unreadable = true; continue; }
+            if (seen.has(inc.id)) continue;
             seen.add(inc.id);
-            if (assigneeLower !== undefined && inc.assignee_email?.toLowerCase() !== assigneeLower) continue;
             if (!passesUpdatedCutoff(inc.updated_at, updatedPlan.cutoffMs)) continue;
             const detail = toIncidentDetail(row);
             const risk = computeSlaRisk(inc.due_at, detail?.sla_violations ?? [], atRiskHours, now);
             if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, ...risk });
           }
+          if (!pagination.has_more || input.max_results === undefined || kept.length >= input.max_results ||
+            pagesScanned >= 10 || page >= 10_000) break;
+          if ((pagination.next_page ?? page + 1) !== page + 1) {
+            throw new InputError('SWSD returned discontinuous pagination during the SLA scan.');
+          }
           page++;
-        } while (input.max_results !== undefined && kept.length < input.max_results
-          && pagination.has_more && pagesScanned < 10 && page <= 10_000);
+        }
 
         const sorted = sortByRisk(kept);
 
@@ -133,16 +144,15 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           counts[item.risk] = (counts[item.risk] ?? 0) + 1;
         }
 
-        const applied_filters: Record<string, unknown> = {};
+        const applied_filters: Record<string, unknown> = { ...updatedPlan.dates };
         if (input.states?.length) applied_filters.states = input.states;
         if (input.state_is_not?.length) applied_filters.state_is_not = input.state_is_not;
         if (input.priorities?.length) applied_filters.priorities = input.priorities;
         if (input.assigned_to_group !== undefined) applied_filters.assigned_to_group = input.assigned_to_group;
-        if (input.assignee_email) applied_filters.assignee_email = input.assignee_email;
-        if (input.updated_from) applied_filters.updated_from = input.updated_from;
+        if (assigneeEmail) applied_filters.assignee_email = assigneeEmail;
 
         const hasAnyFilter = Object.keys(applied_filters).length > 0;
-        const truncated = pagination.has_more || capped.length < kept.length;
+        const truncated = assignee !== null && (input.page > 1 || pagination.has_more || capped.length < kept.length);
 
         const breachedCount = String(counts['breached'] ?? 0);
         const totalCount = String(capped.length);
@@ -171,8 +181,9 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
             })),
             counts,
             now: now.toISOString(),
-            pagination: withTotalScope(pagination, clientFilterApplied, hasAnyFilter, kept.length,
-              input.page === 1 && !pagination.has_more),
+            pagination: assignee === null ? fallback : withTotalScope(pagination, clientFilterApplied, hasAnyFilter, kept.length,
+              !unreadable && input.page === 1 && !pagination.has_more &&
+              (pagination.total === undefined || pagination.total === candidatesScanned)),
             applied_filters,
             scan: {
               candidates_scanned: candidatesScanned,
@@ -180,6 +191,9 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
               unscanned_candidates_remain: pagination.has_more,
               client_filter_applied: clientFilterApplied,
               pages_scanned: pagesScanned,
+              matches_scanned: kept.length,
+              earlier_pages_excluded: assignee !== null && input.page > 1,
+              display_cap_applied: capped.length < kept.length,
               truncated,
             },
           },

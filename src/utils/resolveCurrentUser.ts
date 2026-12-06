@@ -1,5 +1,6 @@
 import { decodeJwtPayload, getUserIdFromJwtClaims } from '../swsd/jwt.js';
 import { toUserMeRecord } from '../swsd/mappers/me.js';
+import { normalizedEmail, unwrapRecord } from '../swsd/recordShape.js';
 import type { SwsdClient } from '../swsd/client.js';
 import type { UserMeRecord } from '../swsd/types.js';
 
@@ -10,6 +11,7 @@ export interface ResolvedUser extends UserMeRecord {
 export interface ResolveCurrentUserResult {
   ok: true;
   me: ResolvedUser;
+  raw?: Record<string, unknown>;
 }
 
 export interface ResolveCurrentUserError {
@@ -40,9 +42,11 @@ export async function resolveCurrentUser(
     };
   }
   const usersResult = await client.get<unknown>(`/users/${String(userId)}.json`);
-  const me = toUserMeRecord(usersResult.body);
-  if (me === null || me.email === undefined) {
+  const raw = unwrapRecord(usersResult.body, 'user');
+  const me = toUserMeRecord(raw);
+  const email = normalizedEmail(me?.email);
+  if (me === null || me.id !== userId || !email) {
     return { ok: false, message: `Could not resolve email for user id ${String(userId)}.` };
   }
-  return { ok: true, me: { ...me, email: me.email } };
+  return { ok: true, me: { ...me, email }, raw };
 }

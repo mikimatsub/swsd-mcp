@@ -146,6 +146,9 @@ function render(): void {
     rowsEl.appendChild(renderRow(i));
   }
   emptyEl.hidden = filtered.length > 0;
+  emptyEl.textContent = pagination?.has_more
+    ? 'No matches on this page. More candidate pages are available.'
+    : 'No incidents match the current filter.';
 }
 
 /**
@@ -192,6 +195,14 @@ function renderRow(inc: Incident): HTMLTableRowElement {
           el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, [name]),
         ])
       : el('td', undefined, [name]);
+
+  const context = ([
+    ['group', 'Queue'], ['subcategory', 'Subcategory'], ['origin', 'Origin'], ['created_by_email', 'Creator'],
+  ] as const).flatMap(([key, label]) => {
+    const value = pickString(inc, key);
+    return value ? [label + ' ' + value] : [];
+  });
+  if (context.length) nameCell.appendChild(el('div', { class: 'incident-context' }, [context.join(' · ')]));
 
   return el('tr', undefined, [
     numberCell,

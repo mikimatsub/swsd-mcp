@@ -8,13 +8,14 @@ import {
   UpdateChangeInput,
   UpdateReleaseInput,
 } from '../../schemas/record.js';
-import { GetAssetInput, ListAssetsInput } from '../../schemas/asset.js';
+import { GetAssetInput, ListAssetsInput, ListHardwareAssetsInput } from '../../schemas/asset.js';
 import { EmailInput, MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS } from '../../schemas/limits.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
+import { unwrapRecord } from '../../swsd/recordShape.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import {
   buildLifecycleWritePayload,
@@ -68,6 +69,7 @@ interface RecordConfig {
   detailKey?: string;
   supportsLayout?: boolean;
   readRoot?: string;
+  hardwareSearch?: boolean;
   descriptionUse: string;
   write?: {
     root: string;
@@ -218,6 +220,7 @@ const READ_CONFIGS = {
     labelSingular: 'change',
     summaryKey: 'changes',
     detailKey: 'change',
+    readRoot: 'change',
     supportsLayout: true,
     descriptionUse: 'Use for change-management review and change planning.',
   },
@@ -229,6 +232,7 @@ const READ_CONFIGS = {
     labelSingular: 'release',
     summaryKey: 'releases',
     detailKey: 'release',
+    readRoot: 'release',
     supportsLayout: true,
     descriptionUse: 'Use for release-management planning and deployment review.',
   },
@@ -240,6 +244,8 @@ const READ_CONFIGS = {
     labelSingular: 'hardware asset',
     summaryKey: 'hardware_assets',
     detailKey: 'hardware_asset',
+    hardwareSearch: true,
+    readRoot: 'hardware',
     supportsLayout: true,
     descriptionUse: 'Use for ITAM hardware inventory lookup before incident/change work.',
     write: {
@@ -258,6 +264,7 @@ const READ_CONFIGS = {
     labelSingular: 'mobile device',
     summaryKey: 'mobile_devices',
     detailKey: 'mobile_device',
+    readRoot: 'mobile',
     descriptionUse: 'Use for mobile-device inventory lookup.',
     write: {
       root: 'mobile',
@@ -275,6 +282,7 @@ const READ_CONFIGS = {
     labelSingular: 'printer',
     summaryKey: 'printers',
     detailKey: 'printer',
+    readRoot: 'printer',
     descriptionUse: 'Use for printer inventory lookup.',
     write: {
       root: 'printer',
@@ -289,6 +297,7 @@ const READ_CONFIGS = {
     labelSingular: 'software asset',
     summaryKey: 'software_assets',
     detailKey: 'software_asset',
+    readRoot: 'software',
     descriptionUse: 'Use for software inventory and license context.',
   },
   otherAssets: {
@@ -299,6 +308,8 @@ const READ_CONFIGS = {
     labelSingular: 'other asset',
     summaryKey: 'other_assets',
     detailKey: 'other_asset',
+    supportsLayout: true,
+    readRoot: 'other_asset',
     descriptionUse: 'Use for non-hardware/non-software asset lookup.',
     write: {
       root: 'other_asset',
@@ -316,6 +327,7 @@ const READ_CONFIGS = {
     labelSingular: 'configuration item',
     summaryKey: 'configuration_items',
     detailKey: 'configuration_item',
+    readRoot: 'configuration_item',
     descriptionUse: 'Use for CMDB context and dependency review before changes.',
     write: {
       root: 'configuration_item',
@@ -333,6 +345,7 @@ const READ_CONFIGS = {
     labelSingular: 'contract',
     summaryKey: 'contracts',
     detailKey: 'contract',
+    readRoot: 'contract',
     supportsLayout: true,
     descriptionUse: 'Use for support, warranty, and procurement context.',
     write: {
@@ -351,6 +364,7 @@ const READ_CONFIGS = {
     labelSingular: 'purchase order',
     summaryKey: 'purchase_orders',
     detailKey: 'purchase_order',
+    readRoot: 'purchase_order',
     descriptionUse: 'Use for procurement context.',
     write: {
       root: 'purchase_order',
@@ -368,6 +382,7 @@ const READ_CONFIGS = {
     labelSingular: 'vendor',
     summaryKey: 'vendors',
     detailKey: 'vendor',
+    readRoot: 'vendor',
     descriptionUse: 'Use for vendor/contact lookup.',
     write: {
       root: 'vendor',
@@ -425,9 +440,7 @@ const CATALOG_ITEM_WRITE_CONFIG = {
 } satisfies RecordConfig;
 
 function readRecord(raw: unknown, root?: string): unknown {
-  return root && raw && typeof raw === 'object' && root in raw
-    ? (raw as Record<string, unknown>)[root]
-    : raw;
+  return root ? unwrapRecord(raw, root) : raw;
 }
 
 function pathJson(path: string): string {
@@ -448,8 +461,9 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
       description:
         `List SWSD ${cfg.labelPlural}. ${cfg.descriptionUse} Returns compact summaries` +
         (cfg.toolGet ? `; call ${cfg.toolGet} for full detail.` : '.') +
-        ' Only documented pagination/layout parameters are exposed for this endpoint.',
-      inputSchema: (cfg.supportsLayout ? ListRecordsInput : ListAssetsInput),
+        (cfg.hardwareSearch ? ' Search whole words across hardware fields with query. Use a trailing * for a prefix.' :
+          ' Only documented pagination/layout parameters are exposed for this endpoint.'),
+      inputSchema: cfg.hardwareSearch ? ListHardwareAssetsInput : cfg.supportsLayout ? ListRecordsInput : ListAssetsInput,
       outputSchema: z.object({
         [cfg.summaryKey]: z.array(GenericSummaryOutput),
         pagination: PaginationOutput,
@@ -458,10 +472,12 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
     },
     async (input) => {
       try {
+        const query = cfg.hardwareSearch && 'query' in input && typeof input.query === 'string' ? input.query.trim() : '';
         const params = {
           page: input.page,
           per_page: input.per_page,
           ...layoutParams(input.detail_level, cfg.supportsLayout),
+          ...(query ? { query } : {}),
         };
         const { body, pagination } = await ctx.client.get<unknown>(
           pathJson(cfg.collectionPath),
@@ -473,7 +489,7 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
           .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { [cfg.summaryKey]: records, pagination },
-          `Returned ${String(records.length)} ${cfg.labelPlural} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,
+          `Returned ${String(records.length)} ${cfg.labelPlural} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''} ).`,
         );
       } catch (err) {
         return mapSwsdError(err);

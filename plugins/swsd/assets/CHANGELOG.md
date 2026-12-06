@@ -7,8 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- List a person's assigned tasks across tickets, with parent record details.
+  Add problem, change, related incident, and hardware links while preserving
+  the ticket's existing links. (#262)
+- Set and clear ticket queues, set subcategories with their category, change
+  requesters, and add or remove CC recipients. List incidents by creator,
+  unassigned status, subcategory, origin, and a custom field. Search hardware
+  by whole words or a prefix. (#262)
+- Choose whether an incident search requires any word or all words. (#261)
+
+### Changed
+
+- When incident search text is combined with filters, apply the filters in
+  SolarWinds first, then check text on the fetched candidate page. The result
+  shows when the total counts candidates and when more pages are available. (#260)
+- Use SolarWinds user search for names and email addresses. Group, role, and
+  category search checks up to 2,000 directory rows and pages the exact matches. (#259)
+
 ### Fixed
 
+- Filter the Group Assignment queue separately from the assigned person.
+  Resolve individual assignees across pages and report lookup failures. (#257)
+- Send valid incident date ranges, use midnight UTC for relative day and week
+  cutoffs, and restore ticket statistics. (#258)
+- Respect SolarWinds pagination headers, preserve directory and record
+  results returned in documented wrappers, and check additional pages for
+  display-number lookups and warranty previews.
+- Use returned SLA violations in the work queue and classify deadlines before
+  rounding the display. Preserve the latest valid row in ticket statistics.
 - Refresh the Windows plugin and companion source candidate to 3.4.4 with the
   published 3.5.1 runtime, matching launcher path and bundled release notes.
 

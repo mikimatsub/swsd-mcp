@@ -44,3 +44,15 @@ describe('incident list count rendering', () => {
     expect(document.getElementById('title')?.textContent).toBe('Incidents (1 of 20)');
   });
 });
+
+it('renders compact incident context as text within the existing name cell', () => {
+  host.onResult({ incidents: [{ id: 1, name: 'Device request', group: '<b>Help Desk</b>', subcategory: 'Laptop',
+    origin: 'Portal', created_by_email: 'operator@example.test' }] });
+  const context = document.querySelector('#rows .incident-context');
+  expect(context?.textContent).toContain('<b>Help Desk</b>');
+  expect(context?.textContent).toContain('Laptop');
+  expect(context?.textContent).toContain('Portal');
+  expect(context?.textContent).toContain('operator@example.test');
+  expect(context?.querySelector('b')).toBeNull();
+  expect(document.querySelector('#rows tr')?.children).toHaveLength(6);
+});

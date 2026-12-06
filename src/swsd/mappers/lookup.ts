@@ -1,3 +1,4 @@
+import { unwrapRecord } from '../recordShape.js';
 import type {
   CategorySummary,
   UserSummary,
@@ -7,8 +8,9 @@ import type {
   RoleSummary,
 } from '../types.js';
 
-export function toCategorySummary(raw: unknown): CategorySummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toCategorySummary(value: unknown): CategorySummary | null {
+  const raw = unwrapRecord(value, 'category');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return {
@@ -25,8 +27,9 @@ export function toCategorySummary(raw: unknown): CategorySummary | null {
   };
 }
 
-export function toUserSummary(raw: unknown): UserSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toUserSummary(value: unknown): UserSummary | null {
+  const raw = unwrapRecord(value, 'user');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return {
@@ -43,8 +46,9 @@ export function toUserSummary(raw: unknown): UserSummary | null {
   };
 }
 
-export function toGroupSummary(raw: unknown): GroupSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toGroupSummary(value: unknown): GroupSummary | null {
+  const raw = unwrapRecord(value, 'group');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return {
@@ -56,8 +60,9 @@ export function toGroupSummary(raw: unknown): GroupSummary | null {
   };
 }
 
-export function toSiteSummary(raw: unknown): SiteSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toSiteSummary(value: unknown): SiteSummary | null {
+  const raw = unwrapRecord(value, 'site');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return {
@@ -69,8 +74,9 @@ export function toSiteSummary(raw: unknown): SiteSummary | null {
   };
 }
 
-export function toDepartmentSummary(raw: unknown): DepartmentSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toDepartmentSummary(value: unknown): DepartmentSummary | null {
+  const raw = unwrapRecord(value, 'department');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return {
@@ -80,8 +86,9 @@ export function toDepartmentSummary(raw: unknown): DepartmentSummary | null {
   };
 }
 
-export function toRoleSummary(raw: unknown): RoleSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toRoleSummary(value: unknown): RoleSummary | null {
+  const raw = unwrapRecord(value, 'role');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return {

@@ -93,7 +93,7 @@
   },
   {
     "name": "swsd_assign_incident",
-    "description": "Assign an SWSD incident to an agent by email. Safer wrapper around swsd_update_incident — narrows the agent decision surface to \"who gets this ticket.\" Use swsd_list_users with available_for_assignment_only=true to find valid assignees first. WRITE — does not retry on transient failure.",
+    "description": "Assign an SWSD incident to an agent by email, set or clear its Group Assignment queue, or do both. Use the exact group name, or an empty group_name to clear the queue. Use swsd_list_users with available_for_assignment_only=true to find valid assignees. WRITE.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
@@ -106,7 +106,7 @@
     ],
     "area": "Incidents",
     "friendly": "Assign incident",
-    "short": "Assign an SWSD incident to an agent by email",
+    "short": "Assign an SWSD incident to an agent by email, set or clear its Group Assignment queue,…",
     "kind": "edit",
     "example": "Assign incident in SWSD"
   },
@@ -293,7 +293,7 @@
   },
   {
     "name": "swsd_create_incident",
-    "description": "Create a new SWSD incident. Required: `name`. Strongly recommended: `description`, `requester_email`, `priority`, `category_name`. The created incident's ID is returned for follow-up calls (swsd_assign_incident, swsd_add_incident_comment, etc.). WRITE — does not retry on transient failure; the agent should verify with swsd_get_incident before retrying. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]` — call swsd_describe_custom_fields first to discover field names and (for Dropdowns) allowed values. Validated for Text, Dropdown, Number, Checkbox, and Date types.",
+    "description": "Create a new SWSD incident. Required: `name`. Strongly recommended: `description`, `requester_email`, `priority`, `category_name`. The created incident's ID is returned for follow-up calls (swsd_assign_incident, swsd_add_incident_comment, etc.). Set Group Assignment with group_name, pair subcategory_name with category_name, and use cc for initial recipients. WRITE — does not retry on transient failure; the agent should verify with swsd_get_incident before retrying. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]` — call swsd_describe_custom_fields first to discover field names and (for Dropdowns) allowed values. Validated for Text, Dropdown, Number, Checkbox, and Date types.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -1252,7 +1252,7 @@
   },
   {
     "name": "swsd_get_other_asset",
-    "description": "Fetch one SWSD other asset by internal id. Returns the upstream detail payload defensively parsed as a JSON object.",
+    "description": "Fetch one SWSD other asset by internal id. Pass detail_level: \"long\" for SWSD layout=long extras. Returns the upstream detail payload defensively parsed as a JSON object.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1518,8 +1518,27 @@
     "example": "Health check in SWSD"
   },
   {
+    "name": "swsd_link_records_to_incident",
+    "description": "Add a problem, changes, related incidents or hardware to an incident while preserving existing links. Supply at least one collection. A different existing problem blocks the edit. Supports write-mode dry run. WRITE.",
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "profiles": [
+      "agent",
+      "operations"
+    ],
+    "area": "Incidents",
+    "friendly": "Link records to incident",
+    "short": "Add record links to a ticket while preserving existing links",
+    "kind": "edit",
+    "example": "Link change 264 to incident 60310"
+  },
+  {
     "name": "swsd_link_solution_to_incident",
-    "description": "Attach a knowledge-base solution to an incident. Fetches the incident first, reads its existing linked solutions, appends the new one (preserving others), then PUTs with `solution_ids` (the SWSD write shape — distinct from the read shape `solutions`). Idempotent — if the solution is already linked, returns success without modifying the record. WRITE — does not retry on transient failure.",
+    "description": "Attach a knowledge-base solution to an incident while preserving existing solutions. If the solution is already linked, returns success without modifying the record. WRITE.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -1532,7 +1551,7 @@
     ],
     "area": "Incidents",
     "friendly": "Link solution to incident",
-    "short": "Attach a knowledge-base solution to an incident",
+    "short": "Attach a knowledge-base solution to an incident while preserving existing solutions",
     "kind": "edit",
     "example": "Link solution to incident in SWSD"
   },
@@ -1559,7 +1578,7 @@
   },
   {
     "name": "swsd_list_categories",
-    "description": "List SWSD incident/solution categories. Returns id, name, parent_id, immediate children, and default_assignee_id. Categories form a hierarchy (parent_id links). Use this to validate category_name before swsd_create_incident or swsd_update_incident.",
+    "description": "List SWSD incident/solution categories. Returns id, name, parent_id, immediate children, and default_assignee_id. Categories form a hierarchy (parent_id links). Use this to validate category_name before swsd_create_incident or swsd_update_incident. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1671,7 +1690,7 @@
   },
   {
     "name": "swsd_list_groups",
-    "description": "List SWSD groups (assignment teams). Returns id, name, description, disabled, member_count. Useful for understanding team structure when triaging tickets.",
+    "description": "List SWSD groups (assignment teams). Returns id, name, description, disabled, member_count. Useful for understanding team structure when triaging tickets. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1690,7 +1709,7 @@
   },
   {
     "name": "swsd_list_hardware_assets",
-    "description": "List SWSD hardware assets. Use for ITAM hardware inventory lookup before incident/change work. Returns compact summaries; call swsd_get_hardware_asset for full detail. Only documented pagination/layout parameters are exposed for this endpoint.",
+    "description": "List SWSD hardware assets. Use for ITAM hardware inventory lookup before incident/change work. Returns compact summaries; call swsd_get_hardware_asset for full detail. Search whole words across hardware fields with query. Use a trailing * for a prefix.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1708,7 +1727,7 @@
   },
   {
     "name": "swsd_list_hardware_warranties",
-    "description": "List warranties for an SWSD hardware asset by internal hardware_id.",
+    "description": "List a page of warranties for an SWSD hardware asset by internal hardware_id.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1720,7 +1739,7 @@
     ],
     "area": "Assets & CMDB",
     "friendly": "List hardware warranties",
-    "short": "List warranties for an SWSD hardware asset by internal hardware_id",
+    "short": "List a page of warranties for an SWSD hardware asset by internal hardware_id",
     "kind": "read",
     "example": "List hardware warranties in SWSD"
   },
@@ -1766,7 +1785,7 @@
   },
   {
     "name": "swsd_list_incidents",
-    "description": "List SWSD incidents with structured filters and pagination. Returns compact summaries (id, name, state, priority, assignee_email, requester_email, category, updated_at) — call swsd_get_incident for the full detail of any one row. Filters use SWSD repeated-key array semantics (multiple values within a filter are OR-ed). requester_email is resolved through the requester directory and filtered server-side with requested_by. Unknown requesters return zero matches; lookup failures are errors. assignee_email and exact updated_from time cutoffs are applied to the fetched page. Counts explicitly identify their scope.",
+    "description": "List SWSD incidents with compact summaries, structured filters and pagination. Group Assignment, assignee, requester and creator scopes are applied server-side. Unknown identities return zero matches and lookup failures return an error. Text alone uses native SWSD search. With filters, text is matched on the fetched candidate page against title, description and number. Exact updated cutoffs, unassigned, subcategory, origin and custom field filters also check only the fetched page. A candidate page can have zero matches and still have a next page. Use swsd_get_incident for full ticket details.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1805,7 +1824,7 @@
   },
   {
     "name": "swsd_list_my_incidents",
-    "description": "List incidents for the authenticated user. role=assignee (default) filters the fetched page by assignee; role=requester resolves your requester ID and filters all pages server-side. For group scope use swsd_list_incidents with assigned_to_group=<group_id>. Lookup failures are errors, and totals identify whether they count filtered matches or upstream candidates.",
+    "description": "List incidents for the authenticated user. role=assignee resolves your verified personal group and role=requester resolves your requester record. Both apply scope across all SWSD pages. Use assigned_to_group to add a Group Assignment queue. Text matches title, description and number on the fetched candidate page. A candidate page can have zero matches and still have a next page.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1976,7 +1995,7 @@
   },
   {
     "name": "swsd_list_roles",
-    "description": "List SWSD roles (permission profiles). Returns id, name, description. Useful for understanding what users can do in SWSD when triaging permission-related tickets.",
+    "description": "List SWSD roles (permission profiles). Returns id, name, description. Useful for understanding what users can do in SWSD when triaging permission-related tickets. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2031,6 +2050,26 @@
     "example": "List software assets in SWSD"
   },
   {
+    "name": "swsd_list_tasks",
+    "description": "List tasks assigned to a specified person across SWSD tickets. Resolves their verified personal group and can filter by task states. Returns a compact parent record when SWSD supplies one.",
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "profiles": [
+      "triage",
+      "agent",
+      "operations"
+    ],
+    "area": "Comments & tasks",
+    "friendly": "List tasks",
+    "short": "Find a person’s assigned tasks across tickets",
+    "kind": "read",
+    "example": "Show assigned tasks for alex@example.com"
+  },
+  {
     "name": "swsd_list_time_tracks",
     "description": "List SWSD time entries for an incident, problem, change, or release. Use this before adding/updating time when you need existing work-log context.",
     "annotations": {
@@ -2051,7 +2090,7 @@
   },
   {
     "name": "swsd_list_users",
-    "description": "List SWSD users. Returns id, name, email, disabled, available_for_assignment, role, site, department, title. Set `available_for_assignment_only: true` to find valid assignees for swsd_assign_incident. Set `email` to look up one user exactly.",
+    "description": "List SWSD users. Returns id, name, email, disabled, available_for_assignment, role, site, department, title. Set `available_for_assignment_only: true` to find valid assignees for swsd_assign_incident on the fetched page. Set email to look up an exact address. Text search uses SWSD unless combined with exact email, in which case it checks the fetched page.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2109,7 +2148,7 @@
   },
   {
     "name": "swsd_my_queue",
-    "description": "Work-queue view for the authenticated user (or a given assignee/group). Defaults to open incidents assigned to you, sorted by due_at ascending. Each row includes a computed SLA risk level for at-a-glance triage. Supports assignee_email override (client-side filter), assigned_to_group (server-side), states/priorities filters, and sort_by options.",
+    "description": "Work-queue view for the authenticated user (or a given assignee/group). Defaults to open incidents assigned to you, sorted by due_at ascending. Each row includes a computed SLA risk level for at-a-glance triage. Supports assignee_email override (verified personal group), assigned_to_group (Group Assignment queue), states/priorities filters, and sort_by options.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2167,7 +2206,7 @@
   },
   {
     "name": "swsd_sla_risk",
-    "description": "List open incidents ranked by SLA breach risk. Computes a risk level for each incident based on due_at and sla_violations: \"breached\" (overdue or has violations), \"critical\" (due within 4 hours), \"warning\" (due within at_risk_within_hours), \"ok\", or \"no_due_date\". Results are sorted with breached first (most overdue first), then by time-to-breach ascending, no_due_date last. Defaults to excluding Resolved and Closed states. Limitation: incident list rows only normally include due_at. The sla_violations[] array is only present on the long incident layout, so rows are ranked primarily by due_at and violations are counted only when SWSD happens to include them on the row. Use swsd_get_incident with detail_level long for a complete per-incident SLA picture.",
+    "description": "Rank the scanned open incidents by SLA breach risk. Computes a risk level for each incident based on due_at and sla_violations: \"breached\" (overdue or has violations), \"critical\" (due within 4 hours), \"warning\" (due within at_risk_within_hours), \"ok\", or \"no_due_date\". Results are sorted with breached first (most overdue first), then by time-to-breach ascending, no_due_date last. Defaults to excluding Resolved and Closed states. Group Assignment and verified personal assignee filters apply server-side. Use swsd_get_incident with detail_level long for full per-incident SLA detail.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2181,7 +2220,7 @@
     ],
     "area": "Incidents",
     "friendly": "SLA risk",
-    "short": "List open incidents ranked by SLA breach risk",
+    "short": "Rank the scanned open incidents by SLA breach risk",
     "kind": "read",
     "example": "Which tickets are about to breach SLA today?"
   },
@@ -2406,7 +2445,7 @@
   },
   {
     "name": "swsd_update_incident",
-    "description": "Update an existing SWSD incident. Pass `id` and any fields to change. Only fields you provide are sent — others stay as-is. For state transitions prefer swsd_update_incident_state (safer wrapper); for assignment prefer swsd_assign_incident; for comments use swsd_add_incident_comment. WRITE — does not retry on transient failure. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]` — call swsd_describe_custom_fields first to discover field names and (for Dropdowns) allowed values. Validated for Text, Dropdown, Number, Checkbox, and Date types.",
+    "description": "Update an existing SWSD incident. Pass `id` and any fields to change. Only fields you provide are sent — others stay as-is. For state transitions prefer swsd_update_incident_state (safer wrapper); for assignment prefer swsd_assign_incident; for comments use swsd_add_incident_comment. Set Group Assignment with group_name, pair subcategory_name with category_name, and manage CC with cc and cc_remove. WRITE. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]` — call swsd_describe_custom_fields first to discover field names and (for Dropdowns) allowed values. Validated for Text, Dropdown, Number, Checkbox, and Date types.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,

@@ -149,6 +149,25 @@ async function connect(tools: string, extras = '', vars: Record<string, string> 
 }
 
 describe('custom tool registration over MCP', () => {
+  it.each([
+    ['swsd_list_tasks', true, ['triage', 'agent', 'operations']],
+    ['swsd_link_records_to_incident', false, ['agent', 'operations']],
+  ] as const)('exposes %s only in its intended profiles and explicit custom selection', async (name, readOnlyHint, profiles) => {
+    expect(Object.entries(PROFILE_TOOLS)
+      .filter(([, names]) => (names as readonly string[]).includes(name)).map(([profile]) => profile)).toEqual(profiles);
+    const selection = file({ ...fileProfile, tools: [name] });
+    for (const vars of [{ SWSD_TOOLS: name }, { SWSD_PROFILE_FILE: selection }]) {
+      const session = await connect('', '', vars);
+      try {
+        const tools = (await session.client.listTools()).tools;
+        expect(tools.map(tool => tool.name)).toEqual([name]);
+        expect(tools[0]?.annotations).toMatchObject({
+          readOnlyHint, destructiveHint: false, openWorldHint: true, idempotentHint: true,
+        });
+      } finally { await session.close(); }
+    }
+  });
+
   it('only lists selected tools and reports the custom profile with actual counts', async () => {
     const session = await connect('swsd_get_server_info,swsd_get_me');
     try {
@@ -172,7 +191,7 @@ describe('custom tool registration over MCP', () => {
       const env = fresh.parse({ SWSD_PROFILE: profile });
       const enabledTools: string[] = [];
       registerTools(new McpServer({ name: 'synthetic', version: '0' }), { env, profile: env.SWSD_PROFILE, client: makeFakeClient(), enabledTools, token: '' });
-      expect(enabledTools).toHaveLength(146);
+      expect(enabledTools).toHaveLength(148);
       expect(new Set(enabledTools)).toEqual(new Set(PROFILE_TOOLS.operations));
       expect(enabledTools).toContain('swsd_create_solution');
       expect(enabledTools).toContain('swsd_update_solution');

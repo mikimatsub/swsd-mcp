@@ -109,3 +109,10 @@ td a:hover {
   font-style: italic;
   padding: 1rem 0;
 }
+
+.incident-context {
+  color: var(--fg-muted);
+  font-size: 0.8rem;
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+}

@@ -29,10 +29,10 @@ export const SlaRiskInput = z.object({
     .int()
     .positive()
     .optional()
-    .describe('Filter to incidents assigned to this group ID (server-side).'),
+    .describe('Filter by the Group Assignment queue ID.'),
   assignee_email: EmailInput
     .optional()
-    .describe('Client-side case-insensitive filter on assignee email (SWSD ignores it server-side).'),
+    .describe('Filter server-side by the verified personal group for this email.'),
   updated_within: RelativeTimeAliasInput
     .optional()
     .describe(RELATIVE_TIME_DESCRIPTION),
@@ -56,7 +56,7 @@ export const SlaRiskInput = z.object({
     .min(1)
     .max(100)
     .default(25)
-    .describe('Results per page (1-100). SWSD caps at 100.'),
+    .describe('Requested results per page (1-100).'),
   page: z
     .number()
     .int()
@@ -70,7 +70,7 @@ export const SlaRiskInput = z.object({
     .min(1)
     .max(1000)
     .optional()
-    .describe('Cap returned incidents while scanning up to 10 pages from page (also bounded by page 10000). Stops when enough matches are found; ranks the scanned matches only. scan.truncated reports omitted matches or remaining pages. Without this option, scans one page.'),
+    .describe('Cap returned incidents while scanning up to 10 pages from page (also bounded by page 10000). Stops when enough matches are found; ranks the scanned matches only. scan.truncated reports omitted matches, skipped earlier pages or remaining pages. Without this option, scans one page.'),
 });
 
 export type SlaRiskInput = z.infer<typeof SlaRiskInput>;

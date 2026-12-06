@@ -52,6 +52,11 @@ export interface Payload {
   incidents: RiskIncident[];
   counts?: Record<string, number>;
   now?: string;
+  scan?: {
+    earlier_pages_excluded?: boolean;
+    unscanned_candidates_remain?: boolean;
+    display_cap_applied?: boolean;
+  };
 }
 
 /**
@@ -121,15 +126,20 @@ export function renderPayload(
 ): void {
   const incidents = Array.isArray(data?.incidents) ? data.incidents : [];
   const counts = data?.counts ?? {};
-  renderTitle(target.title, incidents.length);
+  renderTitle(target.title, incidents.length, data?.scan);
   renderChips(target.chips, counts);
   renderRows(target.rows, incidents);
   if (target.empty) target.empty.hidden = incidents.length > 0;
 }
 
-export function renderTitle(titleEl: HTMLElement | null, shown: number): void {
+export function renderTitle(titleEl: HTMLElement | null, shown: number, scan?: Payload['scan']): void {
   if (!titleEl) return;
-  titleEl.textContent = `SLA Risk (${String(shown)})`;
+  const scope = [
+    scan?.earlier_pages_excluded && 'earlier pages skipped',
+    scan?.unscanned_candidates_remain && 'more pages available',
+    scan?.display_cap_applied && 'display limit reached',
+  ].filter(Boolean).join(', ');
+  titleEl.textContent = scope ? 'SLA Risk (' + String(shown) + ' shown, ' + scope + ')' : 'SLA Risk (' + String(shown) + ')';
 }
 
 export function renderChips(

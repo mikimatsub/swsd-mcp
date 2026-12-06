@@ -1,3 +1,4 @@
+import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { TicketStatsInput, TicketStatsOutput } from '../../schemas/ticketStats.js';
@@ -68,32 +69,37 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       // Query keys follow listIncidents.ts and https://apidoc.samanage.com/.
       const scans: Array<{ page: number; params: Record<string, unknown> }> = [
         { page: 1, params: { created_from: window.from, created_to: window.to } },
-        { page: 1, params: { updated_at: ['greater_than', window.from], updated_to: window.to } },
+        { page: 1, params: { updated_from: window.from, updated_to: window.to } },
       ];
       const scan = { pages_scanned: 0, truncated: false };
       const candidates = new Map<number, NonNullable<ReturnType<typeof toIncidentDetail>>>();
       while (scans.length > 0 && scan.pages_scanned < input.max_pages) {
         const current = scans.shift()!;
-        const params: Record<string, unknown> = { ...current.params, page: current.page, per_page: input.per_page };
-        if (input.assigned_to_group !== undefined) params.assigned_to = input.assigned_to_group;
+        const params: Record<string, unknown> = { ...current.params, ...assignmentParams(input.assigned_to_group), page: current.page, per_page: input.per_page };
         const { body, pagination } = await ctx.client.get<unknown>('/incidents.json', params);
         scan.pages_scanned++;
         if (!Array.isArray(body)) return toolError('Unexpected SWSD incident list response: expected an array.');
         for (const row of body) {
+          requireAssignmentScope(row, input.assigned_to_group);
           const detail = toIncidentDetail(row);
           if (!detail || !Number.isSafeInteger(detail.id) || detail.id <= 0) continue;
           const previous = candidates.get(detail.id);
-          if (!previous || !(timestamp(previous.updated_at) > timestamp(detail.updated_at))) {
+          const incomingTime = timestamp(detail.updated_at);
+          const previousTime = timestamp(previous?.updated_at);
+          if (!previous || (Number.isFinite(incomingTime) && (!Number.isFinite(previousTime) || incomingTime > previousTime))) {
             candidates.set(detail.id, detail);
           }
         }
         if (pagination.has_more) {
-          current.page = pagination.next_page && pagination.next_page > current.page
-            ? pagination.next_page : current.page + 1;
-          scans.push(current);
+          const nextPage = pagination.next_page ?? current.page + 1;
+          if (nextPage === current.page + 1 && nextPage <= 10_000) {
+            scans.push({ ...current, page: nextPage });
+          } else {
+            scan.truncated = true;
+          }
         }
       }
-      scan.truncated = scans.length > 0;
+      scan.truncated ||= scans.length > 0;
       const totals = { total: 0, open: 0, resolved_in_window: 0, created_in_window: 0, breached: 0, unassigned: 0 };
       const states = new Map<string, number>();
       const priorities = new Map<string, number>();

@@ -2,9 +2,9 @@ swagger: '2.0'
 info:
   title: SWSD MCP: triage profile
   description: |
-    SolarWinds Service Desk MCP server, triage profile (22 tools).
+    SolarWinds Service Desk MCP server, triage profile (23 tools).
 
-    Read-heavy first-line support workflow including incident lookup, comment reading, comment posting, and category/user lookups.
+    Read-heavy first-line support workflow including incident lookup, comment reading, comment posting, assigned tasks, and category/user lookups.
 
     Tools are discovered at runtime via MCP `tools/list` after the
     Copilot connector establishes a session. This Swagger only declares

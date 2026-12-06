@@ -40,6 +40,8 @@ const areas = [
 const special = { sla: 'SLA', cmdb: 'CMDB', swsd: 'SWSD', id: 'ID', jwt: 'JWT' };
 const examples = {
   swsd_list_my_incidents: 'Show my open P1 incidents',
+  swsd_list_tasks: 'Show assigned tasks for alex@example.com',
+  swsd_link_records_to_incident: 'Link change 264 to incident 60310',
   swsd_get_incident_attachment: 'Show me the screenshots and files on incident 60310',
   swsd_sla_risk: 'Which tickets are about to breach SLA today?',
   swsd_delete_incident: 'Preview deleting test incident 48213',
@@ -49,6 +51,8 @@ const shortOverrides = {
   swsd_get_incident_attachment: 'View files and screenshots attached to a ticket',
   swsd_get_incident: 'Open one incident by ID',
   swsd_list_incidents: 'Search and browse incidents',
+  swsd_list_tasks: 'Find a person’s assigned tasks across tickets',
+  swsd_link_records_to_incident: 'Add record links to a ticket while preserving existing links',
   swsd_list_problems: 'Search and browse problems',
   swsd_ticket_stats: 'Counts for tickets created or updated in a date range',
   swsd_my_queue: 'Your work queue (or another assignee or group)',

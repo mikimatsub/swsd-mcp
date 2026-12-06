@@ -7,6 +7,10 @@ export interface IncidentSummary {
   assignee_email?: string;
   requester_email?: string;
   category?: string;
+  group?: string;
+  subcategory?: string;
+  origin?: string;
+  created_by_email?: string;
   updated_at?: string;
   /** SWSD UI URL for this incident (from `href_account_domain`). */
   url?: string;
