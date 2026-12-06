@@ -7,10 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-06
+
+### Changed
+
+- Refresh eligible runtime, development, documentation, Docker, and GitHub
+  Actions dependencies after publication-age, engine, peer, provenance, and
+  immutable-source review, including the Node.js 26.14.0 LTS container base.
+- Keep the documentation site's existing styling on Starlight 0.43 by pinning
+  its previous scoped style strategy.
+
 ### Fixed
 
 - Refresh the Windows plugin and companion source candidate to 3.4.3 with the
   published 3.5.0 runtime, matching launcher path and bundled release notes.
+
+### Security
+
+- Update DOMPurify to 3.5.1 in the server and the Windows plugin runtime to
+  close two template-sanitizing bypasses (GHSA-qm7q-q8h9-jg8q and
+  GHSA-hrxw-jjj6-2g2j).
+- Update cross-spawn to 7.1.2 in the server and the Windows plugin runtime to
+  close Windows command and argument injection advisories
+  (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f).
+- Update `@hono/node-server` to 2.1.11 in the server and the Windows plugin
+  runtime for its WebSocket upgrade and static-path security fixes
+  (GHSA-8wcc-wqxr-28qp and GHSA-qhm2-7mpr-ghjp).
 
 ## [3.5.0] - 2026-11-16
 
@@ -1103,7 +1125,8 @@ Detailed history available via `git log`.
 * **2026-05-03**: `0.1.0`: initial dual-transport foundation +
   incident reads (4 tools)
 
-[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.0...HEAD
+[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.1...HEAD
+[3.5.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.4.1...v3.5.0
 [3.4.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.4.0...v3.4.1
 [3.4.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.3.1...v3.4.0
