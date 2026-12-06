@@ -5,6 +5,9 @@ import astroD2 from 'astro-d2';
 
 // https://astro.build/config
 export default defineConfig({
+  // Starlight 0.43 follows Astro's scoped style strategy. Keep the `where`
+  // strategy Starlight used before so the site's CSS specificity is unchanged.
+  scopedStyleStrategy: 'where',
   // Update if you ever switch to a custom domain (e.g., 'https://swsd-mcp.dev').
   // The `base` option below should remain '/' for any root-domain deploy
   // (Cloudflare Pages, custom domain). Only set base if you ever move to a

@@ -28,10 +28,10 @@ prove that today's advisory databases are clean.
 The MCP SDK v2 migration uses its separate `client`, `core`, and `server`
 packages at 2.4.0, the Node HTTP adapter at 2.1.2, and MCP Apps at 2.0.4.
 These packages are compatible peers and passed the three-day publication gate.
-Keep `@hono/node-server` 2.1.6 as an exact public dependency. Its official tag,
-npm provenance, HTTP/WebSocket hardening changes, Node engine and Hono peer were
-reviewed after the three-day gate; npm package overrides do not propagate to
-consumers.
+Keep `@hono/node-server` 2.1.11 as an exact public dependency. Its official tag,
+npm provenance, HTTP/WebSocket hardening and socket-reset security fixes, Node
+engine and Hono peer were reviewed after the three-day gate; npm package
+overrides do not propagate to consumers.
 Keep the SDK client/core/server versions aligned because they share the same
 core schema graph. SDK 2.4 requires one server and stateless transport per HTTP
 request; `src/transports/http.ts` already creates both inside the request handler.
@@ -44,7 +44,7 @@ HTTP continues to advertise the four legacy protocol versions in its existing
 header allowlist. Adopting the 2026-07-28 HTTP binding requires its own review.
 
 TypeScript 7.0.2 is incompatible with the current stable `typescript-eslint`
-8.72.1 peer requirement `>=4.8.4 <6.1.0`. Retain TypeScript 6.0.3 until the
+8.74.0 peer requirement `>=4.8.4 <6.1.0`. Retain TypeScript 6.0.3 until the
 stable parser supports v7; do not force peers or suppress version checks.
 Node.js 24.15+ remains the minimum supported runtime; Node 26 is also supported.
 Node 25 is end of life and is not supported. Primary CI tests Node 24 and 26,
@@ -71,6 +71,8 @@ npm run build
 The docs prebuild tests exercise Astro's remote-image code against the private
 no-cache adapter. Revisit its narrow interface when updating Astro. The adapter
 and tests are excluded from the published MCP server package.
+Starlight 0.43 follows Astro's scoped style strategy, so `astro.config.mjs` sets
+`scopedStyleStrategy: 'where'` to keep the CSS specificity the site was built on.
 
 With an existing SWSD token already in the process environment, run
 `node scripts/smoke-readonly.mjs` from the repository root after building. It
