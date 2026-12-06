@@ -1,3 +1,4 @@
+import { PaginationOutput } from '../../schemas/output.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ListIncidentTasksInput } from '../../schemas/task.js';
@@ -42,22 +43,24 @@ export function registerListIncidentTasks(server: McpServer, ctx: ToolContext): 
       outputSchema: z.object({
         tasks: z.array(TaskOutput),
         count: z.number().int(),
+        pagination: PaginationOutput,
         incident_id: z.number().int(),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
-    async ({ incident_id }) => {
+    async ({ incident_id, page, per_page }) => {
       try {
         const { id: resolvedIncidentId } = await resolveIncidentRef(incident_id, ctx.client);
-        const { body } = await ctx.client.get<unknown>(
+        const { body, pagination } = await ctx.client.get<unknown>(
           `/incidents/${String(resolvedIncidentId)}/tasks.json`,
+          page === undefined ? undefined : { page, per_page },
         );
         const arr = requireListArray(body);
         const tasks = arr
           .map(toTask)
           .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
-          { tasks, count: tasks.length, incident_id: resolvedIncidentId },
+          { tasks, count: tasks.length, pagination, incident_id: resolvedIncidentId },
           `Returned ${String(tasks.length)} task${tasks.length === 1 ? '' : 's'} on incident ${String(resolvedIncidentId)}.`,
         );
       } catch (err) {

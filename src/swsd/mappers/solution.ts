@@ -1,3 +1,4 @@
+import { unwrapRecord } from '../recordShape.js';
 import type { SolutionSummary, SolutionDetail } from '../types.js';
 import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
 
@@ -8,8 +9,9 @@ const EXCERPT_MAX_CHARS = 240;
  * pre-truncated excerpt from `description_no_html` so agents can skim
  * results without pulling the full HTML body.
  */
-export function toSolutionSummary(raw: unknown): SolutionSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toSolutionSummary(value: unknown): SolutionSummary | null {
+  const raw = unwrapRecord(value, 'solution');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
 
@@ -26,8 +28,9 @@ export function toSolutionSummary(raw: unknown): SolutionSummary | null {
   };
 }
 
-export function toSolutionDetail(raw: unknown): SolutionDetail | null {
-  if (!isPlainObject(raw)) return null;
+export function toSolutionDetail(value: unknown): SolutionDetail | null {
+  const raw = unwrapRecord(value, 'solution');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return { ...raw, id };

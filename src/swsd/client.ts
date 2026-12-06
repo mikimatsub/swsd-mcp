@@ -150,7 +150,7 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       const merged = { ...params, page, per_page: perPage };
       const { body, headers } = await rawRequest(path, { method: 'GET', query: merged });
       const bodyLength = Array.isArray(body) ? body.length : 1;
-      const pagination = extractPagination(headers, page, perPage, bodyLength);
+      const pagination = extractPagination(headers, page, perPage, bodyLength, new URL(baseUrl + ensureLeadingSlash(path)));
       return { body: body as T, pagination, headers };
     },
     async post<T>(path: string, body: unknown): Promise<SwsdMutationResult<T>> {

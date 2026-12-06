@@ -1,3 +1,5 @@
+import { PaginationParams } from '../../schemas/common.js';
+import { InputError } from '../../utils/idResolver.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -74,13 +76,16 @@ export function registerListHardwareWarranties(server: McpServer, ctx: ToolConte
   server.registerTool(
     'swsd_list_hardware_warranties',
     {
-      description: 'List warranties for an SWSD hardware asset by internal hardware_id.',
-      inputSchema: HardwareInput,
+      description: 'List a page of warranties for an SWSD hardware asset by internal hardware_id.',
+      inputSchema: HardwareInput.extend(PaginationParams.shape),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
     async (input) => {
       try {
-        const { body } = await ctx.client.get<unknown>(collectionPath(SUBRESOURCES.warranty, input.hardware_id) + '.json');
+        const path = collectionPath(SUBRESOURCES.warranty, input.hardware_id) + '.json';
+        const { body, pagination } = input.page === undefined
+          ? await ctx.client.get<unknown>(path)
+          : await ctx.client.get<unknown>(path, { page: input.page, per_page: input.per_page });
         const rows = unwrap(body, 'warranties');
         if (!Array.isArray(rows)) return toolError('Could not parse hardware warranties response from SWSD.');
         const warranties = rows.map((row: unknown) => readRecord(row, 'warranty'));
@@ -88,7 +93,7 @@ export function registerListHardwareWarranties(server: McpServer, ctx: ToolConte
           return toolError('Could not parse hardware warranties response from SWSD.');
         }
         return structuredResult(
-          { hardware_id: input.hardware_id, warranties },
+          { hardware_id: input.hardware_id, warranties, pagination },
           'Returned ' + String(warranties.length) + ' warranties for hardware ' + String(input.hardware_id) + '.',
         );
       } catch (err) {
@@ -144,6 +149,21 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
   );
 }
 
+async function findWarranty(ctx: ToolContext, path: string, id: number) {
+  for (let page = 1; page <= 20; page++) {
+    const { body, pagination } = page === 1
+      ? await ctx.client.get<unknown>(path) : await ctx.client.get<unknown>(path, { page });
+    const rows = unwrap(body, 'warranties');
+    if (!Array.isArray(rows)) throw new InputError('Could not verify the SWSD warranty list.');
+    const mapped = rows.map(row => readRecord(row, 'warranty'));
+    if (mapped.some(row => !row)) throw new InputError('Could not verify the SWSD warranty list because it contains an unreadable row.');
+    const found = mapped.find(row => row?.id === id);
+    if (found || !pagination.has_more) return found;
+    if (!rows.length || pagination.page !== page || (pagination.next_page ?? page + 1) !== page + 1) break;
+  }
+  throw new InputError('Could not verify the warranty within the pagination limit.');
+}
+
 function registerSubresourceDelete(server: McpServer, ctx: ToolContext, cfg: typeof SUBRESOURCES.warranty): void {
   server.registerTool(
     'swsd_delete_' + cfg.stem,
@@ -164,12 +184,7 @@ function registerSubresourceDelete(server: McpServer, ctx: ToolContext, cfg: typ
         // Follow safeDelete: disabled blocks before any lookup, and dry-run always previews.
         const gated = checkWriteMode(ctx, { ...request, action: 'delete ' + cfg.kind + ' ' + String(id) });
         if (gated?.isError) return gated;
-        const { body } = await ctx.client.get<unknown>(collectionPath(cfg, parentId) + '.json');
-        const rows = unwrap(body, cfg.children);
-        if (!Array.isArray(rows)) {
-          return toolError('Could not verify ' + cfg.kind + ' list from SWSD. No DELETE request was sent.');
-        }
-        const found = rows.map((row: unknown) => readRecord(row, cfg.root)).find((row) => row?.id === id);
+        const found = await findWarranty(ctx, collectionPath(cfg, parentId) + '.json', id);
         if (!found) return toolError('Not found: ' + cfg.kind + ' ' + String(id) + '. No DELETE request was sent.');
         const record: Record<string, unknown> = { id, [cfg.parent]: parentId };
         // Only identity fields are exposed, never the raw record, parent, or headers.

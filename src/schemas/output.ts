@@ -6,7 +6,7 @@ import { z } from 'zod';
  */
 export const PaginationOutput = z.object({
   page: z.number().int().describe('Current page (1-indexed).'),
-  per_page: z.number().int().describe('Items per page used in the request.'),
+  per_page: z.number().int().describe('Effective items per page when supplied by SWSD, otherwise the requested size.'),
   total: z
     .number()
     .int()

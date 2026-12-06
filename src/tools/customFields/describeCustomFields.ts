@@ -1,3 +1,4 @@
+import { InputError } from '../../utils/idResolver.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import {
   registerAppTool,
@@ -69,16 +70,35 @@ export function registerDescribeCustomFields(
     },
     async (input) => {
       try {
-        // Note: SWSD's /custom_fields.json silently ignores per_page and
-        // returns the entire collection. We fetch once and apply filtering +
-        // pagination client-side so the agent's per_page is honored.
-        const { body } = await ctx.client.get<unknown>('/custom_fields.json', {
-          per_page: 1,
-        });
-        const arr = requireListArray(body);
-        const allFields = arr
-          .map(toCustomFieldSummary)
-          .filter((f): f is NonNullable<typeof f> => f !== null);
+        // Follow explicit continuation headers only. Some responses return the
+        // collection in one request regardless of per_page.
+        const allFields = [];
+        const ids = new Set<number>();
+        let expectedTotal: number | undefined;
+        let complete = false;
+        for (let page = 1; page <= 20; page++) {
+          const { body, pagination, headers } = await ctx.client.get<unknown>('/custom_fields.json', {
+            per_page: 1, ...(page > 1 ? { page } : {}),
+          });
+          const rows = requireListArray(body);
+          const hasHeaders = ['link', 'x-total-pages', 'x-total-count', 'x-total'].some(key => headers.has(key));
+          if (ids.size + rows.length > 2_000 || (pagination.total ?? 0) > 2_000) break;
+          if (expectedTotal !== undefined && pagination.total !== undefined && expectedTotal !== pagination.total) break;
+          expectedTotal ??= pagination.total;
+          for (const value of rows) {
+            const field = toCustomFieldSummary(value);
+            if (!field || ids.has(field.id)) throw new InputError('SWSD returned an unreadable or repeated custom field.');
+            ids.add(field.id);
+            allFields.push(field);
+          }
+          const more = pagination.has_more && hasHeaders && (expectedTotal === undefined || ids.size < expectedTotal);
+          if (!more) {
+            complete = expectedTotal === undefined || ids.size === expectedTotal;
+            break;
+          }
+          if (!rows.length || (pagination.next_page ?? page + 1) !== page + 1) break;
+        }
+        if (!complete) throw new InputError('Could not verify a complete custom field list within the scan limit.');
 
         let filtered = allFields;
         if (input.active_only) filtered = filtered.filter((f) => f.active);

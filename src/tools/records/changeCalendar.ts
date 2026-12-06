@@ -50,7 +50,10 @@ export function registerChangeCalendar(server: McpServer, ctx: ToolContext): voi
             if (item && matchesCalendarFilters(item, input, window)) candidates.push(item);
           }
           if (!pagination.has_more) break;
-          if (page === input.max_pages) scan.truncated = true;
+          if (page === input.max_pages || (pagination.next_page ?? page + 1) !== page + 1) {
+            scan.truncated = true;
+            break;
+          }
         }
       }
       const calendar = buildCalendar(candidates);

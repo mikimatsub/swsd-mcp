@@ -1,11 +1,13 @@
+import { unwrapRecord } from '../recordShape.js';
 import type {
   CatalogItemSummary,
   CatalogItemDetail,
   CatalogItemVariable,
 } from '../types.js';
 
-export function toCatalogItemSummary(raw: unknown): CatalogItemSummary | null {
-  if (!isPlainObject(raw)) return null;
+export function toCatalogItemSummary(value: unknown): CatalogItemSummary | null {
+  const raw = unwrapRecord(value, 'catalog_item');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
 
@@ -25,8 +27,9 @@ export function toCatalogItemSummary(raw: unknown): CatalogItemSummary | null {
   });
 }
 
-export function toCatalogItemDetail(raw: unknown): CatalogItemDetail | null {
-  if (!isPlainObject(raw)) return null;
+export function toCatalogItemDetail(value: unknown): CatalogItemDetail | null {
+  const raw = unwrapRecord(value, 'catalog_item');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
 

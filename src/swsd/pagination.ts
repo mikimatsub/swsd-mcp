@@ -18,27 +18,41 @@ export function withTotalScope(
     ...pagination,
     total_scope: pagination.total === undefined ? 'unknown'
       : clientFilterApplied ? 'upstream' : hasServerFilter ? 'filtered' : 'tenant',
-    matched_total: allPagesScanned ? matches : clientFilterApplied ? null : pagination.total ?? null,
+    matched_total: clientFilterApplied ? (allPagesScanned ? matches : null) : pagination.total ?? (allPagesScanned ? matches : null),
   };
 }
 
-const LINK_PART_RE = /<([^>]+)>;\s*rel="?([^"]+)"?/;
-const PAGE_PARAM_RE = /[?&]page=(\d+)/;
+const LINK_PART_RE = /<([^>]+)>\s*;\s*rel=(?:"([^"]+)"|([^;\s,]+))/g;
 
-/**
- * Parse RFC 5988 Link header into a rel→url map.
- * Example: <...?page=2>; rel="next", <...?page=10>; rel="last"
- */
+/** Parse the pagination relations without using their URLs for requests. */
 export function parseLinkHeader(header: string | null | undefined): Map<string, string> {
   const links = new Map<string, string>();
-  if (!header) return links;
-  for (const part of header.split(',')) {
-    const match = part.trim().match(LINK_PART_RE);
-    if (match && match[1] && match[2]) {
-      links.set(match[2], match[1]);
+  for (const match of (header ?? '').matchAll(LINK_PART_RE)) {
+    for (const relation of (match[2] ?? match[3] ?? '').split(/\s+/)) {
+      if (relation && match[1]) links.set(relation, match[1]);
     }
   }
   return links;
+}
+
+function nonnegativeInteger(value: string | null): number | undefined {
+  if (value === null || !/^\d+$/.test(value)) return undefined;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+
+function linkPage(link: string | undefined, collection?: URL): number | undefined {
+  if (!link) return undefined;
+  try {
+    const url = new URL(link, collection ?? 'https://pagination.invalid/');
+    const resourcePath = (path: string) => path.replace(/\.(json|xml)$/, '');
+    if (collection && (url.origin !== collection.origin || resourcePath(url.pathname) !== resourcePath(collection.pathname))) {
+      return undefined;
+    }
+    return nonnegativeInteger(url.searchParams.get('page')) || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function extractPagination(
@@ -46,37 +60,29 @@ export function extractPagination(
   page: number,
   perPage: number,
   bodyLength: number,
+  collection?: URL,
 ): PaginationMeta {
-  const totalRaw = responseHeaders.get('x-total-count') ?? responseHeaders.get('x-total');
-  const total =
-    totalRaw !== null && totalRaw !== '' && !Number.isNaN(Number(totalRaw))
-      ? Number(totalRaw)
-      : undefined;
-
+  const total = nonnegativeInteger(responseHeaders.get('x-total-count')) ??
+    nonnegativeInteger(responseHeaders.get('x-total'));
+  const effectiveSize = nonnegativeInteger(responseHeaders.get('x-per-page')) || perPage;
   const links = parseLinkHeader(responseHeaders.get('link'));
-  const hasNextLink = links.has('next');
+  const next = linkPage(links.get('next'), collection);
+  const last = linkPage(links.get('last'), collection);
+  const pageCount = nonnegativeInteger(responseHeaders.get('x-total-pages')) ?? last;
+  const nextLink = next !== undefined && next > page ? next : undefined;
+  const terminalLink = !links.has('next') && linkPage(links.get('prev'), collection) === page - 1;
 
-  let has_more: boolean;
-  if (hasNextLink) {
-    has_more = true;
-  } else if (total !== undefined) {
-    has_more = page * perPage < total;
-  } else {
-    // A full page suggests more results; a short page is the end.
-    has_more = bodyLength >= perPage;
-  }
+  const has_more = nextLink !== undefined || (pageCount !== undefined ? page < pageCount
+    : total !== undefined ? page * effectiveSize < total
+    : !terminalLink && bodyLength >= effectiveSize);
 
-  let next_page: number | undefined;
-  if (hasNextLink) {
-    const nextUrl = links.get('next');
-    if (nextUrl) {
-      const m = nextUrl.match(PAGE_PARAM_RE);
-      if (m && m[1]) next_page = Number(m[1]);
-    }
-  }
-  if (next_page === undefined && has_more) {
-    next_page = page + 1;
-  }
+  return {
+    page, per_page: effectiveSize, total, has_more,
+    next_page: has_more ? nextLink ?? page + 1 : undefined,
+  };
+}
 
-  return { page, per_page: perPage, total, has_more, next_page };
+/** Pagination for an identity lookup that definitively found no matching record. */
+export function emptyPagination(page: number, per_page: number) {
+  return withTotalScope({ page, per_page, total: 0, has_more: false }, false, true, 0, true);
 }
