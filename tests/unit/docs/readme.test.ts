@@ -48,10 +48,10 @@ it('review 22 keeps every docs-site tool category count aligned with its rows', 
   }
 });
 
-it('review 22 classifies restored SWSD filters as fixes and ships identical release notes', () => {
+it('3.6.0 classifies restored SWSD filters as fixes and ships identical release notes', () => {
   const root = readFileSync(resolve('CHANGELOG.md'));
-  const unreleased = root.toString().split(/^## \[/m)[1] ?? '';
-  const fixes = unreleased.split(/^### Fixed\r?\n/m)[1]?.split(/^### /m)[0];
+  const release = root.toString().split(/^## /m).find((section) => section.startsWith('[3.6.0] - ')) ?? '';
+  const fixes = release.split(/^### Fixed\r?\n/m)[1]?.split(/^### /m)[0] ?? '';
   expect(fixes).toContain('(#259)');
   expect(fixes).toContain('(#260)');
   expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
