@@ -102,10 +102,10 @@ describe('extractPagination', () => {
 });
 
 describe('PageWalk', () => {
-  function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}) {
+  function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}, requestedSize = 25) {
     const headers = new Headers(init);
     const collection = new URL('https://pagination.invalid/incidents.json');
-    const pagination = extractPagination(headers, page, 25, ids.length, collection);
+    const pagination = extractPagination(headers, page, requestedSize, ids.length, collection);
     return walk.observe(page, { pagination, headers, collection }, ids.map(id => ({ id })));
   }
 
@@ -125,6 +125,31 @@ describe('PageWalk', () => {
     expect(observe(walk, 1, [21, 22], { 'X-Per-Page': '2' }).nextPage).toBe(2);
     expect(observe(walk, 2, [23, 24]).nextPage).toBe(3);
     expect(observe(walk, 3, [25]).complete).toBe(true);
+  });
+
+  it.each([26, 27])('follows a capped page with an explicit next link and reconciles total %s', total => {
+    const walk = new PageWalk();
+    const headers = { 'X-Total-Count': String(total), Link: '<?page=2>; rel="next"' };
+    expect(observe(walk, 1, Array.from({ length: 24 }, (_, i) => i + 1), headers, 100))
+      .toMatchObject({ nextPage: 2, incomplete: false });
+    expect(observe(walk, 2, [25, 26], { Link: '<?page=1>; rel="prev"' }, 100))
+      .toMatchObject({ distinct: 26, nextPage: undefined, complete: total === 26, incomplete: total !== 26 });
+  });
+
+  it.each([undefined, '<?page=3>; rel="next"'])('follows the advertised last page past a short middle page (%s)', link => {
+    const walk = new PageWalk();
+    const headers = { 'X-Per-Page': '3', 'X-Total-Pages': '3' };
+    expect(observe(walk, 1, [21, 22, 23], headers).nextPage).toBe(2);
+    expect(observe(walk, 2, [24, 25], link ? { Link: link } : {}))
+      .toMatchObject({ nextPage: 3, incomplete: false });
+    expect(observe(walk, 3, [26])).toMatchObject({ distinct: 6, complete: true });
+  });
+
+  it('uses the retained effective size for a headerless tail as wide as the request', () => {
+    const walk = new PageWalk();
+    expect(observe(walk, 1, Array.from({ length: 50 }, (_, i) => i + 1), { 'X-Per-Page': '50' }).nextPage).toBe(2);
+    expect(observe(walk, 2, Array.from({ length: 25 }, (_, i) => i + 51)))
+      .toMatchObject({ distinct: 75, nextPage: undefined, complete: true, pagination: { per_page: 50 } });
   });
 
   it.each([
@@ -171,7 +196,7 @@ describe('PageWalk', () => {
   });
 
   it.each(['1', '51'])('withholds a total of %s when it cannot fit in two pages of up to 25', total => {
-    expect(observe(new PageWalk(), 1, [21], { 'X-Total-Pages': '2', 'X-Total-Count': total }))
+    expect(observe(new PageWalk(), 1, [21], { 'X-Total-Pages': '2', 'X-Total-Count': total, 'X-Per-Page': '25' }))
       .toMatchObject({ pagination: { total: undefined }, incomplete: true, complete: false });
   });
 });

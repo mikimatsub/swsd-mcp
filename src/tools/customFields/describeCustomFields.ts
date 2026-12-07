@@ -73,27 +73,22 @@ export function registerDescribeCustomFields(
     async (input) => {
       try {
         // Some tenants return all definitions regardless of the requested size.
-        // Keep that request and restart with a stable size only after SWSD
-        // explicitly reports another page.
+        // A one-row response can also be the first page of a paged directory.
         const path = '/custom_fields.json';
         const probe = await ctx.client.get<unknown>(path, { per_page: 1 });
         const probeRows = requireListArray(probe.body);
         if (probeRows.length > FIELD_LIMIT) throw new InputError('The custom field list exceeds the 2,000-field scan limit.');
-        const hasHeaders = ['link', 'x-total-pages', 'x-total-count', 'x-total', 'x-per-page'].some(key => probe.headers.has(key));
-        const unpagedProbe = !hasHeaders || (!probe.headers.has('x-per-page') &&
-          (probe.pagination.total === probeRows.length || probe.lastPage === 1));
-        const probeResponse = !unpagedProbe ? probe : { ...probe, pagination: {
-          ...probe.pagination, has_more: false, per_page: Math.max(probe.pagination.per_page, probeRows.length),
-        } };
-        const first = new PageWalk().observe(1, probeResponse, probeRows.map(toCustomFieldSummary));
+        const first = new PageWalk().observe(1, probe, probeRows.map(toCustomFieldSummary), {
+          inferFromSize: probeRows.length <= 1 || probe.headers.has('x-per-page'),
+        });
         let allFields = first.items;
         let complete = first.complete;
         if (!first.incomplete && first.nextPage !== undefined) {
           // Page numbers from the size-one probe cannot be reused at size 100.
           // Convert that evidence to row bounds before restarting at page one.
-          const size = first.pagination.per_page;
-          const min = Math.max(first.distinct + 1, ((first.lastPage ?? 1) - 1) * size + 1);
-          const max = first.lastPage === undefined ? Infinity : first.lastPage * size;
+          const min = first.distinct + Math.max(first.explicitNext === undefined ? 0 : 1, (first.lastPage ?? 1) - 1);
+          const max = first.lastPage === undefined || first.advertisedSize === undefined
+            ? undefined : first.lastPage * first.advertisedSize;
           const walk = new PageWalk(1, { min, max, total: first.advertisedTotal });
           allFields = [];
           for (let page = 1; min <= FIELD_LIMIT && (first.advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 20; page++) {

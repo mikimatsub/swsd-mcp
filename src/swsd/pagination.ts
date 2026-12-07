@@ -115,23 +115,26 @@ export class PageWalk {
   private lastPage?: number;
   private total?: number;
   private size?: number;
-  private largestPage = 0;
+  private rowsRead = 0;
   private incomplete = false;
 
   constructor(private readonly startPage = 1, private readonly expectedCount: { min?: number; max?: number; total?: number } = {}) {
     this.expectedPage = startPage;
-    this.total = expectedCount.total;
   }
 
   /** Supply one entry per wire row, with null for unreadable identities. */
-  observe<T extends { id: number }>(page: number, response: PageResponse, rows: readonly (T | null | undefined)[]) {
+  observe<T extends { id: number }>(
+    page: number, response: PageResponse, rows: readonly (T | null | undefined)[], { inferFromSize = true } = {},
+  ) {
     const { pagination, headers, collection } = response;
     const evidence = pageEvidence(headers, page, collection);
     const total = evidence.total ?? pagination.total;
     const last = evidence.lastPage ?? response.lastPage;
-    this.largestPage = Math.max(this.largestPage, rows.length);
+    const { min = 0, max = Infinity, total: expectedTotal = min === max ? min : undefined } = this.expectedCount;
+    const retainedTotal = this.total ?? expectedTotal;
+    this.rowsRead += rows.length;
     let conflict = evidence.conflict || page !== this.expectedPage || page !== pagination.page ||
-      (this.total !== undefined && total !== undefined && this.total !== total) ||
+      (retainedTotal !== undefined && total !== undefined && retainedTotal !== total) ||
       (this.lastPage !== undefined && last !== undefined && this.lastPage !== last) ||
       (this.size !== undefined && evidence.size !== undefined && this.size !== evidence.size);
     this.total ??= total;
@@ -139,23 +142,27 @@ export class PageWalk {
     this.size ??= evidence.size;
 
     const size = this.size ?? pagination.per_page;
-    const countLast = this.total === undefined ? undefined : Math.ceil(this.total / size);
-    const lastPage = this.lastPage ?? countLast;
-    const hasMore = evidence.next !== undefined || (lastPage !== undefined ? page < lastPage
-      : !evidence.terminal && (pagination.has_more || (this.size !== undefined && rows.length >= size)));
-    const next = hasMore ? evidence.next ?? (lastPage === undefined ? pagination.next_page : undefined) ?? page + 1 : undefined;
-    const expectedRows = this.size !== undefined && this.total !== undefined
-      ? Math.max(0, Math.min(size, this.total - (page - 1) * size)) : undefined;
-    conflict ||= this.largestPage > size || (next !== undefined && next !== page + 1) ||
-      (lastPage !== undefined && next !== undefined && next > lastPage) || (evidence.terminal && hasMore) ||
-      (this.size !== undefined && this.lastPage !== undefined && countLast !== undefined &&
-        this.lastPage !== countLast && !(countLast === 0 && this.lastPage === 1)) ||
-      (this.lastPage !== undefined && this.total !== undefined &&
-        (this.total > this.lastPage * size || this.lastPage > Math.max(1, this.total))) ||
-      (this.lastPage !== undefined && page > this.lastPage && rows.length > 0) ||
-      (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage))) ||
-      (expectedRows !== undefined && rows.length !== expectedRows) ||
-      (this.size !== undefined && hasMore && rows.length < size);
+    const lastPage = this.lastPage;
+    const knownTotal = this.total ?? expectedTotal;
+    const fromBeginning = this.startPage === 1;
+    // The HTTP client derives has_more per response. Only clients supplying
+    // pagination directly can use it as independent continuation evidence.
+    const clientNext = collection === undefined && pagination.has_more ? pagination.next_page ?? page + 1 : undefined;
+    const explicitNext = evidence.next ?? clientNext;
+    const fullPage = inferFromSize && (this.size !== undefined || collection !== undefined) && rows.length >= size;
+    // A count from this walk can imply continuation. A count from an earlier
+    // probe only limits the fallback and constrains the final reconciliation.
+    const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
+      : !evidence.terminal && (this.total !== undefined
+        ? (fromBeginning ? this.rowsRead : page * size) < this.total
+        : fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)));
+    const next = hasMore ? explicitNext ?? page + 1 : undefined;
+    conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
+      (this.size !== undefined && rows.length > this.size) ||
+      (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
+      (lastPage !== undefined && knownTotal !== undefined && (lastPage > Math.max(1, knownTotal) ||
+        (this.size !== undefined && knownTotal > lastPage * this.size))) ||
+      (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage)));
 
     const items: T[] = [];
     for (const row of rows) {
@@ -166,19 +173,17 @@ export class PageWalk {
       }
     }
     const distinct = this.seen.size;
-    const fromBeginning = this.startPage === 1;
-    const { min = 0, max = Infinity } = this.expectedCount;
-    this.incomplete ||= conflict || (this.total !== undefined && (this.total < min || this.total > max || distinct > this.total ||
-      (hasMore && distinct >= this.total) || (fromBeginning && !hasMore && distinct !== this.total))) ||
+    this.incomplete ||= conflict || (knownTotal !== undefined && (knownTotal < min || knownTotal > max || distinct > knownTotal ||
+      (fromBeginning && !hasMore && distinct !== knownTotal))) ||
       distinct > max || (fromBeginning && !hasMore && distinct < min);
     this.expectedPage = conflict || items.length === 0 ? undefined : next;
     this.promisedPage = evidence.next;
 
     return {
       items, distinct, incomplete: this.incomplete, complete: fromBeginning && !hasMore && !this.incomplete,
-      nextPage: this.expectedPage, lastPage: this.lastPage, advertisedTotal: this.total,
+      nextPage: this.expectedPage, explicitNext, lastPage, advertisedSize: this.size, advertisedTotal: this.total,
       pagination: {
-        page, per_page: size, total: this.incomplete ? undefined : this.total, has_more: hasMore, next_page: next,
+        page, per_page: size, total: this.incomplete ? undefined : knownTotal, has_more: hasMore, next_page: next,
       } satisfies PaginationMeta,
     };
   }

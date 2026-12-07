@@ -217,12 +217,42 @@ it.each([undefined, 'dry-run'] as const)('round 2 N6 preflights solution-link ov
   expect(result.isError).toBe(true);
 });
 
-it('round 2 N7 and finding 17 reconcile the restarted custom-field walk with the size-one probe', async () => {
+it.each([false, true])('round 2 N7 and finding 17 reconcile the restarted custom-field walk with the size-one probe (size header=%s)', async sizeHeader => {
   const fields = Array.from({ length: 3 }, (_, index) => ({ id: index + 1, name: 'Field ' + (index + 1), type: 'Text', active: true }));
   const { result, requests } = await call('swsd_describe_custom_fields', {}, url => url.searchParams.get('per_page') === '1'
-    ? json(fields.slice(0, 1), { 'X-Total-Pages': '27' }) : json(fields));
+    ? json(fields.slice(0, 1), { 'X-Total-Pages': '27', ...(sizeHeader ? { 'X-Per-Page': '1' } : {}) }) : json(fields));
   expect(requests.map(decoded)).toEqual([getPage('/custom_fields.json', 1, 1), getPage('/custom_fields.json', 1, 100)]);
   expect(result.isError).toBe(true);
+});
+
+it.each([{ total: 1, sizeHeader: true }, { total: 27, sizeHeader: false }])(
+  'round 3 finding 17 verifies an ambiguous one-field probe ($total fields, size header=$sizeHeader)', async ({ total, sizeHeader }) => {
+    const fields = Array.from({ length: total }, (_, index) => ({ id: index + 1, name: `Field ${index + 1}`, active: true }));
+    const collection = '/custom_fields.json';
+    const { data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+      const size = Number(url.searchParams.get('per_page'));
+      return json(fields.slice(0, size), sizeHeader ? { 'X-Per-Page': String(size) } : undefined);
+    });
+    expect(requests.map(decoded)).toEqual([getPage(collection, 1, 1), getPage(collection, 1, 100)]);
+    expect(data?.pagination).toMatchObject({ total });
+  },
+);
+
+it.each(['complete', 'next link', 'missing probe ID'])('round 3 finding 17 verifies a 2,000-field directory (%s)', async mode => {
+  const collection = '/custom_fields.json';
+  const fields = Array.from({ length: 2_000 }, (_, i) => ({ id: i + 1, name: `Field ${i + 1}`, active: true }));
+  const { result, data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+    if (url.searchParams.get('per_page') === '1') {
+      return json([fields[0]], { 'X-Total-Pages': '2000', 'X-Per-Page': '1' });
+    }
+    const page = pageNumber(url);
+    const rows = fields.slice((page - 1) * 100, page * 100);
+    if (mode === 'missing probe ID' && page === 1) rows[0] = { id: 2001, name: 'Replacement', active: true };
+    return json(rows, mode === 'next link' && page === 20 ? { Link: '<?page=21>; rel="next"' } : undefined);
+  });
+  expect(requests.map(decoded)).toEqual([getPage(collection, 1, 1), ...Array.from({ length: 20 }, (_, i) => getPage(collection, i + 1, 100))]);
+  if (mode === 'complete') expect(data?.pagination).toMatchObject({ total: 2_000 });
+  else expect(result.isError).toBe(true);
 });
 
 it('round 2 N8 refuses an exact local incident total with duplicate IDs', async () => {
