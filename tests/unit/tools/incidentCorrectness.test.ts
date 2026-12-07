@@ -164,7 +164,8 @@ describe('incident correctness', () => {
   });
 
   it('stops the SLA scan at ten pages even when no rows match', async () => {
-    const { run, get } = setup(tools[3], [[{ ...row(1234567), due_at: undefined }]], 100);
+    const { run, get } = setup(tools[3], Array.from({ length: 10 }, (_, index) =>
+      [{ ...row(1234567 + index), due_at: undefined }]), 100);
     const { structuredContent: sc } = await run({ per_page: 1, max_results: 2 });
     expect(get).toHaveBeenCalledTimes(10);
     expect(sc.incidents).toEqual([]);

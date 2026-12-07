@@ -45,7 +45,7 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
         const update = async () => {
           const before = merge ? await readIncidentForMerge(ctx, resolvedId) : undefined;
           const mergedCC = before && merge ? merge(before.cc) : undefined;
-          if (mergedCC !== undefined) payload.incident.cc = mergedCC;
+          if (mergedCC?.changed) payload.incident.cc = mergedCC.recipients;
           const changed = Object.keys(payload.incident);
           if (!changed.length) return structuredResult(
             { ...(before ? { incident: before } : {}), changed_fields: [] },
@@ -54,9 +54,9 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
 
           const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload, action: `update incident ${resolvedId}` });
           if (gated) return gated;
-          if (before && mergedCC !== undefined) await requireUnchangedFields(ctx, before, ['cc']);
+          if (before && mergedCC?.changed) await requireUnchangedFields(ctx, before, ['cc']);
           const { body } = await ctx.client.put<unknown>(path, payload);
-          const verify = incidentEditVerifier({ ...fields, cc: mergedCC });
+          const verify = incidentEditVerifier({ ...fields, cc: mergedCC?.recipients });
           const incident = verify ? await verifyIncidentWrite(ctx, resolvedId, body, verify) : incidentSnapshot(body, resolvedId);
           if (!incident) return toolError('Incident update sent, outcome unverified. Check SWSD before trying again.');
           return structuredResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`);

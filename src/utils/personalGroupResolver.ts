@@ -1,6 +1,6 @@
 import type { SwsdClient } from '../swsd/client.js';
 import { requireListArray } from '../swsd/list-helper.js';
-import { observePageBounds } from '../swsd/pagination.js';
+import { PageWalk } from '../swsd/pagination.js';
 import { normalizedEmail, record, unwrapRecord, wireId } from '../swsd/recordShape.js';
 import { InputError } from './idResolver.js';
 
@@ -48,40 +48,29 @@ export async function resolvePersonalGroup(
 
 async function findUser(client: SwsdClient, email: string) {
   let match: Record<string, unknown> | undefined;
-  let bounds: { total?: number; lastPage?: number } = {};
-  let scanned = 0;
-  const seen = new Map<number, number>();
+  const walk = new PageWalk();
   for (let page = 1; page <= 10; page++) {
-    const { body, pagination, headers, lastPage } = await client.get<unknown>('/users.json', { email, page, per_page: 100 });
-    const rows = requireListArray(body);
-    scanned += rows.length;
-    const observed = observePageBounds(bounds, { pagination, headers, lastPage }, scanned);
-    const { total, conflict, more } = observed;
-    bounds = observed;
-    if (rows.length > Math.min(100, pagination.per_page) || pagination.page !== page || conflict ||
-      (!rows.length && page > 1 && observed.lastPage !== undefined && page <= observed.lastPage)) break;
-    for (const value of rows) {
+    const response = await client.get<unknown>('/users.json', { email, page, per_page: 100 });
+    const rows = requireListArray(response.body);
+    if (rows.length > 100) break;
+    const observed = walk.observe(page, response, rows.map(value => {
       const user = unwrapRecord(value, 'user');
       const address = normalizedEmail(user?.email);
       const id = wireId(user?.id);
       if (!user || !address || !id) {
         throw new InputError('SWSD returned an invalid user during the assignee lookup.');
       }
-      const priorPage = seen.get(id);
-      if (priorPage !== undefined && priorPage !== page) {
-        throw new InputError('SWSD repeated a user across assignee lookup pages.');
-      }
-      seen.set(id, page);
+      return { user, address, id };
+    }));
+    for (const { user, address } of observed.items) {
       if (address !== email) continue;
-      if (match && (wireId(user.id) !== wireId(match.id) || JSON.stringify(user.group_ids) !== JSON.stringify(match.group_ids))) {
+      if (match) {
         throw new InputError('SWSD returned conflicting user records during the assignee lookup.');
       }
       match = user;
     }
-    if (!more &&
-      (total === undefined || scanned === total)) return match;
-    if (!more || rows.length === 0 || (total !== undefined && scanned >= total) ||
-      (pagination.next_page ?? page + 1) !== page + 1) break;
+    if (observed.complete) return match;
+    if (observed.incomplete || observed.nextPage === undefined) break;
   }
   throw new InputError('Could not complete the assignee lookup within its pagination limit.');
 }

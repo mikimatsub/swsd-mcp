@@ -117,7 +117,7 @@ export function ccEdits(additions: string[] = [], removals: string[] = []) {
       }
     }
     if (current.size > 2_000) throw new InputError('The merged CC list exceeds the 2,000-address verification limit.');
-    return changed ? [...current.values()] : undefined;
+    return { changed, recipients: [...current.values()] };
   };
 }
 
@@ -136,8 +136,11 @@ export function incidentEditVerifier(fields: IncidentWriteFields, checkAssignee 
     if (subcategory_name !== undefined && (record(detail.category)?.name !== category_name ||
       (record(detail.subcategory)?.name ?? record(detail.sub_category)?.name) !== subcategory_name)) return false;
     if (requester_email && normalizedEmail(record(detail.requester)?.email) !== normalizedEmail(requester_email)) return false;
-    if (checkAssignee && assignee_email &&
-      normalizedEmail(record(detail.assignee)?.email) !== normalizedEmail(assignee_email)) return false;
+    if (checkAssignee && assignee_email) {
+      const assignee = record(detail.assignee);
+      if (assignee?.is_user === false || assignee?.is_user === 'false' ||
+        normalizedEmail(assignee?.email) !== normalizedEmail(assignee_email)) return false;
+    }
     if (expectedCC) {
       const current = addresses(detail.cc);
       if (!current || current.size !== expectedCC.size || [...expectedCC.keys()].some(email => !current.has(email))) return false;

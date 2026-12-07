@@ -489,7 +489,7 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
           .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { [cfg.summaryKey]: records, pagination },
-          `Returned ${String(records.length)} ${cfg.labelPlural} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''} ).`,
+          `Returned ${String(records.length)} ${cfg.labelPlural} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,
         );
       } catch (err) {
         return mapSwsdError(err);

@@ -8,6 +8,8 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toGenericRecordDetail } from '../../swsd/mappers/record.js';
+import { PageWalk } from '../../swsd/pagination.js';
+import { unwrapRecord } from '../../swsd/recordShape.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 
@@ -64,7 +66,7 @@ function unwrap(raw: unknown, root: string): unknown {
 }
 
 function readRecord(raw: unknown, root: string) {
-  const record = toGenericRecordDetail(unwrap(raw, root));
+  const record = toGenericRecordDetail(unwrapRecord(raw, root));
   return record && Number.isSafeInteger(record.id) && record.id > 0 ? record : null;
 }
 
@@ -83,13 +85,16 @@ export function registerListHardwareWarranties(server: McpServer, ctx: ToolConte
     async (input) => {
       try {
         const path = collectionPath(SUBRESOURCES.warranty, input.hardware_id) + '.json';
-        const { body, pagination } = await ctx.client.get<unknown>(path, { page: input.page, per_page: input.per_page }, 'warranties');
-        const rows = unwrap(body, 'warranties');
+        const response = await ctx.client.get<unknown>(path, { page: input.page, per_page: input.per_page }, 'warranties');
+        const rows = unwrap(response.body, 'warranties');
         if (!Array.isArray(rows)) return toolError('Could not parse hardware warranties response from SWSD.');
-        const warranties = rows.map((row: unknown) => readRecord(row, 'warranty'));
-        if (warranties.some((record) => record === null)) {
-          return toolError('Could not parse hardware warranties response from SWSD.');
+        const mapped = rows.map(row => readRecord(row, 'warranty'));
+        if (mapped.some(row => row === null)) return toolError('Could not parse hardware warranties response from SWSD.');
+        const observed = new PageWalk(input.page).observe(input.page, response, mapped);
+        if (observed.incomplete) {
+          return toolError('Could not verify hardware warranties because SWSD returned inconsistent records or pagination.');
         }
+        const { items: warranties, pagination } = observed;
         return structuredResult(
           { hardware_id: input.hardware_id, warranties, pagination },
           'Returned ' + String(warranties.length) + ' warranties for hardware ' + String(input.hardware_id) + '.',
@@ -148,15 +153,16 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
 }
 
 async function findWarranty(ctx: ToolContext, path: string, id: number) {
+  const walk = new PageWalk();
   for (let page = 1; page <= 20; page++) {
-    const { body, pagination } = await ctx.client.get<unknown>(path, page === 1 ? undefined : { page }, 'warranties');
-    const rows = unwrap(body, 'warranties');
+    const response = await ctx.client.get<unknown>(path, page === 1 ? undefined : { page }, 'warranties');
+    const rows = unwrap(response.body, 'warranties');
     if (!Array.isArray(rows)) throw new InputError('Could not verify the SWSD warranty list.');
-    const mapped = rows.map(row => readRecord(row, 'warranty'));
-    if (mapped.some(row => !row)) throw new InputError('Could not verify the SWSD warranty list because it contains an unreadable row.');
-    const found = mapped.find(row => row?.id === id);
-    if (found || !pagination.has_more) return found;
-    if (!rows.length || pagination.page !== page || (pagination.next_page ?? page + 1) !== page + 1) break;
+    const observed = walk.observe(page, response, rows.map(row => readRecord(row, 'warranty')));
+    if (observed.incomplete) break;
+    const found = observed.items.find(row => row.id === id);
+    if (found || observed.complete) return found;
+    if (observed.nextPage === undefined) break;
   }
   throw new InputError('Could not verify the warranty within the pagination limit.');
 }

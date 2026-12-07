@@ -8,7 +8,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { toTask } from '../../swsd/mappers/task.js';
-import { emptyPagination, withTotalScope } from '../../swsd/pagination.js';
+import { emptyPagination, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { record, wireId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
 import { matchesPersonalGroup, resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
@@ -67,10 +67,10 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
             assigned_to: [assignee.id], ...(input.states?.length ? { state: input.states } : {}),
             layout: 'long', page: input.page, per_page: input.per_page,
           })
-          : { body: [], pagination: emptyPagination(input.page, input.per_page) };
-        const rows = requireListArray(response.body);
+          : undefined;
+        const rows = response ? requireListArray(response.body) : [];
         const states = new Set(input.states?.map(state => state.toLowerCase()));
-        const tasks = rows.map(value => {
+        const mapped = rows.map(value => {
           const raw = record(value);
           const id = wireId(raw?.id);
           const task = toTask(raw);
@@ -81,8 +81,10 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
           return { id, name: task.name.slice(0, MAX_LABEL_CHARS), state: task.state.slice(0, MAX_LABEL_CHARS),
             completed: task.completed, due_at: task.due_at, parent: projectParent(raw.parent) };
         });
-        const pagination = assignee
-          ? withTotalScope(response.pagination, false, true, tasks.length) : response.pagination;
+        const observed = response && new PageWalk(input.page).observe(input.page, response, mapped);
+        const tasks = observed?.items ?? [];
+        const pagination = observed ? withTotalScope(observed.pagination, false, true, tasks.length, observed.complete)
+          : emptyPagination(input.page, input.per_page);
         return structuredResult({
           tasks, pagination, applied_filters,
           scan: { candidates_scanned: rows.length, matches_in_page: tasks.length,

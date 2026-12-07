@@ -18,8 +18,8 @@ const Numbers = z.array(Value).min(1).max(DETAIL_LIMIT);
 const Input = z.strictObject({
   incident_id: Value.describe('Target incident internal ID or display number.'),
   problem_number: Value.optional().describe('Problem display number. An incident can link to one problem.'),
-  change_numbers: Numbers.optional().describe('Change display numbers to add. Changed problem, change and incident lists can contain at most 25 retained and added links combined.'),
-  related_incident_numbers: Numbers.optional().describe('Other incident display numbers to add. Shares the 25-link verification limit for changed numbered lists.'),
+  change_numbers: Numbers.optional().describe('Change display numbers to add. Writes can verify at most 25 retained and added links across the requested problem, change and incident lists.'),
+  related_incident_numbers: Numbers.optional().describe('Other incident display numbers to add. Shares the 25-link verification limit for requested numbered lists.'),
   hardware_ids: z.array(Value).min(1).max(100).optional().describe('Hardware internal IDs to add. The merged hardware list can contain at most 1,000 links.'),
 });
 
@@ -133,20 +133,20 @@ export function registerLinkRecordsToIncident(server: McpServer, ctx: ToolContex
 
             added[field] = [...requested].filter(number => !existing.has(number));
             already_linked[field] = [...requested].filter(number => existing.has(number));
+            const merged = new Set([...existing, ...added[field]]);
+            if (merged.size > COLLECTION_LIMIT) throw new InputError('The merged link collection exceeds the 1,000-link limit.');
+            if (key !== 'assets') verificationReads += merged.size;
+            expected.set(key, { values: merged, identities });
             if (added[field].length) {
-              const merged = new Set([...existing, ...added[field]]);
-              if (merged.size > COLLECTION_LIMIT) throw new InputError('The merged link collection exceeds the 1,000-link limit.');
-              if (key !== 'assets') verificationReads += merged.size;
-              if (verificationReads > DETAIL_LIMIT) {
-                throw new InputError('Changed problem, change and incident lists exceed the combined 25-link verification limit. Include existing links when counting.');
-              }
-              expected.set(key, { values: merged, identities });
               payload[key] = [...merged].map(value => key === 'assets' ? { id: value } : { number: value });
             }
           }
 
           const result = { incident_id: id, added, already_linked };
-          if (!expected.size) return structuredResult(result, `Incident ${id} already has the requested links.`);
+          if (!Object.keys(payload).length) return structuredResult(result, `Incident ${id} already has the requested links.`);
+          if (verificationReads > DETAIL_LIMIT) {
+            throw new InputError('Requested problem, change and incident lists exceed the combined 25-link verification limit. Include existing links when counting.');
+          }
           const body = { incident: payload };
           const gated = checkWriteMode(ctx, { method: 'PUT', path, body, action: `link records to incident ${id}` });
           if (gated) return gated;

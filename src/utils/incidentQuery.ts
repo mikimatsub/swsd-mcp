@@ -1,7 +1,7 @@
 import type { ListIncidentsInput } from '../schemas/incident.js';
 import type { SwsdClient } from '../swsd/client.js';
 import { requireListArray } from '../swsd/list-helper.js';
-import { emptyPagination, withTotalScope } from '../swsd/pagination.js';
+import { emptyPagination, PageWalk, withTotalScope } from '../swsd/pagination.js';
 import { normalizedEmail, record } from '../swsd/recordShape.js';
 import { toIncidentSummary } from '../swsd/mappers/incident.js';
 import { passesUpdatedCutoff, planIncidentDates } from './incidentDates.js';
@@ -67,38 +67,34 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
   const params: Record<string, unknown> = { ...constraints, page: input.page, per_page: input.per_page };
   if (input.sort_by) params.sort_by = input.sort_by;
   if (input.sort_order) params.sort_order = input.sort_order;
-  const { body, pagination } = await client.get<unknown>('/incidents.json', params);
-  const rows = requireListArray(body);
-  const incidents = [];
-  let unreadable = false;
-  for (const row of rows) {
+  const response = await client.get<unknown>('/incidents.json', params);
+  const rows = requireListArray(response.body);
+  const observed = new PageWalk(input.page).observe(input.page, response, rows.map(row => {
     requireAssignmentScope(row, input.assigned_to_group, assignee);
     if (requesterEmail && requesterIds) requireRequesterScope(row, 'requester', requesterEmail, requesterIds);
     if (creatorEmail && creatorIds) requireRequesterScope(row, 'created_by', creatorEmail, creatorIds);
     const summary = toIncidentSummary(row);
     const raw = record(row);
-    if (!summary || !raw) {
-      unreadable = true;
-      continue;
-    }
+    return summary && raw ? { id: summary.id, summary, raw } : null;
+  }));
+  const incidents = [];
+  for (const { summary, raw } of observed.items) {
     if (!passesUpdatedCutoff(summary.updated_at, cutoff) ||
       (input.unassigned && raw.assignee !== null) ||
       (subcategories.size && (!summary.subcategory || !subcategories.has(fold(summary.subcategory)))) ||
       (origins.size && (!summary.origin || !origins.has(fold(summary.origin)))) ||
       (input.custom_field && !customFieldMatches(raw.custom_fields_values, input.custom_field)) ||
-      (text.match && !text.match(row))) continue;
+      (text.match && !text.match(raw))) continue;
     incidents.push(summary);
   }
   const local = Boolean(text.match || input.unassigned || input.custom_field || subcategories.size || origins.size || cutoff);
   return {
     incidents,
-    pagination: withTotalScope(pagination, local, Object.keys(constraints).length > 0, incidents.length,
-      !unreadable && pagination.page === 1 && !pagination.has_more &&
-      (pagination.total === undefined || pagination.total === rows.length)),
+    pagination: withTotalScope(observed.pagination, local, Object.keys(constraints).length > 0, incidents.length, observed.complete),
     applied_filters,
     scan: {
       candidates_scanned: rows.length, matches_in_page: incidents.length,
-      unscanned_candidates_remain: pagination.has_more, client_filter_applied: local,
+      unscanned_candidates_remain: observed.pagination.has_more, client_filter_applied: local,
     },
   };
 }

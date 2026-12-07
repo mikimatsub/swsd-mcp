@@ -5,6 +5,8 @@ import { GetIncidentAttachmentInput } from '../../schemas/attachment.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
+import { PageWalk } from '../../swsd/pagination.js';
+import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { collectIncidentAttachments, rasterImageType } from '../../swsd/incidentAttachments.js';
 import { InputError, resolveIncidentRef } from '../../utils/idResolver.js';
 
@@ -27,11 +29,17 @@ export function registerGetIncidentAttachment(server: McpServer, ctx: ToolContex
       const { body } = await ctx.client.get<unknown>(`/incidents/${id}.json`, { layout: 'long' });
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('Could not read this incident. Retry the attachment listing.');
       const comments: unknown[] = [];
+      const walk = new PageWalk();
       for (let page = 1; ; page++) {
         const result = await ctx.client.get<unknown>(`/incidents/${id}/comments.json`, { page, per_page: 100 });
-        comments.push(...requireListArray(result.body));
-        if (!result.pagination.has_more) break;
-        if (page >= 50 || (result.pagination.next_page !== undefined && result.pagination.next_page !== page + 1)) {
+        const observed = walk.observe(page, result, requireListArray(result.body).map(value => {
+          const comment = unwrapRecord(value, 'comment');
+          const commentId = wireId(comment?.id);
+          return commentId ? { ...comment, id: commentId } : null;
+        }));
+        comments.push(...observed.items);
+        if (observed.complete) break;
+        if (page >= 50 || observed.incomplete || observed.nextPage === undefined) {
           throw new InputError('Could not finish scanning all comment pages. View this incident’s attachments in SWSD.');
         }
       }

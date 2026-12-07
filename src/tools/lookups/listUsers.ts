@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { ListUsersInput } from '../../schemas/lookup.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
-import { withTotalScope } from '../../swsd/pagination.js';
-import { normalizedEmail, positiveId } from '../../swsd/recordShape.js';
+import { PageWalk, withTotalScope } from '../../swsd/pagination.js';
+import { normalizedEmail } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
@@ -48,11 +48,11 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
         const email = normalizedEmail(input.email);
         if (email) params.email = input.email;
         else if (query) params.query = query;
-        const { body, pagination } = await ctx.client.get<unknown>('/users.json', params);
-        const rows = requireListArray(body);
-        const items = rows.map(toUserSummary).filter(item => item !== null);
-        if (email && (items.length !== rows.length ||
-          items.some(item => !positiveId(item.id) || normalizedEmail(item.email) !== email))) {
+        const response = await ctx.client.get<unknown>('/users.json', params);
+        const rows = requireListArray(response.body);
+        const observed = new PageWalk(input.page).observe(input.page, response, rows.map(toUserSummary));
+        const { items, pagination } = observed;
+        if (email && (observed.incomplete || items.some(item => normalizedEmail(item.email) !== email))) {
           throw new InputError('SWSD did not honor the exact user email filter.');
         }
         const localQuery = email && query ? query.toLowerCase() : undefined;
@@ -61,9 +61,7 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
           (!input.available_for_assignment_only || item.available_for_assignment === true) &&
           (!localQuery || item.name.toLowerCase().includes(localQuery) ||
             (item.email?.toLowerCase().includes(localQuery) ?? false)));
-        const scope = withTotalScope(pagination, local, Boolean(email || query), filtered.length,
-          items.length === rows.length && pagination.page === 1 && !pagination.has_more &&
-          (pagination.total === undefined || pagination.total === rows.length));
+        const scope = withTotalScope(pagination, local, Boolean(email || query), filtered.length, observed.complete);
         const scan = local ? { candidates_scanned: rows.length, matches_in_page: filtered.length,
           unscanned_candidates_remain: pagination.has_more, client_filter_applied: true } : undefined;
         return structuredResult(

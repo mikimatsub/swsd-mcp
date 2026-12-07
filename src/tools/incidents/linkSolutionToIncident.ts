@@ -12,8 +12,10 @@ import {
   incidentPath, readIncidentForMerge, requireUnchangedFields, verifyIncidentWrite, withIncidentMerge,
 } from './incidentMutation.js';
 
+const SOLUTION_LIMIT = 1_000;
+
 function extractExistingSolutionIds(value: unknown): Set<number> {
-  if (!Array.isArray(value) || value.length > 1_000) {
+  if (!Array.isArray(value) || value.length > SOLUTION_LIMIT) {
     throw new InputError('SWSD did not return a complete, readable solution list.');
   }
   const ids = new Set<number>();
@@ -54,6 +56,7 @@ export function registerLinkSolutionToIncident(server: McpServer, ctx: ToolConte
           );
 
           const merged = [...existing, solution];
+          if (merged.length > SOLUTION_LIMIT) throw new InputError('The merged solution list exceeds the 1,000-link verification limit.');
           const payload = buildIncidentWritePayload({ solution_ids: merged });
           const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload, action: `link solution ${solution} to incident ${id}` });
           if (gated) return gated;

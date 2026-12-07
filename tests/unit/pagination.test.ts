@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseLinkHeader, extractPagination, withTotalScope } from '../../src/swsd/pagination.js';
+import { PageWalk, parseLinkHeader, extractPagination, withTotalScope } from '../../src/swsd/pagination.js';
 
 function makeHeaders(init: Record<string, string>): Headers {
   const h = new Headers();
@@ -98,5 +98,80 @@ describe('extractPagination', () => {
     const p = extractPagination(h, 1, 25, 7);
     expect(p.total).toBe(7);
     expect(p.has_more).toBe(false);
+  });
+});
+
+describe('PageWalk', () => {
+  function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}) {
+    const headers = new Headers(init);
+    const collection = new URL('https://pagination.invalid/incidents.json');
+    const pagination = extractPagination(headers, page, 25, ids.length, collection);
+    return walk.observe(page, { pagination, headers, collection }, ids.map(id => ({ id })));
+  }
+
+  it.each([
+    { 'X-Total-Pages': '3', 'X-Per-Page': '1' },
+    { 'X-Total-Count': '3', 'X-Per-Page': '1' },
+    { Link: '<?page=2>; rel="next", <?page=3>; rel="last"', 'X-Per-Page': '1' },
+  ])('retains advertised bounds after later pages omit %j', headers => {
+    const walk = new PageWalk();
+    expect(observe(walk, 1, [21], headers as HeadersInit)).toMatchObject({ nextPage: 2, complete: false });
+    expect(observe(walk, 2, [22])).toMatchObject({ nextPage: 3, complete: false, pagination: { per_page: 1 } });
+    expect(observe(walk, 3, [23])).toMatchObject({ nextPage: undefined, complete: true, distinct: 3 });
+  });
+
+  it('retains an effective size without a count until a short page arrives', () => {
+    const walk = new PageWalk();
+    expect(observe(walk, 1, [21, 22], { 'X-Per-Page': '2' }).nextPage).toBe(2);
+    expect(observe(walk, 2, [23, 24]).nextPage).toBe(3);
+    expect(observe(walk, 3, [25]).complete).toBe(true);
+  });
+
+  it.each([
+    { 'X-Total-Pages': '4' },
+    { 'X-Total-Count': '4' },
+    { 'X-Per-Page': '2' },
+    { Link: '<?page=1>; rel="prev"' },
+    { Link: '<https://mismatch.invalid/incidents.json?page=3>; rel="next"' },
+    { Link: '<?page=4>; rel="next"' },
+  ])('rejects a changed or discontinuous bound %j', headers => {
+    const walk = new PageWalk();
+    observe(walk, 1, [21], { 'X-Total-Pages': '3', 'X-Total-Count': '3', 'X-Per-Page': '1' });
+    expect(observe(walk, 2, [22], headers as HeadersInit)).toMatchObject({ nextPage: undefined, incomplete: true, complete: false });
+  });
+
+  it('deduplicates verified IDs and keeps an advertised terminal page terminal', () => {
+    const walk = new PageWalk();
+    observe(walk, 1, [21], { 'X-Total-Count': '2', 'X-Per-Page': '1' });
+    expect(observe(walk, 2, [21])).toMatchObject({ items: [], distinct: 1, incomplete: true, complete: false,
+      pagination: { has_more: false, total: undefined } });
+  });
+
+  it('does not clear conflicting rows on subsequent clean pages', () => {
+    const walk = new PageWalk();
+    const first = observe(walk, 1, [21, 21, 0], { 'X-Total-Pages': '2' });
+    expect(first).toMatchObject({ items: [{ id: 21 }], nextPage: 2, incomplete: true });
+    expect(observe(walk, 2, [22])).toMatchObject({ distinct: 2, incomplete: true, complete: false });
+  });
+
+  it.each([{ ids: [21] }, { ids: [21, 22, 23, 24] }])('enforces the row bounds of a restarted probe for $ids', ({ ids }) => {
+    const walk = new PageWalk(1, { min: 2, max: 3 });
+    expect(observe(walk, 1, ids)).toMatchObject({ incomplete: true, complete: false });
+  });
+
+  it('does not accept an empty page that was explicitly linked from the previous page', () => {
+    const walk = new PageWalk();
+    expect(observe(walk, 1, [21], { Link: '<?page=2>; rel="next"' }).nextPage).toBe(2);
+    expect(observe(walk, 2, [])).toMatchObject({ incomplete: true, complete: false });
+  });
+
+  it('does not claim a complete walk when starting after page one', () => {
+    expect(observe(new PageWalk(2), 2, [21], { 'X-Total-Pages': '2' }))
+      .toMatchObject({ incomplete: false, complete: false });
+  });
+
+  it.each(['1', '51'])('withholds a total of %s when it cannot fit in two pages of up to 25', total => {
+    expect(observe(new PageWalk(), 1, [21], { 'X-Total-Pages': '2', 'X-Total-Count': total }))
+      .toMatchObject({ pagination: { total: undefined }, incomplete: true, complete: false });
   });
 });

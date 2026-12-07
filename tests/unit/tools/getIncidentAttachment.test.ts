@@ -57,7 +57,7 @@ describe('incident attachment tool', () => {
     const original = client.get;
     vi.spyOn(client, 'get').mockImplementation(async <T>(path: string, params?: Record<string, unknown>) => {
       if (!path.endsWith('/comments.json')) return original<T>(path, params);
-      return { body: (params?.page === 1 ? [] : [{ id: 99, body: '<IMG SRC=&#47;attachments/comment/c.png><img src="/attachments/image/a.png">' }]) as T,
+      return { body: (params?.page === 1 ? [{ id: 98, body: 'Comment without an attachment' }] : [{ id: 99, body: '<IMG SRC=&#47;attachments/comment/c.png><img src="/attachments/image/a.png">' }]) as T,
         headers: new Headers(), pagination: { page: Number(params?.page), per_page: 100, has_more: params?.page === 1 } };
     });
     const out = await call({ id: 123456789 });

@@ -6,6 +6,8 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toGenericRecordSummary } from '../../swsd/mappers/record.js';
+import { PageWalk } from '../../swsd/pagination.js';
+import { unwrapRecord } from '../../swsd/recordShape.js';
 import { ListIncidentTasksInput } from '../../schemas/task.js';
 import { RECORD_REFERENCE_DESCRIPTION, resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from './writeMode.js';
@@ -155,25 +157,24 @@ export function registerSafeSubresourceDelete(
         const parentPath = `/incidents/${String(incidentId)}/${collection}`;
         const request = { method: 'DELETE' as const, path: `${parentPath}/${String(id)}.json` };
         let record: ({ id: number; incident_id: number } & Record<string, unknown>) | undefined;
+        const walk = new PageWalk();
         // Bounded scan: at most 20 pages of 100 (2,000 sub-records) before giving up without deleting.
         for (let page = 1; page <= 20; page++) {
-          const { body, pagination } = await ctx.client.get<unknown>(`${parentPath}.json`, { page, per_page: 100 });
-          if (!Array.isArray(body)) {
+          const response = await ctx.client.get<unknown>(`${parentPath}.json`, { page, per_page: 100 });
+          if (!Array.isArray(response.body)) {
             return toolError(`Could not verify ${kind} ${String(id)} from SWSD. No DELETE request was sent.`);
           }
-          for (const row of body as unknown[]) {
-            const raw = row && typeof row === 'object' && envelopeKey in row
-              ? (row as Record<string, unknown>)[envelopeKey] : row;
-            const summary = summarize(raw);
-            if (summary && Number.isInteger(summary.id) && summary.id > 0 && summary.id === id) {
-              record = { ...summary, incident_id: incidentId };
-              break;
-            }
+          const observed = walk.observe(page, response, response.body.map(row => summarize(unwrapRecord(row, envelopeKey))));
+          if (observed.incomplete) break;
+          const summary = observed.items.find(row => row.id === id);
+          if (summary) {
+            record = { ...summary, incident_id: incidentId };
+            break;
           }
-          if (record) break;
-          if (!pagination.has_more) {
+          if (observed.complete) {
             return toolError(`${kind} ${String(id)} not found on incident ${String(incidentId)}. No DELETE request was sent.`);
           }
+          if (observed.nextPage === undefined) break;
         }
         if (!record) {
           return toolError(`Could not verify ${kind} ${String(id)} within the list page limit. No DELETE request was sent.`);

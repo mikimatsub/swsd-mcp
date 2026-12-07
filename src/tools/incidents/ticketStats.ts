@@ -9,6 +9,8 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { PageWalk } from '../../swsd/pagination.js';
+import { positiveId } from '../../swsd/recordShape.js';
 import { computeSlaRisk } from '../../swsd/mappers/slaRisk.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -67,22 +69,26 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       // Separate queries preserve OR semantics: combining the date filters would
       // incorrectly exclude older incidents updated/resolved during this window.
       // Query keys follow listIncidents.ts and https://apidoc.samanage.com/.
-      const scans: Array<{ page: number; params: Record<string, unknown> }> = [
-        { page: 1, params: { created_from: window.from, created_to: window.to } },
-        { page: 1, params: { updated_from: window.from, updated_to: window.to } },
+      const scans: Array<{ page: number; params: Record<string, unknown>; walk: PageWalk }> = [
+        { page: 1, params: { created_from: window.from, created_to: window.to }, walk: new PageWalk() },
+        { page: 1, params: { updated_from: window.from, updated_to: window.to }, walk: new PageWalk() },
       ];
       const scan = { pages_scanned: 0, truncated: false };
       const candidates = new Map<number, NonNullable<ReturnType<typeof toIncidentDetail>>>();
       while (scans.length > 0 && scan.pages_scanned < input.max_pages) {
         const current = scans.shift()!;
         const params: Record<string, unknown> = { ...current.params, ...assignmentParams(input.assigned_to_group), page: current.page, per_page: input.per_page };
-        const { body, pagination } = await ctx.client.get<unknown>('/incidents.json', params);
+        const response = await ctx.client.get<unknown>('/incidents.json', params);
         scan.pages_scanned++;
-        if (!Array.isArray(body)) return toolError('Unexpected SWSD incident list response: expected an array.');
-        for (const row of body) {
+        if (!Array.isArray(response.body)) return toolError('Unexpected SWSD incident list response: expected an array.');
+        const details = response.body.map(row => {
           requireAssignmentScope(row, input.assigned_to_group);
-          const detail = toIncidentDetail(row);
-          if (!detail || !Number.isSafeInteger(detail.id) || detail.id <= 0) continue;
+          return toIncidentDetail(row);
+        });
+        const observed = current.walk.observe(current.page, response, details);
+        // Reconcile the newest valid projection independently of scan completeness.
+        for (const detail of details) {
+          if (!detail || !positiveId(detail.id)) continue;
           const previous = candidates.get(detail.id);
           const incomingTime = parseIncidentTimestamp(detail.updated_at);
           const previousTime = parseIncidentTimestamp(previous?.updated_at);
@@ -90,14 +96,8 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
             candidates.set(detail.id, detail);
           }
         }
-        if (pagination.has_more) {
-          const nextPage = pagination.next_page ?? current.page + 1;
-          if (nextPage === current.page + 1 && nextPage <= 10_000) {
-            scans.push({ ...current, page: nextPage });
-          } else {
-            scan.truncated = true;
-          }
-        }
+        if (observed.nextPage !== undefined) scans.push({ ...current, page: observed.nextPage });
+        else scan.truncated ||= !observed.complete;
       }
       scan.truncated ||= scans.length > 0;
       const totals = { total: 0, open: 0, resolved_in_window: 0, created_in_window: 0, breached: 0, unassigned: 0 };

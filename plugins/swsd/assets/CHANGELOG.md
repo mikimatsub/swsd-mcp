@@ -24,16 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Resolve individual assignees across pages and report lookup failures. (#257)
 - Send valid incident date ranges, use midnight UTC for relative day and week
   cutoffs, keep fractional seconds in exact cutoffs, and restore ticket statistics. (#258)
-- Restore user search by name or email and keep the address as entered for
-  exact email lookups. Search group, role, and category names across up to
-  2,000 directory rows and paginate the matches. (#259)
+- Restore user search by name or email. Search group, role, and category names
+  across up to 2,000 directory rows and paginate the matches. (#259)
 - Keep SolarWinds date, state, and assignment filters active when searching
   incident text. Search the fetched page within that scope. When using only
   page-level filters, apply them to the SolarWinds search results. (#260)
-- Keep apostrophes in searches that require every word. (#261)
 - Verify the requested assignee and retained recipients and links before
-  reporting success. Include the new ticket ID when a create needs follow-up.
-  The Windows custom profile picker shows tools from the active runtime. (#262)
+  reporting success. The Windows custom profile picker shows tools from the
+  active runtime. (#262)
 - Respect SolarWinds pagination headers, preserve directory and record
   results returned in documented wrappers, and check additional pages for
   display-number lookups and warranty previews.
@@ -45,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Block redirects on authenticated SolarWinds API requests to keep the SWSD
-  token from being forwarded to another host. (#257, #262)
+  token from being forwarded to another host.
 
 ## [3.5.1] - 2026-12-06
 

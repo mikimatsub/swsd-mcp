@@ -263,6 +263,13 @@ describe('sla-risk renderPayload -- empty state', () => {
 });
 
 describe('sla-risk renderPayload -- title and chips', () => {
+  it.each([false, true])('uses actual pagination for the next-page label (has_more=%s)', has_more => {
+    const data = { ...payload([inc()]), pagination: { has_more },
+      scan: { incomplete: true, unscanned_candidates_remain: true } };
+    renderPayload(targets, data);
+    expect(targets.title?.textContent).toBe(`SLA Risk (1 shown, ${has_more ? 'more pages available, ' : ''}incomplete results)`);
+  });
+
   it('shows the incident count in the title', () => {
     renderPayload(targets, payload([inc({ id: 1 }), inc({ id: 2 })]));
     expect(targets.title?.textContent).toBe('SLA Risk (2)');

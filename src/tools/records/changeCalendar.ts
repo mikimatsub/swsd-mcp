@@ -7,6 +7,8 @@ import { toolError } from '../../mcp/errors.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
+import { PageWalk } from '../../swsd/pagination.js';
+import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { buildCalendar, calendarWindow, isUnscheduled, matchesCalendarFilters, toCalendarItem } from '../../swsd/mappers/changeCalendar.js';
 
 const UI_RESOURCE_URI = 'ui://swsd/change-calendar.html';
@@ -39,19 +41,24 @@ export function registerChangeCalendar(server: McpServer, ctx: ToolContext): voi
       const scan = { pages_fetched: { change: 0, release: 0 }, rows_scanned: 0, unscheduled: 0, truncated: false };
       const candidates: CalendarItem[] = [];
       for (const kind of kinds) {
+        const walk = new PageWalk();
         for (let page = 1; page <= input.max_pages; page++) {
-          const { body, pagination } = await ctx.client.get<unknown>(PATHS[kind], { page, per_page: input.per_page });
+          const response = await ctx.client.get<unknown>(PATHS[kind], { page, per_page: input.per_page });
           scan.pages_fetched[kind]++;
-          const rows = requireListArray(body);
+          const rows = requireListArray(response.body);
           scan.rows_scanned += rows.length;
-          for (const row of rows) {
+          const observed = walk.observe(page, response, rows.map(value => {
+            const row = unwrapRecord(value, kind);
+            const id = wireId(row?.id);
+            return id ? { id, row } : null;
+          }));
+          for (const { row } of observed.items) {
             if (isUnscheduled(row, kind)) scan.unscheduled++;
             const item = toCalendarItem(row, kind);
             if (item && matchesCalendarFilters(item, input, window)) candidates.push(item);
           }
-          if (!pagination.has_more) break;
-          if (page === input.max_pages || (pagination.next_page ?? page + 1) !== page + 1) {
-            scan.truncated = true;
+          if (page === input.max_pages || observed.nextPage === undefined) {
+            scan.truncated ||= !observed.complete;
             break;
           }
         }

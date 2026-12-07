@@ -12,6 +12,7 @@ export interface SwsdGetResult<T> {
   pagination: PaginationMeta;
   headers: Headers;
   lastPage?: number;
+  collection?: URL;
 }
 
 export interface SwsdRawResult {
@@ -159,8 +160,9 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       const { body, headers } = await rawRequest(path, { method: 'GET', query: merged });
       const rows = collectionKey ? record(body)?.[collectionKey] ?? body : body;
       const bodyLength = Array.isArray(rows) ? rows.length : 1;
-      const { lastPage, ...pagination } = extractPagination(headers, page, perPage, bodyLength, new URL(baseUrl + ensureLeadingSlash(path)));
-      return { body: body as T, pagination, headers, lastPage };
+      const collection = new URL(baseUrl + ensureLeadingSlash(path));
+      const { lastPage, ...pagination } = extractPagination(headers, page, perPage, bodyLength, collection);
+      return { body: body as T, pagination, headers, lastPage, collection };
     },
     async post<T>(path: string, body: unknown): Promise<SwsdMutationResult<T>> {
       const res = await rawRequest(path, { method: 'POST', body });

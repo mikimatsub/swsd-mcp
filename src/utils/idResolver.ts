@@ -35,7 +35,8 @@
  * verifying probe data.
  */
 import type { SwsdClient } from '../swsd/client.js';
-import { record, unwrapRecord, wireId } from '../swsd/recordShape.js';
+import { PageWalk } from '../swsd/pagination.js';
+import { unwrapRecord, wireId } from '../swsd/recordShape.js';
 
 /**
  * Digit-count threshold separating numbers from ids. Values with this many
@@ -119,38 +120,37 @@ async function lookupByNumber(
   kind: 'incident' | 'solution' | 'problem',
 ): Promise<{ id: number }> {
   let match: number | undefined;
-  let total: number | undefined;
-  let scanned = 0;
+  const walk = new PageWalk();
   for (let page = 1; page <= 10; page++) {
-    const { body, pagination } = await client.get<unknown>(path, {
+    const response = await client.get<unknown>(path, {
       query: input, per_page: RESOLVE_PAGE_SIZE, ...(page > 1 ? { page } : {}),
     });
-    if (!Array.isArray(body)) {
+    if (!Array.isArray(response.body)) {
       throw new InputError(`Could not resolve ${kind} number ${input}: SWSD returned an unexpected non-array response shape.`);
     }
-    if (pagination.page !== page || (total !== undefined && pagination.total !== undefined && total !== pagination.total)) break;
-    total ??= pagination.total;
-    scanned += body.length;
-    for (const value of body) {
+    const observed = walk.observe(page, response, response.body.map(value => {
       const row = unwrapRecord(value, kind);
-      if (!row && record(value)?.[kind] !== undefined) {
+      if (!row) {
         throw new InputError(`SWSD returned a contradictory ${kind} record during the number lookup.`);
       }
-      if (wireId(row?.number) !== input) continue;
-      const id = wireId(row?.id);
-      if (!id) throw new InputError(`SWSD returned an invalid ID for ${kind} number ${input}.`);
+      const id = wireId(row.id);
+      const number = wireId(row.number);
+      return id && number ? { id, number } : null;
+    }));
+    for (const { id, number } of observed.items) {
+      if (number !== input) continue;
       if (match !== undefined && match !== id) {
         throw new InputError(`Multiple ${kind} records match number ${input}. Use a verified internal ID.`);
       }
       match = id;
     }
-    if (!pagination.has_more && (total === undefined || scanned === total)) {
+    if (observed.complete) {
       if (match !== undefined) return { id: match };
       throw new InputError(
         `No ${kind} found with number ${input} in this tenant. If you meant the internal id, pass the 9-digit value (e.g., 180457930).`,
       );
     }
-    if (!pagination.has_more || !body.length || (pagination.next_page ?? page + 1) !== page + 1) break;
+    if (observed.incomplete || observed.nextPage === undefined) break;
   }
   throw new InputError(`Could not verify a unique ${kind} number ${input} within the search limit. Use a verified internal ID.`);
 }

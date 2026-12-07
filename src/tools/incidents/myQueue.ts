@@ -7,7 +7,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
-import { emptyPagination, withTotalScope } from '../../swsd/pagination.js';
+import { emptyPagination, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, type SlaRiskLevel } from '../../swsd/mappers/slaRisk.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
@@ -99,24 +99,21 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         }
 
         const fallback = emptyPagination(input.page, input.per_page);
-        const { body, pagination } = assignee === null
-          ? { body: [], pagination: fallback }
-          : await ctx.client.get<unknown>('/incidents.json', params);
-        const candidates = requireListArray(body);
+        const response = assignee === null ? undefined : await ctx.client.get<unknown>('/incidents.json', params);
+        const candidates = response ? requireListArray(response.body) : [];
         const clientFilterApplied = assignee !== null && updated.cutoff !== undefined;
-        let unreadable = false;
-        const withRisk = candidates.flatMap(row => {
+        const observed = response && new PageWalk(input.page).observe(input.page, response, candidates.map(row => {
           requireAssignmentScope(row, input.assigned_to_group, assignee);
           const incident = toIncidentSummary(row);
-          if (!incident) {
-            unreadable = true;
-            return [];
-          }
+          return incident ? { id: incident.id, incident, row } : null;
+        }));
+        const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
           if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
           const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);
           return [{ ...incident, minutes_to_breach: risk.minutes_to_breach, risk: risk.risk }];
         });
 
+        const pagination = observed?.pagination ?? fallback;
         const summary =
           `Queue: ${String(withRisk.length)} incident${withRisk.length === 1 ? '' : 's'} ` +
           `${resolvedEmail ? `for ${resolvedEmail} ` : ''}` +
@@ -140,10 +137,8 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
               minutes_to_breach: i.minutes_to_breach,
               risk: i.risk as SlaRiskLevel,
             })),
-            pagination: assignee === null ? fallback : withTotalScope(pagination, clientFilterApplied,
-              Object.keys(applied_filters).length > 0, withRisk.length,
-              !unreadable && pagination.page === 1 && !pagination.has_more &&
-              (pagination.total === undefined || pagination.total === candidates.length)),
+            pagination: observed ? withTotalScope(pagination, clientFilterApplied,
+              Object.keys(applied_filters).length > 0, withRisk.length, observed.complete) : fallback,
             applied_filters,
             assignee_email: resolvedEmail,
             scan: {
