@@ -148,7 +148,7 @@ function render(): void {
   emptyEl.hidden = filtered.length > 0;
   emptyEl.textContent = pagination?.has_more
     ? 'No matches on this page. More candidate pages are available.'
-    : 'No incidents match the current filter.';
+    : pagination?.matched_total === null ? 'No matches on this page' : 'No incidents match the current filter.';
 }
 
 /**

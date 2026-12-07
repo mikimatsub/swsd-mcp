@@ -43,6 +43,17 @@ describe('incident list count rendering', () => {
       pagination: { total: 20, total_scope: 'filtered' } });
     expect(document.getElementById('title')?.textContent).toBe('Incidents (1 of 20)');
   });
+
+  it.each([
+    { page: 2, total: 2, matched_total: null, has_more: false, message: 'No matches on this page' },
+    { page: 1, total: 0, matched_total: 0, has_more: false, message: 'No incidents match the current filter.' },
+    { page: 1, total: 2, matched_total: null, has_more: true, message: 'No matches on this page. More candidate pages are available.' },
+  ])('shows the empty-state message for page $page and matched_total $matched_total', ({ message, ...pagination }) => {
+    host.onResult({ incidents: [], pagination: { ...pagination, total_scope: 'upstream' } });
+    const empty = document.getElementById('empty');
+    expect(empty?.hidden).toBe(false);
+    expect(empty?.textContent).toBe(message);
+  });
 });
 
 it('renders compact incident context as text within the existing name cell', () => {

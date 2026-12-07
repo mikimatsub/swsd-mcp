@@ -87,10 +87,20 @@ describe('extractPagination', () => {
     expect(p.next_page).toBe(2);
   });
 
-  it('returns has_more=false when total reached exactly', () => {
-    const h = makeHeaders({ 'X-Total-Count': '50' });
+  it('keeps a continuation when earlier pages could have been short', () => {
+    const h = makeHeaders({ 'X-Total-Count': '50', 'X-Per-Page': '25' });
     const p = extractPagination(h, 2, 25, 25);
-    expect(p.has_more).toBe(false);
+    expect(p).toMatchObject({ has_more: true, next_page: 3 });
+  });
+
+  it('honors a terminal Link relation even when prior row counts are unknown', () => {
+    const h = makeHeaders({ 'X-Total-Count': '101', Link: '<?page=2>; rel="prev"' });
+    expect(extractPagination(h, 3, 25, 1)).toMatchObject({ has_more: false, next_page: undefined });
+  });
+
+  it('stops after an empty count-only continuation request', () => {
+    const h = makeHeaders({ 'X-Total-Count': '51' });
+    expect(extractPagination(h, 4, 100, 0)).toMatchObject({ has_more: false, next_page: undefined });
   });
 
   it('falls back to x-total when x-total-count is missing', () => {

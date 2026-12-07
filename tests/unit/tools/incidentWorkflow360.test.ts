@@ -448,6 +448,70 @@ it('#262 searches hardware with the literal prefix and accepts its documented wr
   expect(data).toEqual(expect.objectContaining({ hardware_assets: [expect.objectContaining({ id: 18 })] }));
 });
 
+const statelessLists = [
+  { tool: 'swsd_list_incidents', key: 'incidents', endpoint: '/incidents.json',
+    args: { assigned_to_group: queue, states: ['Assigned'], query: 'onlyfinal specialterm', query_match: 'all' },
+    wire: { 'assigned_to_group[]': String(queue), 'state[]': 'Assigned' },
+    row: (id: number, name: string) => ({ ...incident, id, name }) },
+  { tool: 'swsd_list_users', key: 'users', endpoint: '/users.json',
+    args: { query: 'operator', available_for_assignment_only: true }, wire: { query: 'operator' },
+    row: (id: number, name: string, final: boolean) => ({ user: { id, name, email, available_for_assignment: final } }) },
+  { tool: 'swsd_list_tasks', key: 'tasks', endpoint: '/tasksv2.json', args: { assignee_email: email, states: ['Assigned'] },
+    wire: { 'assigned_to[]': String(personalGroup), 'state[]': 'Assigned', layout: 'long' },
+    row: (id: number, name: string) => ({ id, name, state: 'Assigned', assignee: { email, is_user: true }, parent: { incident } }) },
+  { tool: 'swsd_list_hardware_assets', key: 'hardware_assets', endpoint: '/hardwares.json',
+    args: { query: 'Device*' }, wire: { query: 'Device*' },
+    row: (id: number, name: string) => ({ hardware: { id, name } }) },
+];
+
+it.each(statelessLists.flatMap(list => [false, true].map(capped => ({ ...list, capped }))))(
+  'round 4 follows $tool next_page through the page-three match (count only with cap=$capped)',
+  async ({ tool, key, endpoint, args, wire, row, capped }) => {
+    const pageSizes = capped ? [25, 25, 1] : [25, 24, 1];
+    const total = pageSizes.reduce((sum, size) => sum + size, 0);
+    const targetId = id + total;
+    const per_page = capped ? 100 : 25;
+    const respond: Responder = url => {
+      if (url.pathname !== endpoint) return party(url);
+      const page = pageNumber(url);
+      const offset = pageSizes.slice(0, page - 1).reduce((sum, size) => sum + size, 0);
+      const headers: Record<string, string> = { 'X-Total-Count': String(total) };
+      if (!capped) {
+        headers['X-Per-Page'] = '25';
+        if (page !== 2) headers['X-Total-Pages'] = '3';
+      }
+      return json(Array.from({ length: pageSizes[page - 1] ?? 0 }, (_, index) => {
+        const rowId = id + offset + index + 1;
+        return row(rowId, rowId === targetId ? 'Device operator onlyfinal specialterm' : 'Device operator', rowId === targetId);
+      }), headers);
+    };
+
+    const visited: number[] = [];
+    const foundOn: number[] = [];
+    let page = 1;
+    for (;;) {
+      const { result, data, requests } = await call(tool, { ...args, page, per_page }, respond);
+      expect(result.isError).not.toBe(true);
+      expect(requests.filter(request => request.url.pathname === endpoint).map(decoded))
+        .toEqual([getPage(endpoint, page, per_page, wire)]);
+      const pagination = data?.pagination as { has_more: boolean; next_page?: number; matched_total?: number | null };
+      visited.push(page);
+      if ((data?.[key] as { id: number }[]).some(item => item.id === targetId)) foundOn.push(page);
+      if (key === 'incidents' || key === 'users') expect(pagination.matched_total).toBeNull();
+      if (key !== 'hardware_assets') expect(data?.scan).toMatchObject({ unscanned_candidates_remain: pagination.has_more });
+      if (!pagination.has_more) {
+        expect(pagination.next_page).toBeUndefined();
+        break;
+      }
+      expect(page).toBeLessThan(4);
+      expect(pagination.next_page).toBe(page + 1);
+      page = pagination.next_page!;
+    }
+    expect(visited).toEqual(capped ? [1, 2, 3, 4] : [1, 2, 3]);
+    expect(foundOn).toEqual([3]);
+  },
+);
+
 it('#262 previews create and queue-only assign with documented names', async () => {
   const created = await call('swsd_create_incident', {
     name: 'New ticket', group_name: 'Service Desk', category_name: 'IT', subcategory_name: 'Laptop', cc: [email],

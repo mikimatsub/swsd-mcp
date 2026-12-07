@@ -90,9 +90,11 @@ export function extractPagination(
   const { total, size, lastPage, next, terminal } = pageEvidence(responseHeaders, page, collection);
   const effectiveSize = size ?? perPage;
 
+  // Earlier pages may have been capped or short. With only a count, keep
+  // offering a next page until the observed rows account for it or a later page is empty.
   const has_more = next !== undefined || (lastPage !== undefined ? page < lastPage
-    : total !== undefined ? page * effectiveSize < total
-    : !terminal && bodyLength >= effectiveSize);
+    : !terminal && (total !== undefined ? (page === 1 || bodyLength > 0) && bodyLength < total
+      : bodyLength >= effectiveSize));
 
   return {
     page, per_page: effectiveSize, total, has_more, lastPage,
@@ -154,7 +156,7 @@ export class PageWalk {
     // probe only limits the fallback and constrains the final reconciliation.
     const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
       : !evidence.terminal && (this.total !== undefined
-        ? (fromBeginning ? this.rowsRead : page * size) < this.total
+        ? (fromBeginning || rows.length > 0) && this.rowsRead < this.total
         : fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)));
     const next = hasMore ? explicitNext ?? page + 1 : undefined;
     conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
