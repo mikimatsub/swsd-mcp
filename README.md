@@ -48,7 +48,7 @@ The server holds **zero credentials at rest**. HTTP tokens are supplied per requ
 
 <img src="./docs-site/public/windows/tools.png" alt="Tool guide for the Agent profile, with an example prompt." width="1000">
 
-The source tool reference lists 148 tools, including two scheduled for the next server release. The Windows plugin currently bundles the published 3.5.1 runtime with 146 tools.
+The source tool reference and the Windows plugin's published 3.6.0 runtime expose 148 tools.
 
 *See which tools a profile includes, and copy an example prompt.*
 
