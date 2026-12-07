@@ -87,9 +87,17 @@ describe('extractPagination', () => {
     expect(p.next_page).toBe(2);
   });
 
-  it('stops at a final page proven by the count and effective size', () => {
-    const h = makeHeaders({ 'X-Total-Count': '50', 'X-Per-Page': '25' });
-    expect(extractPagination(h, 2, 100, 25)).toMatchObject({ has_more: false, next_page: undefined });
+  it.each([
+    { total: '49', has_more: false, next_page: undefined },
+    { total: '50', has_more: true, next_page: 3 },
+  ])('compares a short page against the count and effective size (total=$total)', ({ total, has_more, next_page }) => {
+    const h = makeHeaders({ 'X-Total-Count': total, 'X-Per-Page': '25' });
+    expect(extractPagination(h, 2, 100, 24)).toMatchObject({ has_more, next_page });
+  });
+
+  it('keeps a continuation on a full count-only page when earlier pages may be short', () => {
+    const h = makeHeaders({ 'X-Total-Count': '75', 'X-Per-Page': '25' });
+    expect(extractPagination(h, 3, 25, 25)).toMatchObject({ has_more: true, next_page: 4 });
   });
 
   it('keeps a continuation when the count is unresolved and the effective size is unknown', () => {
@@ -188,9 +196,22 @@ describe('PageWalk', () => {
 
   it('deduplicates verified IDs and keeps an advertised terminal page terminal', () => {
     const walk = new PageWalk();
-    observe(walk, 1, [21], { 'X-Total-Count': '2', 'X-Per-Page': '1' });
+    observe(walk, 1, [21], { 'X-Total-Pages': '2', 'X-Total-Count': '2', 'X-Per-Page': '1' });
     expect(observe(walk, 2, [21])).toMatchObject({ items: [], distinct: 1, incomplete: true, complete: false,
       pagination: { has_more: false, total: undefined } });
+  });
+
+  it('uses distinct IDs when a count-only walk starts at page one', () => {
+    const walk = new PageWalk();
+    expect(observe(walk, 1, [21, 21], { 'X-Total-Count': '3', 'X-Per-Page': '2' })).toMatchObject({ nextPage: 2 });
+    expect(observe(walk, 2, [22])).toMatchObject({ distinct: 2, nextPage: 3 });
+    expect(observe(walk, 3, [23])).toMatchObject({ distinct: 3, nextPage: undefined, incomplete: true });
+  });
+
+  it.each([true, false])('honors a client-supplied has_more=%s before inferring from the count', has_more => {
+    const pagination = { page: 1, per_page: 1, total: has_more ? 1 : 2, has_more };
+    expect(new PageWalk().observe(1, { pagination, headers: new Headers() }, [{ id: 21 }]).pagination)
+      .toMatchObject({ has_more, next_page: has_more ? 2 : undefined });
   });
 
   it('does not clear conflicting rows on subsequent clean pages', () => {

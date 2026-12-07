@@ -261,7 +261,7 @@ it('round 2 N8 refuses an exact local incident total with duplicate IDs', async 
     json([incident, { ...incident, name: 'Conflicting projection' }], { 'X-Total-Count': '2' }));
   expect(requests.map(decoded)).toEqual([getPage('/incidents.json', 1, 25)]);
   expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
-  expect(data?.pagination).toMatchObject({ matched_total: null, has_more: false });
+  expect(data?.pagination).toMatchObject({ matched_total: null, has_more: true, next_page: 2 });
 });
 
 it('round 2 N9 distinguishes incomplete SLA results from a next page', async () => {
@@ -465,14 +465,21 @@ const statelessLists = [
     row: (id: number, name: string) => ({ hardware: { id, name } }) },
 ];
 
-it('round 5 stops the bounded SLA walk on a proven final page two', async () => {
-  const { result, data, requests } = await call('swsd_sla_risk', { page: 2, per_page: 1, max_results: 100 }, url =>
-    json(pageNumber(url) === 2 ? [incident] : [], { 'X-Total-Count': '2', 'X-Per-Page': '1' }));
+it.each([
+  { page: 1, explicit: false, visited: [1, 2] },
+  { page: 2, explicit: false, visited: [2, 3] },
+  { page: 2, explicit: true, visited: [2] },
+])('stops the size-one SLA walk from page $page with explicit bounds=$explicit', async ({ page, explicit, visited }) => {
+  const { result, data, requests } = await call('swsd_sla_risk', { page, per_page: 1, max_results: 100 }, url =>
+    json(pageNumber(url) <= 2 ? [{ ...incident, id: id + pageNumber(url) }] : [],
+      { 'X-Total-Count': '2', 'X-Per-Page': '1', ...(explicit ? { 'X-Total-Pages': '2' } : {}) }));
   expect(result.isError).not.toBe(true);
-  expect(requests.map(({ url }) => pageNumber(url))).toEqual([2]);
-  expect(data?.pagination).toMatchObject({ page: 2, has_more: false });
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual(visited);
+  expect(data?.pagination).toMatchObject({ page: visited.at(-1), has_more: false });
   expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
-  expect(data?.scan).toMatchObject({ pages_scanned: 1, earlier_pages_excluded: true, unscanned_candidates_remain: false });
+  expect(data?.scan).toMatchObject({
+    pages_scanned: visited.length, earlier_pages_excluded: page > 1, unscanned_candidates_remain: false, incomplete: false,
+  });
 });
 
 it('round 5 flags a bounded SLA walk cut off at the input limit', async () => {
@@ -485,43 +492,53 @@ it('round 5 flags a bounded SLA walk cut off at the input limit', async () => {
   expect(data?.scan).toMatchObject({ pages_scanned: 2, unscanned_candidates_remain: true, incomplete: false, truncated: true });
 });
 
-it.each(statelessLists)('round 5 stops $tool on a proven final page', async ({ tool, endpoint, args, row }) => {
-  const { result, data, requests } = await call(tool, { ...args, page: 2, per_page: 100 }, url =>
-    url.pathname === endpoint ? json([row(id, 'Device operator onlyfinal specialterm', true)],
-      { 'X-Total-Count': '2', 'X-Per-Page': '1' }) : party(url));
-  expect(result.isError).not.toBe(true);
-  expect(requests.filter(({ url }) => url.pathname === endpoint).map(({ url }) => pageNumber(url))).toEqual([2]);
-  expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, has_more: false });
-  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
-});
+it.each(statelessLists.flatMap(list => [false, true].map(explicit => ({ ...list, explicit }))))(
+  '$tool resolves a full size-one page two with explicit bounds=$explicit', async ({ tool, endpoint, args, row, explicit }) => {
+    const { result, data, requests } = await call(tool, { ...args, page: 2, per_page: 100 }, url =>
+      url.pathname === endpoint ? json([row(id, 'Device operator onlyfinal specialterm', true)],
+        { 'X-Total-Count': '2', 'X-Per-Page': '1', ...(explicit ? { 'X-Total-Pages': '2' } : {}) }) : party(url));
+    expect(result.isError).not.toBe(true);
+    expect(requests.filter(({ url }) => url.pathname === endpoint).map(({ url }) => pageNumber(url))).toEqual([2]);
+    expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, has_more: !explicit });
+    expect(PaginationOutput.parse(data?.pagination).next_page).toBe(explicit ? undefined : 3);
+  },
+);
 
-it.each([false, true])('round 5 returns valid incident pagination at the input limit (more upstream=%s)', async more => {
+it.each([
+  { total: '10000', bounds: { 'X-Total-Pages': '10000' }, remaining: false },
+  { total: '10000', bounds: {}, remaining: true },
+  { total: '10001', bounds: {}, remaining: true },
+])('returns valid incident pagination at the input limit (total=$total, bounds=$bounds)', async ({ total, bounds, remaining }) => {
   const { result, data, requests } = await call('swsd_list_incidents', { page: 10_000, per_page: 1 }, () =>
-    json([incident], { 'X-Total-Count': more ? '10001' : '10000', 'X-Per-Page': '1' }));
+    json([incident], { 'X-Total-Count': total, 'X-Per-Page': '1', ...bounds } as HeadersInit));
   expect(result.isError).not.toBe(true);
   expect(requests.map(decoded)).toEqual([getPage('/incidents.json', 10_000, 1)]);
   expect(data?.pagination).toMatchObject({ page: 10_000, has_more: false });
   expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
-  if (more) expect(data?.pagination).toHaveProperty('page_limit_reached', true);
+  if (remaining) expect(data?.pagination).toHaveProperty('page_limit_reached', true);
   else expect(data?.pagination).not.toHaveProperty('page_limit_reached');
-  expect(data?.scan).toMatchObject({ unscanned_candidates_remain: more });
+  expect(data?.scan).toMatchObject({ unscanned_candidates_remain: remaining });
 });
 
-it.each(statelessLists.flatMap(list => [false, true].map(capped => ({ ...list, capped }))))(
-  'round 4 follows $tool next_page through the page-three match (count only with cap=$capped)',
-  async ({ tool, key, endpoint, args, wire, row, capped }) => {
-    const pageSizes = capped ? [25, 25, 1] : [25, 24, 1];
+const iteratorCases = [
+  { scenario: 'short middle page', pageSizes: [25, 24, 1], per_page: 25, explicitPages: [1, 3], visitedPages: [1, 2, 3] },
+  { scenario: 'cap without size header', pageSizes: [25, 25, 1], per_page: 100, explicitPages: [], visitedPages: [1, 2, 3, 4] },
+  { scenario: 'ragged four pages', pageSizes: [25, 24, 25, 1], per_page: 25, explicitPages: [1, 2], visitedPages: [1, 2, 3, 4] },
+];
+
+it.each(statelessLists.flatMap(list => iteratorCases.map(testCase => ({ ...list, ...testCase }))))(
+  'follows $tool next_page to the final match with $scenario',
+  async ({ tool, key, endpoint, args, wire, row, pageSizes, per_page, explicitPages, visitedPages }) => {
     const total = pageSizes.reduce((sum, size) => sum + size, 0);
     const targetId = id + total;
-    const per_page = capped ? 100 : 25;
     const respond: Responder = url => {
       if (url.pathname !== endpoint) return party(url);
       const page = pageNumber(url);
       const offset = pageSizes.slice(0, page - 1).reduce((sum, size) => sum + size, 0);
       const headers: Record<string, string> = { 'X-Total-Count': String(total) };
-      if (!capped) {
+      if (explicitPages.length > 0) {
         headers['X-Per-Page'] = '25';
-        if (page !== 2) headers['X-Total-Pages'] = '3';
+        if (explicitPages.includes(page)) headers['X-Total-Pages'] = String(pageSizes.length);
       }
       return json(Array.from({ length: pageSizes[page - 1] ?? 0 }, (_, index) => {
         const rowId = id + offset + index + 1;
@@ -546,12 +563,12 @@ it.each(statelessLists.flatMap(list => [false, true].map(capped => ({ ...list, c
         expect(pagination.next_page).toBeUndefined();
         break;
       }
-      expect(page).toBeLessThan(4);
+      expect(page).toBeLessThan(visitedPages.length);
       expect(pagination.next_page).toBe(page + 1);
       page = pagination.next_page!;
     }
-    expect(visited).toEqual(capped ? [1, 2, 3, 4] : [1, 2, 3]);
-    expect(foundOn).toEqual([3]);
+    expect(visited).toEqual(visitedPages);
+    expect(foundOn).toEqual([pageSizes.length]);
   },
 );
 

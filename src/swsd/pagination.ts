@@ -93,6 +93,14 @@ function pageEvidence(headers: Headers, page: number, collection?: URL) {
   };
 }
 
+function partialWalkHasMore(
+  rowsOnPage: number, rowsRead: number, skippedPages: number, size: number | undefined, total: number,
+): boolean {
+  // A full page can hide a tail when an earlier page was short. An empty page
+  // ends the walk. A nonempty page must be short with enough confirmed capacity.
+  return rowsOnPage > 0 && (size === undefined || rowsOnPage >= size || skippedPages * size + rowsRead < total);
+}
+
 export function extractPagination(
   responseHeaders: Headers,
   page: number,
@@ -102,12 +110,10 @@ export function extractPagination(
 ): PaginationMeta & { lastPage?: number } {
   const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, collection);
   const effectiveSize = size ?? perPage;
-
-  // Only a confirmed effective size can account for skipped pages.
-  const skippedRows = !conflict && size !== undefined ? (page - 1) * size : 0;
-  const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage
-    : !terminal && (total !== undefined ? (page === 1 || bodyLength > 0) && skippedRows + bodyLength < total
-      : bodyLength >= effectiveSize));
+  const inferredMore = total === undefined ? bodyLength >= effectiveSize
+    : page === 1 ? bodyLength < total
+      : partialWalkHasMore(bodyLength, bodyLength, page - 1, conflict ? undefined : size, total);
+  const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage : !terminal && inferredMore);
 
   return {
     page, per_page: effectiveSize, total, lastPage, ...pageContinuation(hasMore ? next ?? page + 1 : undefined),
@@ -159,28 +165,6 @@ export class PageWalk {
     const lastPage = this.lastPage;
     const knownTotal = this.total ?? expectedTotal;
     const fromBeginning = this.startPage === 1;
-    // The HTTP client derives has_more per response. Only clients supplying
-    // pagination directly can use it as independent continuation evidence.
-    const clientNext = collection === undefined && pagination.has_more ? pagination.next_page ?? page + 1 : undefined;
-    const explicitNext = evidence.next ?? clientNext;
-    const fullPage = inferFromSize && (this.size !== undefined || collection !== undefined) && rows.length >= size;
-    const skippedRows = !conflict && this.size !== undefined ? (this.startPage - 1) * this.size : 0;
-    // A count from this walk can imply continuation. A count from an earlier
-    // probe only limits the fallback and constrains the final reconciliation.
-    const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
-      : !evidence.terminal && (this.total !== undefined
-        ? (fromBeginning || rows.length > 0) && skippedRows + this.rowsRead < this.total
-        : fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)));
-    const next = hasMore ? explicitNext ?? page + 1 : undefined;
-    const continuation = pageContinuation(next, collection === undefined && pagination.page_limit_reached);
-    const exhausted = !hasUnscannedCandidates(continuation);
-    conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
-      (this.size !== undefined && rows.length > this.size) ||
-      (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
-      (lastPage !== undefined && knownTotal !== undefined && (lastPage > Math.max(1, knownTotal) ||
-        (this.size !== undefined && knownTotal > lastPage * this.size))) ||
-      (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage)));
-
     const items: T[] = [];
     for (const row of rows) {
       if (!row || !positiveId(row.id) || this.seen.has(row.id)) this.incomplete = true;
@@ -190,6 +174,30 @@ export class PageWalk {
       }
     }
     const distinct = this.seen.size;
+
+    // The HTTP client derives has_more per response. Only clients supplying
+    // pagination directly can use it as independent continuation evidence.
+    const clientPagination = collection === undefined ? pagination : undefined;
+    const clientNext = clientPagination?.has_more ? clientPagination.next_page ?? page + 1 : undefined;
+    const explicitNext = evidence.next ?? clientNext;
+    const fullPage = inferFromSize && (this.size !== undefined || collection !== undefined) && rows.length >= size;
+    // A count from this walk can imply continuation. A count from an earlier
+    // probe only limits the fallback and constrains the final reconciliation.
+    const inferredMore = this.total === undefined ? fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)
+      : fromBeginning ? distinct < this.total
+        : partialWalkHasMore(rows.length, distinct, this.startPage - 1, conflict ? undefined : this.size, this.total);
+    const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
+      : !evidence.terminal && clientPagination?.has_more !== false && inferredMore);
+    const next = hasMore ? explicitNext ?? page + 1 : undefined;
+    const continuation = pageContinuation(next, clientPagination?.page_limit_reached);
+    const exhausted = !hasUnscannedCandidates(continuation);
+    conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
+      (this.size !== undefined && rows.length > this.size) ||
+      (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
+      (lastPage !== undefined && knownTotal !== undefined && (lastPage > Math.max(1, knownTotal) ||
+        (this.size !== undefined && knownTotal > lastPage * this.size))) ||
+      (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage)));
+
     this.incomplete ||= conflict || (knownTotal !== undefined && (knownTotal < min || knownTotal > max || distinct > knownTotal ||
       (fromBeginning && exhausted && distinct !== knownTotal))) ||
       distinct > max || (fromBeginning && exhausted && distinct < min);
