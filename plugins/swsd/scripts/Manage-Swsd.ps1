@@ -1339,8 +1339,29 @@ function Test-SwsdUiControls {
     Assert-Swsd ($status.Text -like '*Profile JSON:*Only*' -and $toast.Visibility -eq 'Visible') 'Invalid import must show a friendly banner.'
     Invoke-SwsdTestClick $releaseNotes
     Assert-Swsd ($whatsNewPage.Visibility -eq 'Visible' -and $releaseNoteContent.Children.Count -gt 5) 'What''s new must render bundled release notes in-app.'
-    Assert-Swsd ($releaseNoteContent.Children[0].Text -ceq 'Upcoming' -and $pageSubtitle.Text -ceq 'Release notes for SWSD for AI apps') 'What''s new must label bundled Unreleased notes as Upcoming and explain the page.'
+    Assert-Swsd ($pageSubtitle.Text -ceq 'Release notes for SWSD for AI apps') 'What''s new must explain the page.'
     Assert-Swsd (@($releaseNoteContent.Children | Where-Object {$_.Text -cmatch '\bFull\b'}).Count -gt 0) 'Release notes must retain the explanation of Full.'
+    $bundledAssetRoot=$script:SwsdAssetRoot
+    try {
+        $script:SwsdAssetRoot=$script:SwsdHome
+        $fixturePath=Join-Path $script:SwsdAssetRoot 'CHANGELOG.md'
+        $fixture=@'
+## [Unreleased]
+### Added
+
+## [3.6.0] - 2026-12-07
+### Fixed
+- Keep published notes visible.
+'@
+        $fixture | Set-Content -LiteralPath $fixturePath -Encoding UTF8
+        Show-SwsdWhatsNew
+        Assert-Swsd ($releaseNoteContent.Children.Count -eq 3 -and $releaseNoteContent.Children[0].Text -ceq '3.6.0 - 2026-12-07') 'Empty Unreleased notes must leave only the published release visible.'
+        $fixture.Replace('### Added', "### Added`n- Preview a new feature.") | Set-Content -LiteralPath $fixturePath -Encoding UTF8
+        Show-SwsdWhatsNew
+        Assert-Swsd ($releaseNoteContent.Children.Count -eq 6 -and $releaseNoteContent.Children[0].Text -ceq 'Upcoming' -and $releaseNoteContent.Children[2].Text -like '* Preview a new feature.') 'Populated Unreleased notes must appear under Upcoming.'
+    } finally {
+        $script:SwsdAssetRoot=$bundledAssetRoot
+    }
     Assert-SwsdProfileLabels
     Invoke-SwsdTestClick $closeWhatsNew
     $script:SwsdOpenedUrls=@()
