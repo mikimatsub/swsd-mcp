@@ -83,9 +83,7 @@ export function registerListHardwareWarranties(server: McpServer, ctx: ToolConte
     async (input) => {
       try {
         const path = collectionPath(SUBRESOURCES.warranty, input.hardware_id) + '.json';
-        const { body, pagination } = input.page === undefined
-          ? await ctx.client.get<unknown>(path)
-          : await ctx.client.get<unknown>(path, { page: input.page, per_page: input.per_page });
+        const { body, pagination } = await ctx.client.get<unknown>(path, { page: input.page, per_page: input.per_page }, 'warranties');
         const rows = unwrap(body, 'warranties');
         if (!Array.isArray(rows)) return toolError('Could not parse hardware warranties response from SWSD.');
         const warranties = rows.map((row: unknown) => readRecord(row, 'warranty'));
@@ -151,8 +149,7 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
 
 async function findWarranty(ctx: ToolContext, path: string, id: number) {
   for (let page = 1; page <= 20; page++) {
-    const { body, pagination } = page === 1
-      ? await ctx.client.get<unknown>(path) : await ctx.client.get<unknown>(path, { page });
+    const { body, pagination } = await ctx.client.get<unknown>(path, page === 1 ? undefined : { page }, 'warranties');
     const rows = unwrap(body, 'warranties');
     if (!Array.isArray(rows)) throw new InputError('Could not verify the SWSD warranty list.');
     const mapped = rows.map(row => readRecord(row, 'warranty'));

@@ -2,7 +2,7 @@
 
 ## Package capabilities
 
-The client 3.4.4 source candidate includes the Windows companion app, searchable source guide to 148 tools (the bundled runtime exposes 146), built-in and custom profiles, appearance themes, runtime updates, redacted diagnostics, offline release notes, ten MCP Apps widgets, and a Credential Manager-backed launcher. It keeps the existing plugin identity, starter prompts, and native compatibility manifest. No hosted service is required. This source update does not promote or install the candidate.
+The client 3.4.4 source candidate includes the Windows companion app, a searchable guide for the active runtime (146 tools in the bundled runtime), built-in and custom profiles, appearance themes, runtime updates, redacted diagnostics, offline release notes, ten MCP Apps widgets, and a Credential Manager-backed launcher. It keeps the existing plugin identity, starter prompts, and native compatibility manifest. No hosted service is required. This source update does not promote or install the candidate.
 
 The plugin/client package and server runtime have separate versions. The runtime is pinned to `swsd-mcp@3.5.1` on the MCP SDK v2 packages (`@modelcontextprotocol/server`/`core`/`node` 2.x); the former SDK 1.31.0 override is removed. Server 3.x's documented wire changes (protocol error behavior) apply to the plugin; Windows launcher and credential-backed live access must be re-verified on a clean user before promotion. Installation rejects a recipe that disagrees with the setup script and checks the installed server version.
 

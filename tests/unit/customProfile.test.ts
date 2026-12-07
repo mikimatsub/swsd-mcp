@@ -262,6 +262,31 @@ describe('custom tool registration over MCP', () => {
     }
   });
 
+  it.each([
+    ['triage', 'swsd_get_me', false], ['knowledge', 'swsd_get_me', false], ['custom', 'swsd_get_me', false],
+    ['agent', 'swsd_get_me', true], ['operations', 'swsd_get_me', true], ['full', 'swsd_get_me', true],
+    ['custom', 'swsd_link_records_to_incident', true],
+  ] as const)('review 10 limits linker extras for %s with selection %s', async (profile, tools, exposed) => {
+    const name = 'swsd_link_records_to_incident';
+    const session = await connect(tools, name, { SWSD_PROFILE: profile });
+    try {
+      expect((await session.client.listTools()).tools.some(tool => tool.name === name)).toBe(exposed);
+      expect(session.fake.calls).toEqual([]);
+    } finally { await session.close(); }
+  });
+
+  it('review 23 advertises defaults for nested task and warranty paging', async () => {
+    const names = ['swsd_list_incident_tasks', 'swsd_list_record_tasks', 'swsd_list_hardware_warranties'];
+    const session = await connect(names.join(','));
+    try {
+      const { tools } = await session.client.listTools();
+      expect(tools.map(tool => tool.name).sort()).toEqual([...names].sort());
+      for (const tool of tools) {
+        expect(tool.inputSchema.properties).toMatchObject({ page: { default: 1 }, per_page: { default: 25 } });
+      }
+    } finally { await session.close(); }
+  });
+
   it('registers every destructive tool when explicitly selected from a file', async () => {
     const tools = PROFILE_TOOLS.operations.filter(name => name.startsWith('swsd_delete_') || name === 'swsd_remove_group_member');
     expect(tools).toHaveLength(25);

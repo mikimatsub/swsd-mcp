@@ -4,8 +4,7 @@ import { requireListArray } from '../swsd/list-helper.js';
 import { emptyPagination, withTotalScope } from '../swsd/pagination.js';
 import { normalizedEmail, record } from '../swsd/recordShape.js';
 import { toIncidentSummary } from '../swsd/mappers/incident.js';
-import { passesUpdatedCutoff } from './dateAliases.js';
-import { planIncidentDates } from './incidentDates.js';
+import { passesUpdatedCutoff, planIncidentDates } from './incidentDates.js';
 import { assignmentParams, requireAssignmentScope, requireRequesterScope } from './incidentScope.js';
 import { planIncidentText } from './incidentText.js';
 import { resolvePersonalGroup } from './personalGroupResolver.js';
@@ -16,7 +15,7 @@ function fold(value: string) {
 }
 
 export async function queryIncidents(client: SwsdClient, input: ListIncidentsInput, currentUser?: Record<string, unknown>) {
-  const { params: dateParams, dates, cutoffMs } = planIncidentDates(input);
+  const { params: dateParams, dates, cutoff } = planIncidentDates(input);
   const constraints: Record<string, unknown> = { ...dateParams };
   const applied_filters: Record<string, unknown> = { ...dates };
   for (const [key, upstream] of [
@@ -36,6 +35,8 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
   if (requesterEmail) applied_filters.requester_email = requesterEmail;
   if (creatorEmail) applied_filters.created_by_email = creatorEmail;
   if (input.assigned_to_group !== undefined) applied_filters.assigned_to_group = input.assigned_to_group;
+  const hasServerScope = Object.keys(constraints).length > 0 || input.assigned_to_group !== undefined ||
+    Boolean(assigneeEmail || requesterEmail || creatorEmail);
 
   const subcategories = new Set(input.subcategories?.map(fold));
   const origins = new Set(input.origins?.map(fold));
@@ -43,7 +44,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
   if (origins.size) applied_filters.origins = input.origins;
   if (input.unassigned) applied_filters.unassigned = true;
   if (input.custom_field) applied_filters.custom_field = input.custom_field;
-  const text = planIncidentText(input.query, input.query_match, Object.keys(applied_filters).length > 0);
+  const text = planIncidentText(input.query, input.query_match, hasServerScope);
   Object.assign(applied_filters, text.echo);
 
   const assignee = assigneeEmail ? await resolvePersonalGroup(client, assigneeEmail, currentUser) : undefined;
@@ -80,7 +81,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
       unreadable = true;
       continue;
     }
-    if (!passesUpdatedCutoff(summary.updated_at, cutoffMs) ||
+    if (!passesUpdatedCutoff(summary.updated_at, cutoff) ||
       (input.unassigned && raw.assignee !== null) ||
       (subcategories.size && (!summary.subcategory || !subcategories.has(fold(summary.subcategory)))) ||
       (origins.size && (!summary.origin || !origins.has(fold(summary.origin)))) ||
@@ -88,7 +89,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
       (text.match && !text.match(row))) continue;
     incidents.push(summary);
   }
-  const local = Boolean(text.match || input.unassigned || input.custom_field || subcategories.size || origins.size || cutoffMs !== undefined);
+  const local = Boolean(text.match || input.unassigned || input.custom_field || subcategories.size || origins.size || cutoff);
   return {
     incidents,
     pagination: withTotalScope(pagination, local, Object.keys(constraints).length > 0, incidents.length,

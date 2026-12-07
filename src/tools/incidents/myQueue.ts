@@ -11,8 +11,7 @@ import { emptyPagination, withTotalScope } from '../../swsd/pagination.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, type SlaRiskLevel } from '../../swsd/mappers/slaRisk.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
-import { passesUpdatedCutoff } from '../../utils/dateAliases.js';
-import { planIncidentDates } from '../../utils/incidentDates.js';
+import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
 import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
 import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -104,7 +103,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
           ? { body: [], pagination: fallback }
           : await ctx.client.get<unknown>('/incidents.json', params);
         const candidates = requireListArray(body);
-        const clientFilterApplied = assignee !== null && updated.cutoffMs !== undefined;
+        const clientFilterApplied = assignee !== null && updated.cutoff !== undefined;
         let unreadable = false;
         const withRisk = candidates.flatMap(row => {
           requireAssignmentScope(row, input.assigned_to_group, assignee);
@@ -113,7 +112,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
             unreadable = true;
             return [];
           }
-          if (!passesUpdatedCutoff(incident.updated_at, updated.cutoffMs)) return [];
+          if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
           const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);
           return [{ ...incident, minutes_to_breach: risk.minutes_to_breach, risk: risk.risk }];
         });

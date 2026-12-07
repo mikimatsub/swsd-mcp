@@ -247,7 +247,7 @@ namespace SwsdDesktop {
 
 $script:SwsdAssetRoot = Join-Path (Split-Path $PSScriptRoot) 'assets'
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'assets/tool-catalog.json')) { $script:SwsdAssetRoot = Join-Path $PSScriptRoot 'assets' }
-$script:SwsdCatalog = Get-Content -LiteralPath (Join-Path $script:SwsdAssetRoot 'tool-catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$script:SwsdCatalog = @(Get-SwsdRuntimeCatalog)
 $script:SwsdHandlerErrors = @()
 $script:SwsdInstallWorker = $null
 $script:SwsdLatestVersion = $null
@@ -987,7 +987,13 @@ function Complete-SwsdInstall {
                 }
             }
             Node {Set-SwsdStatus -Kind success -Text 'Node.js installed. Reopen this window to continue setup.'}
-            default {Set-SwsdStatus -Kind success -Text 'Tools installed. Test your JSON Web Token next. Setup is also available from the Windows Start menu.'}
+            default {
+                $script:SwsdCatalog = @(Get-SwsdRuntimeCatalog)
+                $toolsCount.Text = [string]$script:SwsdCatalog.Count
+                Set-SwsdProfileEditor $script:SwsdEditingProfilePath
+                Update-SwsdTools
+                Set-SwsdStatus -Kind success -Text 'Tools installed. Test your JSON Web Token next. Setup is also available from the Windows Start menu.'
+            }
         }
     } catch {
         if ($worker.Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $_.Exception}
@@ -1217,12 +1223,18 @@ function Test-SwsdAppearanceControls {
     Assert-Swsd ($script:SwsdHandlerErrors.Count -eq 0) 'Appearance raised a handler error.'
 }
 function Test-SwsdUiControls {
+    $hasNewTools = [version]$script:SwsdPackageVersion -ge [version]'3.6.0'
+    $totalCount = if ($hasNewTools) {148} else {146}
+    $agentCount = if ($hasNewTools) {54} else {52}
+    $incidentCount = if ($hasNewTools) {16} else {15}
+    $newCount = if ($hasNewTools) {2} else {0}
+    Assert-Swsd (@($customTools.Children | Where-Object {$_.Tag -in @('swsd_list_tasks','swsd_link_records_to_incident')}).Count -eq $newCount) 'The editor must only offer tools from the bundled runtime.'
     Assert-Swsd (-not $appearance.IsDropDownOpen) 'Appearance must stay closed on normal startup.'
     Assert-Swsd ($tokenBox -is [Windows.Controls.PasswordBox]) 'JSON Web Token field must use PasswordBox.'
     Assert-Swsd ($profile.Items.Count -eq $script:SwsdPickerProfiles.Count -and $profile.Items.Count -ge 4 -and $profile.SelectedItem -eq 'Agent' -and -not ($profile.Items -contains 'Full')) 'Visible profiles (no Full) and Agent default are required.'
     Assert-Swsd ([object]::ReferenceEquals($profile.ItemsSource,$toolsProfile.ItemsSource)) 'Profile pickers must share their data source.'
-    Assert-Swsd ($script:SwsdCatalog.Count -eq 148) 'The reviewed catalog must contain 148 tools.'
-    Assert-Swsd (@(Get-SwsdProfileTools 'agent').Count -eq 54) 'Agent must expose 54 tools.'
+    Assert-Swsd ($script:SwsdCatalog.Count -eq $totalCount -and $toolsCount.Text -eq [string]$totalCount) 'The catalog count must match the bundled runtime.'
+    Assert-Swsd (@(Get-SwsdProfileTools 'agent').Count -eq $agentCount) 'Agent must match the bundled runtime.'
     Assert-Swsd (@(Get-SwsdCatalogNotInProfile 'agent').Count -eq 94) 'Agent must have 94 tools outside the profile.'
     Assert-Swsd (-not $otherTools.IsExpanded) 'Not-in-profile tools must be collapsed by default.'
     Assert-Swsd ($appearance.SelectedIndex -eq 0) 'Appearance must default to Match Windows.'
@@ -1241,7 +1253,7 @@ function Test-SwsdUiControls {
         Assert-Swsd ($areaFilters.Children[0].Content -eq ("In " + $script:SwsdPickerProfiles[$index].name + '  ' + $expected.Count)) 'In-profile chip count must match visible membership.'
         Assert-Swsd ($lockedTools.Children.Count -eq @(Get-SwsdCatalogNotInProfile $id).Count) 'Locked rows must cover the full catalog.'
         if ($id -eq 'operations') {
-            Assert-Swsd ($expected.Count -eq 148 -and $otherTools.Visibility -eq 'Collapsed') 'Operations must include its hidden alias tools.'
+            Assert-Swsd ($expected.Count -eq $totalCount -and $otherTools.Visibility -eq 'Collapsed') 'Operations must include its hidden alias tools.'
         }
         Assert-SwsdProfileLabels
     }
@@ -1255,17 +1267,17 @@ function Test-SwsdUiControls {
     Assert-Swsd ($jwtFlyout.Visibility -eq 'Collapsed') 'JWT help did not close.'
     $toolsNav.IsChecked=$true
     Assert-Swsd ($toolsPage.Visibility -eq 'Visible' -and $homePage.Visibility -eq 'Collapsed') 'Tools navigation failed.'
-    Assert-Swsd ($areaFilters.Children[0].Content -eq 'In Agent  54') 'Agent chip must show 54 tools.'
+    Assert-Swsd ($areaFilters.Children[0].Content -eq "In Agent  $agentCount") 'Agent chip count must match the bundled runtime.'
     Assert-Swsd ($otherTools.Header -eq 'Not in Agent · 94 tools · change profile to use these' -and $lockedTools.Children.Count -eq 94) 'Agent locked section must show all 94 tools.'
     $incidentChip=$areaFilters.Children | Where-Object {$_.Tag -eq 'Incidents'} | Select-Object -First 1
-    Assert-Swsd ($incidentChip.Content -eq 'Incidents  16') 'Agent Incidents chip must show 16 tools.'
+    Assert-Swsd ($incidentChip.Content -eq "Incidents  $incidentCount") 'Agent Incidents chip count must match the bundled runtime.'
     Invoke-SwsdTestClick $incidentChip
-    Assert-Swsd ($toolGroups.Children[0].Text -eq 'Incidents  ·  16 tools in Agent') 'Incident heading must match the chip membership.'
+    Assert-Swsd ($toolGroups.Children[0].Text -eq "Incidents  ·  $incidentCount tools in Agent") 'Incident heading must match the chip membership.'
     Assert-Swsd ($otherTools.Header -eq 'Not in Agent · 94 tools · change profile to use these' -and $lockedTools.Children.Count -eq 94) 'Area selection must not shrink the locked catalog.'
     $incidentRows=$toolGroups.Children[1].Child
     $more=$incidentRows.Children | Where-Object {$_ -is [Windows.Controls.Button] -and $_.Content -is [string]} | Select-Object -First 1
     Invoke-SwsdTestClick $more
-    Assert-Swsd ($toolGroups.Children[1].Child.Children.Count -eq 16) 'Expanded incident rows must match the chip count.'
+    Assert-Swsd ($toolGroups.Children[1].Child.Children.Count -eq $incidentCount) 'Expanded incident rows must match the chip count.'
     Assert-SwsdProfileLabels
     $search.Text='delete incident'
     Assert-Swsd ($detailId.Text -eq 'swsd_delete_incident' -and $deleteNotice.Visibility -eq 'Visible' -and $switchProfile.Visibility -eq 'Visible') 'Locked delete search must show its details, safety note, and profile action.'
@@ -1348,7 +1360,7 @@ function Test-SwsdUiControls {
         switch ($state) {
             ready {Assert-Swsd ($tokenPlaceholder.Text -eq '••••••••' -and $tokenDescription.Text -ceq 'Verified just now' -and $reportBug.Content -ceq 'Report a bug' -and $requestFeature.Content -ceq 'Request a feature') 'Ready preview copy is incorrect.'}
             tools {Assert-Swsd ($toolsPage.Visibility -eq 'Visible') 'Tools preview is missing.'}
-            profile-builder {Assert-Swsd ($profileBuilder.IsExpanded -and $customTools.Children.Count -eq 148 -and $customName.Text -eq 'Incident follow-up') 'Builder preview is incomplete.'}
+            profile-builder {Assert-Swsd ($profileBuilder.IsExpanded -and $customTools.Children.Count -eq $script:SwsdCatalog.Count -and $customName.Text -eq 'Incident follow-up') 'Builder preview is incomplete.'}
             custom-selected {Assert-Swsd ((Get-SwsdSettings).profile -eq 'custom' -and $profile.SelectedItem -eq 'Incident follow-up' -and @(Get-SwsdProfileTools custom).Count -eq 3) 'Custom preview must configure the server selection.'}
             import-error {Assert-Swsd ($toast.Visibility -eq 'Visible' -and $status.Text -like 'Profile JSON:*') 'Import-error preview must show a friendly banner.'}
             whats-new {Assert-Swsd ($whatsNewPage.Visibility -eq 'Visible' -and $releaseNoteContent.Children.Count -gt 5) 'Release notes preview is missing.'}

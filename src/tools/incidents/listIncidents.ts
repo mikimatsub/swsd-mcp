@@ -25,7 +25,7 @@ export function registerListIncidents(server: McpServer, ctx: ToolContext): void
         'List SWSD incidents with compact summaries, structured filters and pagination. ' +
         'Group Assignment, assignee, requester and creator scopes are applied server-side. ' +
         'Unknown identities return zero matches and lookup failures return an error. ' +
-        'Text alone uses native SWSD search. With filters, text is matched on the fetched candidate page against title, description and number. ' +
+        'Text uses native SWSD search unless upstream filters restrict the results. Within that scope it matches title, visible description and number on the fetched page. Page-local filters can narrow native search results. ' +
         'Exact updated cutoffs, unassigned, subcategory, origin and custom field filters also check only the fetched page. ' +
         'A candidate page can have zero matches and still have a next page. Use swsd_get_incident for full ticket details.',
       inputSchema: ListIncidentsInput,

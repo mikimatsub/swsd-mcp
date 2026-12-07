@@ -31,7 +31,7 @@ The server holds **zero credentials at rest**. HTTP tokens are supplied per requ
 2. Start a new local chat and ask to set up SWSD on this computer.
 3. On **Set up**, select **Install tools**. This setup needs Node.js 24.15 or newer within version 24, or Node.js 26 or newer, with npm. Node 25 is not supported. If Node.js is missing or outside those versions, setup can install the current Node.js LTS through winget after you confirm. Windows may ask for administrator approval. Reopen the app when installation finishes.
 4. Choose **United States** or **Europe**, paste your JSON Web Token, and select **Test**. The field stays masked. **?** and **Where do I find my token?** show where to copy it in SWSD. Generate a JSON Web Token only when none is shown.
-5. Choose **Triage** (23 tools), **Agent** (54), **Knowledge** (17), **Operations** (148), or a saved custom profile. The choice is saved immediately. Quit and reopen the AI app, then start a new chat so the server loads that profile.
+5. Choose **Triage** (22 tools), **Agent** (52), **Knowledge** (17), **Operations** (146), or a saved custom profile. These counts apply to the bundled runtime. The choice is saved immediately. Quit and reopen the AI app, then start a new chat so the server loads that profile.
 6. Open it again from **SWSD Setup** on the Start menu.
 
 <img src="./docs-site/public/windows/setup.png" alt="Set up SWSD for AI apps after the tools are installed, ready for a JSON Web Token." width="1000">
@@ -44,11 +44,11 @@ The server holds **zero credentials at rest**. HTTP tokens are supplied per requ
 
 ### Tool guide
 
-**Tools** is a searchable catalog of all 148 tools for the profile you select. **Ctrl+F** focuses search, which matches the friendly name, the tool id, and the description. Each tool is marked **Read**, **Edit**, or **Delete**. Read looks up a record, Edit creates or changes one, and Delete always previews the record first. Tools outside the profile stay grouped apart until you search. A match can point you to a profile that includes it, and you can switch to that profile from the detail. Select a tool to see where it is available and copy an example prompt.
+**Tools** is a searchable catalog for the active runtime and the profile you select. **Ctrl+F** focuses search, which matches the friendly name, the tool id, and the description. Each tool is marked **Read**, **Edit**, or **Delete**. Read looks up a record, Edit creates or changes one, and Delete always previews the record first. Tools outside the profile stay grouped apart until you search. A match can point you to a profile that includes it, and you can switch to that profile from the detail. Select a tool to see where it is available and copy an example prompt.
 
 <img src="./docs-site/public/windows/tools.png" alt="Tool guide for the Agent profile, with an example prompt." width="1000">
 
-These counts describe the source catalog. The Windows plugin currently bundles the published 3.5.1 runtime with 146 tools.
+The source tool reference lists 148 tools, including two scheduled for the next server release. The Windows plugin currently bundles the published 3.5.1 runtime with 146 tools.
 
 *See which tools a profile includes, and copy an example prompt.*
 
@@ -290,6 +290,7 @@ Prompts and widgets appear only when all their required tools are selected. The 
 Delete tools require `operations` or explicit inclusion in the custom CSV/file; `SWSD_ENABLE_EXTRAS` cannot add them to other profiles. Call a delete tool without confirmation to preview, then re-call after the user confirms with `confirm: true` and a matching `confirm_id`. Dry-run always previews; `disabled` blocks. `SWSD_WRITE_MODE` and SWSD permissions still apply.
 
 Use `SWSD_ENABLE_EXTRAS=swsd_search_solutions,swsd_get_solution` to add specific tools on top of a profile.
+The incident record linker requires Agent, Operations, or explicit selection in a custom profile.
 
 ---
 

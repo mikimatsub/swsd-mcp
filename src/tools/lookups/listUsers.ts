@@ -46,7 +46,7 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
         const params: Record<string, unknown> = { page: input.page, per_page: input.per_page };
         const query = input.query?.trim();
         const email = normalizedEmail(input.email);
-        if (email) params.email = email;
+        if (email) params.email = input.email;
         else if (query) params.query = query;
         const { body, pagination } = await ctx.client.get<unknown>('/users.json', params);
         const rows = requireListArray(body);

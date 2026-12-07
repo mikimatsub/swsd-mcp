@@ -81,12 +81,16 @@ export function validateIncidentEdit(fields: IncidentWriteFields, create = false
   }
 }
 
+// Accept one bare address or one name-addr. Commas and comment/group syntax
+// outside a quoted display name can conceal additional recipients.
+const NAMED_MAILBOX = /^(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|[^<>,;:@()[\]"\\\r\n]+)\s*<([^<>]+)>$/u;
+
 function addresses(value: unknown): Map<string, string> | undefined {
   if (!Array.isArray(value) || value.length > 2_000) return undefined;
   const result = new Map<string, string>();
   for (const entry of value) {
     if (typeof entry !== 'string' || entry.length > 1_000) return undefined;
-    const address = (/^[^<>]+<([^<>]+)>$/.exec(entry.trim())?.[1] ?? entry).trim();
+    const address = (NAMED_MAILBOX.exec(entry.trim())?.[1] ?? entry).trim();
     if (!EmailInput.safeParse(address).success) return undefined;
     const key = address.toLowerCase();
     if (!result.has(key)) result.set(key, address);
@@ -119,7 +123,8 @@ export function ccEdits(additions: string[] = [], removals: string[] = []) {
 
 export function incidentEditVerifier(fields: IncidentWriteFields, checkAssignee = false) {
   const { group_name, category_name, subcategory_name, requester_email, assignee_email, cc } = fields;
-  if (group_name === undefined && subcategory_name === undefined && requester_email === undefined && cc === undefined) {
+  if (group_name === undefined && subcategory_name === undefined && requester_email === undefined && cc === undefined &&
+    !(checkAssignee && assignee_email)) {
     return undefined;
   }
   const expectedCC = cc ? addresses(cc) : undefined;

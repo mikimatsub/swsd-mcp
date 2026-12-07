@@ -96,9 +96,9 @@ Use the reference accepted by each tool's input schema; an asset, directory, cat
 - **`swsd_assign_incident`**: assign an incident by `assignee_email`, set the Group Assignment queue with `group_name`, or do both. Use an empty `group_name` to clear the queue. Accepts the incident's `id` or human-facing `number`. Use `swsd_list_users` first to find an available assignee; SWSD validates the write.
 - **`swsd_update_incident_state`**: state transition using `id` and `state`. Accepts the incident's `id` or human-facing `number`. SWSD validates the tenant-specific state name.
 - **`swsd_link_solution_to_incident`**: append-only solution linking. Accepts both ids/numbers (incident and solution) in either form. Fetches existing links, adds the new one, PUTs the merged set so existing links aren't dropped.
-- **`swsd_link_records_to_incident`**: add a problem by `problem_number`, changes by `change_numbers`, other incidents by `related_incident_numbers`, or hardware by `hardware_ids`. Preserves existing links, checks the update, and supports dry-run previews. An incident can have one problem.
+- **`swsd_link_records_to_incident`**: add a problem by `problem_number`, changes by `change_numbers`, other incidents by `related_incident_numbers`, or hardware by `hardware_ids`. Preserves existing links, checks the update, and supports dry-run previews. An incident can have one problem. Changed problem, change, and incident lists can contain up to 25 retained and added links combined. The merged hardware list can contain up to 1,000 links.
 
-A text-only incident request uses SWSD search. With other filters, text checks the fetched candidate page against title, plain-text description and ticket number. For example, `{query: "printer slow", query_match: "all", states: ["New"]}` checks for both words on the page of New tickets. An empty result can still have `has_more: true`. A date-only range uses the tenant calendar, and `Nd` and `Nw` use midnight UTC. An upper-only date uses 1970-01-01 as its lower bound.
+Incident text uses SWSD search alone or with page-local filters such as `subcategories`, `origins`, `unassigned` and `custom_field`. With an upstream constraint such as state, date or assignment, text checks the fetched candidate page against title, visible description and ticket number. For example, `{query: "printer slow", query_match: "all", states: ["New"]}` checks for both words on the page of New tickets. An empty result can still have `has_more: true`. A date-only range uses the tenant calendar, and `Nd` and `Nw` use midnight UTC. An upper-only date uses 1970-01-01 as its lower bound.
 
 :::note[List response scope]
  `swsd_list_incidents` and `swsd_list_my_incidents` return an `applied_filters` block (the effective filters used, or an empty object if none) and a `pagination.total_scope` discriminator (`"filtered"` | `"tenant"` | `"upstream"` | `"unknown"`). Use these together to determine whether a 25-incident result is "page 1 of 87 matching your filters" or "page 1 of 56,800 tenant-wide" without guessing. `"upstream"` means the upstream count precedes local filtering; `matched_total` is null unless a reliable match total is known. `"unknown"` means neither `X-Total-Count` nor `X-Total` supplied a total.
@@ -299,7 +299,7 @@ Hardware search accepts `query` for whole words across hardware fields. Add a tr
 
 ---
 
-## Procurement & Risk (23)
+## Procurement & Risk (22)
 
 | Tool | Type | triage | agent | knowledge | operations |
 |---|---|---|---|---|---|

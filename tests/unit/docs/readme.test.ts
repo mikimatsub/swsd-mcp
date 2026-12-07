@@ -30,6 +30,7 @@ import { PROFILE_TOOLS } from '../../../src/config/profiles.js';
 import { EnvSchema } from '../../../src/config/env.js';
 
 const README = readFileSync(resolve('README.md'), 'utf-8');
+const TOOLS_DOC = readFileSync(resolve('docs-site/src/content/docs/tools.md'), 'utf-8');
 const CONFIG_DOC = readFileSync(
   resolve('docs-site/src/content/docs/configuration.md'),
   'utf-8',
@@ -37,6 +38,24 @@ const CONFIG_DOC = readFileSync(
 
 /** Vars that the README's slim configuration table is responsible for. */
 const README_ESSENTIALS = new Set(['SWSD_BASE_URL', 'SWSD_PROFILE', 'SWSD_WRITE_MODE']);
+
+it('review 22 keeps every docs-site tool category count aligned with its rows', () => {
+  const categories = [...TOOLS_DOC.matchAll(/^## (?!Prompts\b)(.+) \((\d+)\)\r?\n([^]*?)(?=^## |(?![^]))/gm)];
+  expect(categories).toHaveLength(15);
+  for (const [, name, count, section] of categories) {
+    const rows = section!.match(/^\| `swsd_[a-z_]+` \|/gm) ?? [];
+    expect(rows.length, name).toBe(Number(count));
+  }
+});
+
+it('review 22 classifies restored SWSD filters as fixes and ships identical release notes', () => {
+  const root = readFileSync(resolve('CHANGELOG.md'));
+  const unreleased = root.toString().split(/^## \[/m)[1] ?? '';
+  const fixes = unreleased.split(/^### Fixed\r?\n/m)[1]?.split(/^### /m)[0];
+  expect(fixes).toContain('(#259)');
+  expect(fixes).toContain('(#260)');
+  expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
+});
 
 describe('README documentation contract', () => {
   describe('Profiles table', () => {

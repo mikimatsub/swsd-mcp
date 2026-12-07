@@ -38,10 +38,10 @@ async function call(
   name: string, args: Record<string, unknown>, respond: Responder, mode?: 'disabled' | 'dry-run',
   concurrentArgs?: Record<string, unknown>,
 ) {
-  const requests: Array<{ url: URL; method?: string; body?: BodyInit | null }> = [];
+  const requests: Array<{ url: URL; method?: string; body?: BodyInit | null; redirect?: RequestRedirect }> = [];
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    requests.push({ url, method: init?.method, body: init?.body });
+    requests.push({ url, method: init?.method, body: init?.body, redirect: init?.redirect });
     return respond(url, init) ?? json([], undefined, 404);
   });
   const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
@@ -141,9 +141,12 @@ it('#259 uses the server user query and scopes locally filtered counts', async (
 });
 
 it('#260 scopes search before matching a candidate page', async () => {
+  const expectedQuery = [['state[]', 'Assigned'], ['page', '2'], ['per_page', '25']];
   const { data, requests } = await call('swsd_list_incidents', { query: 'China', states: ['Assigned'], page: 2 }, url =>
-    url.searchParams.has('query') ? json([{ ...incident, state: 'Closed' }]) : json([incident], { 'X-Total-Count': '60' }));
-  expect(requests[0]?.url.searchParams.has('query')).toBe(false);
+    JSON.stringify([...url.searchParams]) === JSON.stringify(expectedQuery)
+      ? json([incident], { 'X-Total-Count': '60' })
+      : json([{ ...incident, state: 'Closed', description: 'Other topic' }]));
+  expect([...requests[0]!.url.searchParams]).toEqual(expectedQuery);
   expect(data?.incidents).toEqual([expect.objectContaining({ state: 'Assigned' })]);
   expect(data?.pagination).toMatchObject({ total: 60, total_scope: 'upstream', matched_total: null, next_page: 3 });
 });
@@ -167,10 +170,15 @@ it('#262 projects compact fields and matches typed raw row predicates', async ()
 });
 
 it('#262 discovers cross-ticket tasks and projects their long-layout parent', async () => {
-  const { data, requests } = await call('swsd_list_tasks', { assignee_email: email, states: ['Assigned'] }, url =>
-    party(url) ?? json([{ id: 14, name: 'Check', state: 'Assigned', assignee: { email }, parent: { incident } }]));
+  const expectedQuery = [['assigned_to[]', '82'], ['state[]', 'Assigned'], ['layout', 'long'], ['page', '1'], ['per_page', '25']];
+  const { data, requests } = await call('swsd_list_tasks', { assignee_email: email, states: ['Assigned'] }, url => {
+    const identity = party(url);
+    if (identity) return identity;
+    const scoped = JSON.stringify([...url.searchParams]) === JSON.stringify(expectedQuery);
+    return json([{ id: 14, name: 'Check', state: scoped ? 'Assigned' : 'Closed', assignee: { email }, parent: { incident } }]);
+  });
   expect(requests.at(-1)?.url.pathname).toBe('/tasksv2.json');
-  expect(requests.at(-1)?.url.searchParams.get('layout')).toBe('long');
+  expect([...requests.at(-1)!.url.searchParams]).toEqual(expectedQuery);
   expect(data?.tasks).toEqual([expect.objectContaining({ parent: { type: 'incident', id, number: 304, name: 'Adobe request' } })]);
 });
 
@@ -305,7 +313,7 @@ it('does not let an unreadable stats duplicate replace a valid timestamp', async
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-11-06T00:00:00Z'));
   const { data } = await call('swsd_ticket_stats', {}, url => json([
-    url.searchParams.has('updated_from')
+    url.searchParams.has('updated_to')
       ? { ...incident, updated_at: 'invalid', created_at: 'invalid', state: 'Closed' }
       : incident,
   ]));
@@ -340,7 +348,7 @@ it('visits explicit custom-field continuation pages before reporting an exact to
     return json([{ id: page, name: 'Custom field ' + String(page), type: 'Text', active: true }],
       { 'X-Total-Pages': '2' });
   });
-  expect(requests.map(({ url }) => url.searchParams.get('page'))).toEqual(['1', '2']);
+  expect(requests.map(({ url }) => url.searchParams.get('page'))).toEqual(['1', '1', '2']);
   expect(data?.pagination).toMatchObject({ total: 2 });
 });
 
@@ -502,4 +510,333 @@ it('#260 matches visible text from HTML while excluding tags and scripts', async
       { ...incident, id: id + 2, description: '<p>R&amp;D</p><script>Portal</script>' },
     ]));
   expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it.each([
+  'first@example.test, Second <second@example.test>',
+  'Second <second@example.test> trailing',
+])('review 1 refuses an ambiguous CC entry before writing any fields (%s)', async cc => {
+  const { result, requests } = await call('swsd_update_incident', { id, name: 'Edited', cc: ['new@example.test'] },
+    (_url, init) => json({ ...incident, cc: init?.method === 'PUT' ? JSON.parse(String(init.body)).incident.cc : [cc] }));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+});
+
+it('review 1 preserves a mailbox with a quoted name containing a comma', async () => {
+  const { data } = await call('swsd_update_incident', { id, cc: ['new@example.test'] },
+    () => json({ ...incident, cc: ['"Second, \\"Sam\\"" <second@example.test>'] }), 'dry-run');
+  expect(data?.request).toMatchObject({ body: { incident: { cc: ['second@example.test', 'new@example.test'] } } });
+});
+
+it.each([
+  [[{ id: 45, number: 12 }, { id: 46 }], 12],
+  [[{ id: 45, number: 12 }, { id: 45 }], 13],
+])('review 2 rejects conflicting relation identities including hydrated links (%j)', async (changes, hydratedNumber) => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [15] }, (url, init) => {
+    if (url.pathname.startsWith('/changes/')) {
+      return json({ change: { id: Number(url.pathname.match(/\d+/)?.[0]), number: hydratedNumber } });
+    }
+    return json({ ...incident, changes: init?.method === 'PUT' ? JSON.parse(String(init.body)).incident.changes : changes });
+  });
+  expect(result.isError).toBe(true);
+  expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+});
+
+it('review 2 accepts identical links and keeps their association during verification', async () => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [15] },
+    (_url, init) => json({ ...incident, changes: init?.method === 'PUT'
+      ? [{ id: 45, number: 12 }, { id: 46, number: 15 }]
+      : [{ id: 45, number: 12 }, { id: 45, number: 12 }] }));
+  expect(result.isError).not.toBe(true);
+  expect(JSON.parse(String(requests.at(-1)?.body))).toEqual({ incident: { changes: [{ number: 12 }, { number: 15 }] } });
+});
+
+it.each([
+  [[], ['Closed', 'Resolved']], [['New', 'Assigned'], []], [['New'], ['Closed']], [[], []],
+])('review 3 sends and echoes both problem state filters independently (%j, %j)', async (state, state_is_not) => {
+  const { data, requests } = await call('swsd_list_problems', { state, state_is_not }, url => json(
+    url.searchParams.getAll('state_is_not[]').includes('Closed') ? [] : [{ id, name: 'Problem', state: 'Closed' }],
+  ));
+  expect(requests[0]?.url.searchParams.getAll('state[]')).toEqual(state);
+  expect(requests[0]?.url.searchParams.getAll('state_is_not[]')).toEqual(state_is_not);
+  expect(data?.applied_filters).toEqual({ ...(state.length && { state }), ...(state_is_not.length && { state_is_not }) });
+});
+
+it.each([
+  ['swsd_list_incidents', false], ['swsd_list_my_incidents', true], ['swsd_my_queue', true],
+  ['swsd_sla_risk', false], ['swsd_list_tasks', false],
+])('review 4 normalizes and deduplicates mixed user group IDs through %s', async (name, byId) => {
+  const { result, requests } = await call(name, byId ? {} : { assignee_email: email }, url => {
+    if (url.pathname === '/users/54.json' || url.pathname === '/users.json') {
+      const user = { id: 54, email, group_ids: ['82', 82] };
+      return url.pathname === '/users.json' ? json([{ user }]) : json({ user });
+    }
+    return party(url) ?? json([]);
+  });
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual([
+    byId ? '/users/54.json' : '/users.json', '/groups/82.json', name === 'swsd_list_tasks' ? '/tasksv2.json' : '/incidents.json',
+  ]);
+  expect(requests.at(-1)?.url.searchParams.getAll('assigned_to[]')).toEqual(['82']);
+});
+
+it.each(['created_by_email', 'requester_email'])('review 5 rejects an incomplete %s lookup instead of returning zero', async key => {
+  const { result, requests } = await call('swsd_list_incidents', { [key]: email }, () => json([], { 'X-Total-Count': '1' }));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual(['/requesters.json']);
+});
+
+it('review 5 distinguishes a completed unknown lookup from a lost requester page', async () => {
+  const unknown = await call('swsd_list_incidents', { requester_email: email }, () => json([]));
+  expect(unknown.data?.pagination).toMatchObject({ matched_total: 0 });
+  const incomplete = await call('swsd_list_incidents', { requester_email: email }, url =>
+    url.searchParams.get('page') === '1'
+      ? json([{ id: 52, description: email }], { 'X-Total-Pages': '3' })
+      : json([]));
+  expect(incomplete.result.isError).toBe(true);
+  expect(incomplete.requests.map(({ url }) => url.pathname)).toEqual(['/requesters.json', '/requesters.json']);
+});
+
+it.each([{ rows: [] }, { rows: [{ id: 55, email, group_ids: [82] }] }])(
+  'review 5 fails authenticated fallback with missing or conflicting user ($rows)', async ({ rows }) => {
+  const { result, requests } = await call('swsd_list_my_incidents', {}, url => {
+    if (url.pathname === '/users/54.json') return json({ user: { id: 54, email } });
+    if (url.pathname === '/users.json') return json(rows);
+    return party(url) ?? json([incident]);
+  });
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual(['/users/54.json', '/users.json']);
+});
+
+it.each([
+  ['swsd_list_incident_tasks', { incident_id: id }, '/incidents/180000007/tasks.json'],
+  ['swsd_list_record_tasks', { record_type: 'problems', record_id: id }, '/problems/180000007/tasks.json'],
+  ['swsd_list_hardware_warranties', { hardware_id: id }, '/hardwares/180000007/warranties.json'],
+] as const)('review 23 uses validated MCP page defaults for %s', async (tool, args, collection) => {
+  const valid = await call(tool, args, () => json([]));
+  expect(valid.requests[0]?.url).toMatchObject({ pathname: collection, search: '?page=1&per_page=25' });
+  expect(valid.data?.pagination).toMatchObject({ page: 1, per_page: 25 });
+  const invalid = await call(tool, { ...args, page: 0 }, () => json([]));
+  expect(invalid.result.isError).toBe(true);
+  expect(invalid.requests).toEqual([]);
+});
+
+it('review 5 accepts complete memberships for the same authenticated user', async () => {
+  const { result, requests } = await call('swsd_list_my_incidents', {}, url => url.pathname === '/users/54.json'
+    ? json({ user: { id: 54, email } }) : party(url) ?? json([incident]));
+  expect(result.isError).not.toBe(true);
+  expect(requests.at(-1)?.url.searchParams.getAll('assigned_to[]')).toEqual(['82']);
+});
+
+it.each([
+  { assignee: { email, is_user: false, group_id: 31 } },
+  { assignee: { email, group_id: 31 } },
+  { is_complete: true },
+])('review 6 refuses contradictory task assignee or projected state (%j)', async fields => {
+  const { result, requests } = await call('swsd_list_tasks', { assignee_email: email, states: ['Assigned'] }, url =>
+    party(url) ?? json([{ id: 14, name: 'Check', state: 'Assigned', assignee: { email }, ...fields }]));
+  expect(requests.at(-1)?.url.searchParams.getAll('assigned_to[]')).toEqual(['82']);
+  expect(result.isError).toBe(true);
+});
+
+it.each([undefined, 'dry-run'] as const)('review 7 rejects an unverifiable link batch before PUT or preview (%s)', async mode => {
+  const change_numbers = Array.from({ length: 26 }, (_, i) => i + 1);
+  let written = false;
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers }, (url, init) => {
+    if (url.pathname.startsWith('/changes/')) {
+      const childId = Number(url.pathname.match(/\d+/)?.[0]);
+      return json({ change: { id: childId, number: childId - 190000000 } });
+    }
+    if (init?.method === 'PUT') written = true;
+    return json({ ...incident, changes: written ? change_numbers.map(number =>
+      ({ id: 190000000 + number, href: '/changes/' + (190000000 + number) })) : [] });
+  }, mode);
+  expect(result.isError).toBe(true);
+  expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+});
+
+it('review 7 rejects overflow of the merged hardware collection', async () => {
+  const assets = Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, href: '/hardwares/' + (i + 1) }));
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, hardware_ids: [1001] },
+    () => json({ ...incident, assets }), 'dry-run');
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+});
+
+it.each([24, 25])('review 7 preflights the merged verification budget with %s requested changes', async count => {
+  const change_numbers = Array.from({ length: count }, (_, i) => i + 2);
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers }, (url, init) => {
+    if (url.pathname.startsWith('/changes/')) {
+      const childId = Number(url.pathname.match(/\d+/)?.[0]);
+      return json({ change: { id: childId, number: childId - 190000000 } });
+    }
+    return json({ ...incident, changes: init?.method === 'PUT'
+      ? [1, ...change_numbers].map(number => ({ id: 190000000 + number }))
+      : [{ id: 190000001, number: 1 }] });
+  });
+  if (count === 24) {
+    expect(result.isError).not.toBe(true);
+    expect(requests.filter(({ method }) => method === 'PUT')).toHaveLength(1);
+    expect(requests.filter(({ url }) => url.pathname.startsWith('/changes/'))).toHaveLength(25);
+  } else {
+    expect(result.isError).toBe(true);
+    expect(requests.map(({ method }) => method)).toEqual(['GET']);
+  }
+});
+
+it.each(['release_numbers', 'configuration_item_ids'])('review 8 rejects %s before a partial link write', async key => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [5], [key]: [2] },
+    (_url, init) => json({ ...incident, changes: init?.method === 'PUT' ? [{ number: 5 }] : [] }));
+  expect(result.isError).toBe(true);
+  expect(requests).toEqual([]);
+});
+
+it.each([false, true])('review 9 checks assignee-only PUT and attempts one readback (verified=%s)', async verified => {
+  const { result, requests } = await call('swsd_assign_incident', { id, assignee_email: email },
+    (_url, init) => json({ ...incident, assignee: { email: verified && init?.method === 'GET' ? email : 'other@example.test' } }));
+  expect(requests.map(({ method }) => method)).toEqual(['PUT', 'GET']);
+  expect(result.isError ?? false).toBe(!verified);
+  if (!verified) expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/outcome unverified/i) })]);
+});
+
+it.each(['swsd_list_incidents', 'swsd_update_incident'])('review 11 blocks redirects from authenticated %s requests', async name => {
+  const { result, requests } = await call(name, name === 'swsd_update_incident' ? { id, name: 'Edited' } : {}, () =>
+    new Response(null, { status: 307, headers: { location: 'https://redirect.example.test/' } }));
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.redirect).toBe('manual');
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/redirect.*not followed/i) })]);
+});
+
+it.each(['X-Total-Pages', 'Link'])('review 12 retains directory page bounds after %s disappears', async header => {
+  const first = header === 'Link' ? { Link: '<?page=2>; rel="next", <?page=3>; rel="last"' } : { 'X-Total-Pages': '3' };
+  const { data, requests } = await call('swsd_list_roles', { query: 'desk' }, url => {
+    const page = Number(url.searchParams.get('page'));
+    return json([{ id: page, name: 'Desk ' + page }], page === 1 ? first as HeadersInit : undefined);
+  });
+  expect(requests.map(({ url }) => url.searchParams.get('page'))).toEqual(['1', '2', '3']);
+  expect(data?.pagination).toMatchObject({ total: 3 });
+});
+
+it.each([true, false])('review 12 does not claim an exact SLA match count after a repeated page (no due=%s)', async include_no_due_date => {
+  const { data, requests } = await call('swsd_sla_risk', { max_results: 5, include_no_due_date }, url =>
+    json([incident], url.searchParams.get('page') === '1' ? { 'X-Total-Count': '2', 'X-Per-Page': '1' } : {}));
+  expect(requests).toHaveLength(2);
+  expect(data?.pagination).toMatchObject({ total: 2, matched_total: null });
+  expect(data?.scan).toMatchObject({ truncated: true, matches_scanned: 1 });
+});
+
+it.each([['password', '<p>pass<strong>word</strong></p>'], ['café', '<p>Caf&eacute;</p>']])(
+  'review 14 finds visible HTML text for %s', async (query, description) => {
+    const { data, requests } = await call('swsd_list_incidents', { query, states: ['Assigned'] }, () => json([
+      { ...incident, description },
+      { ...incident, id: id + 1, description: '<p>pass</p><p>word</p><style>café</style><script>password</script>' },
+    ]));
+    expect(requests[0]?.url.searchParams.get('query')).toBeNull();
+    expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+  });
+
+it('review 15 preserves submillisecond cutoff precision and refuses invalid row timestamps', async () => {
+  const { data, requests } = await call('swsd_list_incidents', {
+    updated_from: '2026-02-28T01:00:00.0009+01:00', created_to: '2026-03-01T00:00:00.0009Z',
+  }, () => json([
+    { ...incident, id: id + 1, updated_at: '2026-02-28T00:00:00.0000Z' },
+    { ...incident, id: id + 2, updated_at: '2026-02-30T00:00:00Z' },
+    { ...incident, updated_at: '2026-02-27T23:00:00.0009000-01:00' },
+  ]));
+  expect(requests[0]?.url.searchParams.get('updated_from')).toBe('2026-02-27');
+  expect(requests[0]?.url.searchParams.get('created_to')).toBe('2026-03-01T00:00:00.0009Z');
+  expect(data?.applied_filters).toMatchObject({ updated_from: '2026-02-28T00:00:00.0009Z' });
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it('review 15 rejects a reversed range even when fractions use different widths', async () => {
+  const { result, requests } = await call('swsd_list_incidents', {
+    created_from: '2026-02-28T00:00:00.0009Z', created_to: '2026-02-28T00:00:00.000Z',
+  }, () => json([]));
+  expect(result.isError).toBe(true);
+  expect(requests).toEqual([]);
+});
+
+it('review 15 retains exact stats window bounds and membership', async () => {
+  const { data, requests } = await call('swsd_ticket_stats', {
+    from: '2026-11-03T00:00:00.0009Z', to: '2026-11-03T00:00:00.0012Z',
+  }, url => json(url.searchParams.has('updated_to') ? [] : [
+    { ...incident, id: id + 1, created_at: '2026-11-03T00:00:00.0000Z' },
+    { ...incident, id: id + 2, created_at: '2026-11-03T00:00:00.0012Z' },
+    { ...incident, created_at: '2026-11-03T00:00:00.0011Z' },
+  ]));
+  expect(requests[0]?.url.searchParams.get('created_from')).toBe('2026-11-03T00:00:00.0009Z');
+  expect(requests[1]?.url.searchParams.get('updated_to')).toBe('2026-11-03T00:00:00.0012Z');
+  expect(data?.totals).toMatchObject({ total: 1, created_in_window: 1 });
+});
+
+it('review 16 preserves apostrophes in single-term native and scoped all-word searches', async () => {
+  const args = { query: "'tis", query_match: 'all' };
+  const native = await call('swsd_list_incidents', args, () => json([]));
+  const scoped = await call('swsd_list_incidents', { ...args, states: ['Assigned'] },
+    () => json([{ ...incident, name: "'tis" }, { ...incident, id: id + 1, name: 'This is a tissue' }]));
+  expect(native.requests[0]?.url.searchParams.get('query')).toBe("'tis");
+  expect(scoped.requests[0]?.url.searchParams.get('query')).toBeNull();
+  expect(scoped.data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it.each([false, true])('review 17 finds all 21 custom fields (paged=%s)', async paged => {
+  const fields = Array.from({ length: 21 }, (_, i) => ({ id: i + 1, name: 'Field ' + (i + 1), type: 'Text', active: true }));
+  const { data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+    if (!paged) return json(fields);
+    const size = Number(url.searchParams.get('per_page'));
+    const page = Number(url.searchParams.get('page'));
+    return json(fields.slice((page - 1) * size, page * size),
+      { 'X-Total-Count': '21', 'X-Total-Pages': String(Math.ceil(21 / size)), 'X-Per-Page': String(size) });
+  });
+  expect(requests.map(({ url }) => url.searchParams.toString())).toEqual(
+    paged ? ['per_page=1&page=1', 'page=1&per_page=100'] : ['per_page=1&page=1']);
+  expect(data?.pagination).toMatchObject({ total: 21 });
+});
+
+it.each([undefined, '1'])('review 18 counts wrapped warranties while honoring explicit page counts (%s)', async pages => {
+  const respond: Responder = url => json({ warranties: url.searchParams.get('page') === '1'
+    ? Array.from({ length: 25 }, (_, i) => ({ id: i + 1, service: 'Covered asset' }))
+    : [{ id: 34, service: 'Target warranty' }] }, pages ? { 'X-Total-Pages': pages } : undefined);
+  const listing = await call('swsd_list_hardware_warranties', { hardware_id: id }, respond);
+  expect(listing.data?.pagination).toMatchObject({ has_more: !pages });
+  const preview = await call('swsd_delete_hardware_warranty', { hardware_id: id, warranty_id: 34 }, respond);
+  expect(preview.requests.map(({ url }) => url.searchParams.get('page'))).toEqual(pages ? ['1'] : ['1', '2']);
+  if (pages) expect(preview.result.isError).toBe(true);
+  else expect(preview.data?.would_delete).toMatchObject({ id: 34 });
+});
+
+it('review 19 preserves caller spelling for the legacy exact-email request', async () => {
+  const { requests, data } = await call('swsd_list_users', { email: 'Operator@example.test' },
+    () => json([{ id: 54, name: 'Operator', email }]));
+  expect(requests[0]?.url.searchParams.get('email')).toBe('Operator@example.test');
+  expect(data?.users).toEqual([expect.objectContaining({ id: 54 })]);
+});
+
+it('review 21 returns the known incident ID for an unverified create without another POST', async () => {
+  const { result, requests } = await call('swsd_create_incident', { name: 'New', requester_email: email }, () =>
+    json({ ...incident, requester: { email: 'other@example.test' } }));
+  expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/swsd_get_incident.*180000007/) })]);
+});
+
+it.each([false, true])('review 24 keeps native search with page-local-only filters (server scope=%s)', async scoped => {
+  const { data, requests } = await call('swsd_list_incidents', {
+    query: 'Adobe China', query_match: 'all', subcategories: ['Applications'], ...(scoped ? { states: ['Assigned'] } : {}),
+  }, url => {
+    if (url.searchParams.get('query') === 'Adobe AND China') return json([
+      { ...incident, name: 'Search matched indexed fields', description: '' },
+      { ...incident, id: id + 1, sub_category: { name: 'Other' } },
+    ], { 'X-Total-Count': '2' });
+    if (url.searchParams.getAll('state[]').includes('Assigned')) return json([
+      incident, { ...incident, id: id + 1, description: 'Another location' },
+    ], { 'X-Total-Count': '2' });
+    return json([]);
+  });
+  expect(requests[0]?.url.searchParams.get('query')).toBe(scoped ? null : 'Adobe AND China');
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+  expect(data?.pagination).toMatchObject({ total: 2, total_scope: 'upstream', matched_total: 1 });
+  expect(data?.scan).toMatchObject({ client_filter_applied: true, candidates_scanned: 2, matches_in_page: 1 });
 });

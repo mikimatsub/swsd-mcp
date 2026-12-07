@@ -81,6 +81,7 @@ SWSD_ENABLE_EXTRAS=swsd_search_solutions,swsd_get_solution
 This gives you the `triage` profile **plus** solution lookups: handy when first-line support needs to reference KB articles. Unknown tool names cause a startup error so typos don't silently expand or contract the registered set.
 
 Delete tools require `operations` or explicit inclusion in a custom profile's CSV/file. `SWSD_ENABLE_EXTRAS` cannot add deletes to other profiles, or add an unselected delete to `custom`.
+The incident record linker is available in Agent, Operations, and custom profiles that explicitly select it.
 
 ### Custom profiles
 

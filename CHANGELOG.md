@@ -18,20 +18,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by whole words or a prefix. (#262)
 - Choose whether an incident search requires any word or all words. (#261)
 
-### Changed
-
-- When incident search text is combined with filters, apply the filters in
-  SolarWinds first, then check text on the fetched candidate page. The result
-  shows when the total counts candidates and when more pages are available. (#260)
-- Use SolarWinds user search for names and email addresses. Group, role, and
-  category search checks up to 2,000 directory rows and pages the exact matches. (#259)
-
 ### Fixed
 
 - Filter the Group Assignment queue separately from the assigned person.
   Resolve individual assignees across pages and report lookup failures. (#257)
 - Send valid incident date ranges, use midnight UTC for relative day and week
-  cutoffs, and restore ticket statistics. (#258)
+  cutoffs, keep fractional seconds in exact cutoffs, and restore ticket statistics. (#258)
+- Restore user search by name or email and keep the address as entered for
+  exact email lookups. Search group, role, and category names across up to
+  2,000 directory rows and paginate the matches. (#259)
+- Keep SolarWinds date, state, and assignment filters active when searching
+  incident text. Search the fetched page within that scope. When using only
+  page-level filters, apply them to the SolarWinds search results. (#260)
+- Keep apostrophes in searches that require every word. (#261)
+- Verify the requested assignee and retained recipients and links before
+  reporting success. Include the new ticket ID when a create needs follow-up.
+  The Windows custom profile picker shows tools from the active runtime. (#262)
 - Respect SolarWinds pagination headers, preserve directory and record
   results returned in documented wrappers, and check additional pages for
   display-number lookups and warranty previews.
@@ -39,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rounding the display. Preserve the latest valid row in ticket statistics.
 - Refresh the Windows plugin and companion source candidate to 3.4.4 with the
   published 3.5.1 runtime, matching launcher path and bundled release notes.
+
+### Security
+
+- Block redirects on authenticated SolarWinds API requests to keep the SWSD
+  token from being forwarded to another host. (#257, #262)
 
 ## [3.5.1] - 2026-12-06
 

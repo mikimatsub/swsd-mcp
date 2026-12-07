@@ -50,7 +50,7 @@ export function registerListRecordTasks(server: McpServer, ctx: ToolContext): vo
       try {
         const { body, pagination } = await ctx.client.get<unknown>(
           `/${record_type}/${String(record_id)}/tasks.json`,
-          page === undefined ? undefined : { page, per_page },
+          { page, per_page },
         );
         const arr = requireListArray(body);
         const tasks = arr

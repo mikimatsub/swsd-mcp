@@ -1530,6 +1530,7 @@
       "agent",
       "operations"
     ],
+    "minimumRuntimeVersion": "3.6.0",
     "area": "Incidents",
     "friendly": "Link records to incident",
     "short": "Add record links to a ticket while preserving existing links",
@@ -1785,7 +1786,7 @@
   },
   {
     "name": "swsd_list_incidents",
-    "description": "List SWSD incidents with compact summaries, structured filters and pagination. Group Assignment, assignee, requester and creator scopes are applied server-side. Unknown identities return zero matches and lookup failures return an error. Text alone uses native SWSD search. With filters, text is matched on the fetched candidate page against title, description and number. Exact updated cutoffs, unassigned, subcategory, origin and custom field filters also check only the fetched page. A candidate page can have zero matches and still have a next page. Use swsd_get_incident for full ticket details.",
+    "description": "List SWSD incidents with compact summaries, structured filters and pagination. Group Assignment, assignee, requester and creator scopes are applied server-side. Unknown identities return zero matches and lookup failures return an error. Text uses native SWSD search unless upstream filters restrict the results. Within that scope it matches title, visible description and number on the fetched page. Page-local filters can narrow native search results. Exact updated cutoffs, unassigned, subcategory, origin and custom field filters also check only the fetched page. A candidate page can have zero matches and still have a next page. Use swsd_get_incident for full ticket details.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2063,6 +2064,7 @@
       "agent",
       "operations"
     ],
+    "minimumRuntimeVersion": "3.6.0",
     "area": "Comments & tasks",
     "friendly": "List tasks",
     "short": "Find a person’s assigned tasks across tickets",

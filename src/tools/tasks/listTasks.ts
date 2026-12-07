@@ -9,9 +9,9 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { toTask } from '../../swsd/mappers/task.js';
 import { emptyPagination, withTotalScope } from '../../swsd/pagination.js';
-import { normalizedEmail, record, wireId } from '../../swsd/recordShape.js';
+import { record, wireId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
+import { matchesPersonalGroup, resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const parentTypes = ['incident', 'problem', 'change', 'release'] as const;
@@ -74,8 +74,8 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
           const raw = record(value);
           const id = wireId(raw?.id);
           const task = toTask(raw);
-          if (!raw || !id || !task || normalizedEmail(record(raw.assignee)?.email) !== email ||
-            (states.size && (typeof raw.state !== 'string' || !states.has(raw.state.trim().toLowerCase())))) {
+          if (!raw || !id || !task || !assignee || !matchesPersonalGroup(raw.assignee, assignee) ||
+            (states.size && !states.has(task.state.trim().toLowerCase()))) {
             throw new InputError('SWSD returned an unreadable task or a task outside the requested assignee or state scope.');
           }
           return { id, name: task.name.slice(0, MAX_LABEL_CHARS), state: task.state.slice(0, MAX_LABEL_CHARS),

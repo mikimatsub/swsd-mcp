@@ -61,7 +61,7 @@ export function extractPagination(
   perPage: number,
   bodyLength: number,
   collection?: URL,
-): PaginationMeta {
+): PaginationMeta & { lastPage?: number } {
   const total = nonnegativeInteger(responseHeaders.get('x-total-count')) ??
     nonnegativeInteger(responseHeaders.get('x-total'));
   const effectiveSize = nonnegativeInteger(responseHeaders.get('x-per-page')) || perPage;
@@ -77,9 +77,28 @@ export function extractPagination(
     : !terminalLink && bodyLength >= effectiveSize);
 
   return {
-    page, per_page: effectiveSize, total, has_more,
+    page, per_page: effectiveSize, total, has_more, lastPage: pageCount,
     next_page: has_more ? nextLink ?? page + 1 : undefined,
   };
+}
+
+/** Preserve explicitly advertised bounds when later responses omit headers. */
+export function observePageBounds(
+  previous: { total?: number; lastPage?: number },
+  { pagination, headers, lastPage }: { pagination: PaginationMeta; headers: Headers; lastPage?: number },
+  scanned?: number,
+) {
+  const total = previous.total ?? pagination.total;
+  const last = previous.lastPage ?? lastPage;
+  const linkedNext = parseLinkHeader(headers?.get('link')).has('next');
+  const conflict = (pagination.total !== undefined && pagination.total !== total) ||
+    (lastPage !== undefined && lastPage !== last) ||
+    (pagination.total !== undefined && scanned !== undefined && !pagination.has_more && scanned < pagination.total) ||
+    (linkedNext && (!pagination.has_more || (last !== undefined && (pagination.next_page ?? pagination.page + 1) > last)));
+  const more = last !== undefined ? pagination.page < last
+    : !linkedNext && total !== undefined && scanned !== undefined ? scanned < total
+      : pagination.has_more;
+  return { total, lastPage: last, conflict, more };
 }
 
 /** Pagination for an identity lookup that definitively found no matching record. */

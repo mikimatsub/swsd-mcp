@@ -123,6 +123,8 @@ $script:SwsdPackageVersion = '3.5.1'
 $script:SwsdClientVersion = '3.4.4'
 $script:SwsdCredentialTarget = 'swsd-mcp/api-token'
 $script:SwsdHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'swsd-mcp'
+$script:SwsdManifestPath = $null
+$script:SwsdRuntimeProfiles = $null
 
 # Data-driven profile catalog. picker=$true rows appear in Home/Tools pickers.
 # Hidden aliases (picker=$false) keep older saved settings working; aliasOf maps
@@ -142,6 +144,34 @@ function Get-SwsdPickerProfiles {
 function Get-SwsdAssetRoot {
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'assets/tool-catalog.json')) { return Join-Path $PSScriptRoot 'assets' }
     return Join-Path (Split-Path $PSScriptRoot) 'assets'
+}
+
+function Get-SwsdRuntimeCatalog {
+    $catalog = Get-Content -LiteralPath (Join-Path (Get-SwsdAssetRoot) 'tool-catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifest = Join-Path (Split-Path (Get-SwsdEntryPoint)) 'config/profiles.js'
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        if ($script:SwsdManifestPath -ne $manifest) {
+            try {
+                $node = Get-SwsdNode
+                $json = & $node -e "import(require('node:url').pathToFileURL(process.argv[1]).href).then(m => console.log(JSON.stringify(m.PROFILE_TOOLS)))" $manifest 2>$null
+                if ($LASTEXITCODE -ne 0 -or -not $json) { return }
+                $script:SwsdRuntimeProfiles = $json | ConvertFrom-Json
+                $script:SwsdManifestPath = $manifest
+            } catch { return }  # Setup must stay open so the runtime can be repaired.
+        }
+        foreach ($tool in $catalog) {
+            $profiles = @($script:SwsdRuntimeProfiles.PSObject.Properties | Where-Object { $_.Value -ccontains $tool.name } |
+                ForEach-Object { Resolve-SwsdProfileId $_.Name } | Select-Object -Unique)
+            if ($profiles.Count) { $tool.profiles = $profiles; $tool }
+        }
+        return
+    }
+    # Before installation, show the selections available in the bundled runtime.
+    $version = [version](Get-SwsdActiveVersion)
+    return @($catalog | Where-Object {
+        $minimum = $_.PSObject.Properties['minimumRuntimeVersion']
+        -not $minimum -or [version]$minimum.Value -le $version
+    })
 }
 
 function Read-SwsdProfileFile([string]$Path) {
@@ -201,7 +231,7 @@ function Save-SwsdCustomProfile {
     param([Parameter(Mandatory)]$Value, [string]$PreviousPath)
     $profile = ConvertTo-SwsdValidatedProfile $Value
     if ($profile.name -in @($script:SwsdProfiles.name)) { throw 'Profile JSON: Choose a name different from the built-in profiles.' }
-    $catalog = Get-Content -LiteralPath (Join-Path (Get-SwsdAssetRoot) 'tool-catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $catalog = @(Get-SwsdRuntimeCatalog)
     $unknown = @($profile.tools | Where-Object { @($catalog.name) -cnotcontains $_ } | Select-Object -Unique)
     $profile.tools = @($profile.tools | Where-Object { @($catalog.name) -ccontains $_ })
     $directory = Join-Path $script:SwsdHome 'profiles'
@@ -415,7 +445,7 @@ function Save-SwsdProfile {
     $settings = Get-SwsdSettings
     if ($Profile -eq 'custom') {
         $value=Read-SwsdProfileFile $ProfileFile
-        $catalog=Get-Content -LiteralPath (Join-Path (Get-SwsdAssetRoot) 'tool-catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $catalog=@(Get-SwsdRuntimeCatalog)
         if (-not @($value.tools | Where-Object {@($catalog.name) -ccontains $_}).Count) {throw 'Profile JSON: Select at least one known tool before using this profile.'}
     }
     Save-SwsdSettings -BaseUrl $settings.baseUrl -Profile $Profile -ProfileFile $ProfileFile

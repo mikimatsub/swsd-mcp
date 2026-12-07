@@ -2,7 +2,7 @@ import type { ListLookupInput } from '../../schemas/lookup.js';
 import { PaginationOutput } from '../../schemas/output.js';
 import type { SwsdClient } from '../../swsd/client.js';
 import { fetchAndMap, requireListArray } from '../../swsd/list-helper.js';
-import { parseLinkHeader } from '../../swsd/pagination.js';
+import { observePageBounds } from '../../swsd/pagination.js';
 import { positiveId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
 
@@ -21,18 +21,20 @@ export async function listDirectory<T extends { id: number; name: string }>(
   const query = input.query?.trim().toLowerCase();
   if (!query) return fetchAndMap(client, path, map, { page: input.page, per_page: input.per_page });
 
-  let total: number | undefined;
+  let bounds: { total?: number; lastPage?: number } = {};
   const seen = new Set<number>();
   const matches: T[] = [];
   for (let page = 1; page <= PAGE_LIMIT; page++) {
-    const { body, pagination, headers } = await client.get<unknown>(path, { page, per_page: 100 });
+    const { body, pagination, headers, lastPage } = await client.get<unknown>(path, { page, per_page: 100 });
     const rows = requireListArray(body);
+    const observed = observePageBounds(bounds, { pagination, headers, lastPage }, seen.size + rows.length);
+    const { total, conflict, more } = observed;
+    bounds = observed;
     if ((pagination.total ?? 0) > ROW_LIMIT || seen.size + rows.length > ROW_LIMIT) break;
-    if ((total !== undefined && pagination.total !== undefined && total !== pagination.total) ||
-      pagination.page !== page || rows.length > Math.min(100, pagination.per_page)) {
+    if (conflict || pagination.page !== page || rows.length > Math.min(100, pagination.per_page) ||
+      (!rows.length && page > 1 && observed.lastPage !== undefined && page <= observed.lastPage)) {
       throw new InputError('SWSD returned inconsistent directory pagination. Retry the search.');
     }
-    total ??= pagination.total;
     for (const row of rows) {
       const entry = map(row);
       if (!entry || !positiveId(entry.id) || !entry.name.trim() || seen.has(entry.id)) {
@@ -41,12 +43,10 @@ export async function listDirectory<T extends { id: number; name: string }>(
       seen.add(entry.id);
       if (entry.name.toLowerCase().includes(query)) matches.push(entry);
     }
-    const links = parseLinkHeader(headers.get('link'));
-    if ((links.has('next') && !pagination.has_more) ||
-      (total !== undefined && (seen.size > total || (seen.size === total && pagination.has_more)))) {
+    if (total !== undefined && (seen.size > total || (seen.size === total && more))) {
       throw new InputError('SWSD returned inconsistent directory pagination. Retry the search.');
     }
-    if (!pagination.has_more) {
+    if (!more) {
       if (total !== undefined && total !== seen.size) {
         throw new InputError('SWSD returned an incomplete directory. Retry the search.');
       }

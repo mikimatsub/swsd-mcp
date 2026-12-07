@@ -31,8 +31,8 @@ describe('requester lookup and filtering', () => {
   it('fails instead of accepting a truncated requester directory', async () => {
     const client = makeFakeClient();
     const get = vi.spyOn(client, 'get').mockResolvedValue(page([], 1, true));
-    await expect(resolveRequesterIds(client, 'a@example.com')).rejects.toThrow('pagination limit');
-    expect(get).toHaveBeenCalledTimes(10);
+    await expect(resolveRequesterIds(client, 'a@example.com')).rejects.toThrow('Could not verify a complete requester lookup');
+    expect(get).toHaveBeenCalledTimes(1);
   });
   it('preserves requested page, combined filters and filtered totals', async () => {
     const client = makeFakeClient();

@@ -92,10 +92,10 @@ export const ListIncidentsInput = z.object({
     .optional()
     .describe('Sort direction. Use uppercase per SWSD convention.'),
   query: z.string().max(MAX_QUERY_CHARS).optional().describe(
-    'Search text. Alone, uses native SWSD search. With filters, matches literal words in the fetched candidate page against title, description, or ticket number. Blank text is ignored.',
+    'Search text. With an upstream filter, matches literal words against title, visible description or ticket number on the fetched page. With only page-local filters, applies those filters to native SWSD search results. Blank text is ignored.',
   ),
   query_match: z.enum(['any', 'all']).optional().describe(
-    'Default any preserves native query text or matches any literal word with filters. All requires every word and uses uppercase AND in native search.',
+    'Default any preserves native query text or matches any literal word when text is checked locally. All requires every word and uses uppercase AND in native search.',
   ),
   created_by_email: EmailInput.optional().describe('Filter server-side by the requester record for the incident creator.'),
   unassigned: z.boolean().optional().describe('True matches an explicitly empty Assigned to field on the fetched page, including tickets in a queue.'),

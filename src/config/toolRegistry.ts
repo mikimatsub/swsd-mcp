@@ -366,7 +366,10 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   if (forbiddenDeletes.length) {
     throw new Error(`Delete tools require operations or explicit selection in SWSD_TOOLS/SWSD_PROFILE_FILE: ${forbiddenDeletes.join(', ')}`);
   }
-  const all = new Set<string>([...profileTools, ...ctx.env.SWSD_ENABLE_EXTRAS]);
+  const extras = ctx.env.SWSD_ENABLE_EXTRAS.filter(t =>
+    t !== 'swsd_link_records_to_incident' || profileTools.includes(t),
+  );
+  const all = new Set<string>([...profileTools, ...extras]);
 
   for (const tool of all) {
     const register = REGISTRARS[tool];

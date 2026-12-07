@@ -40,6 +40,10 @@ export function registerCreateIncident(server: McpServer, ctx: ToolContext): voi
         const incident = created && verify
           ? await verifyIncidentWrite(ctx, created.id, body, verify) : created;
         if (!incident) {
+          if (created) {
+            return toolError('Incident creation sent, outcome unverified.',
+              'Call swsd_get_incident with id ' + created.id + ' to check the created ticket before retrying.');
+          }
           return toolError('Incident creation sent, outcome unverified. Check SWSD before trying again.');
         }
         const name = typeof incident.name === 'string' ? incident.name : '(no name)';

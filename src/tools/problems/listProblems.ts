@@ -70,7 +70,7 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
           per_page: input.per_page,
         };
         if (input.state?.length) params.state = input.state;
-        if (input.state?.length) params.state_is_not = input.state_is_not;
+        if (input.state_is_not?.length) params.state_is_not = input.state_is_not;
         if (input.priority?.length) params.priority = input.priority;
         if (input.assignee_email) params.assignee_email = input.assignee_email;
         if (input.requester_email) params.requester_email = input.requester_email;
@@ -85,7 +85,7 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
 
         const applied_filters: Record<string, unknown> = {};
         if (input.state?.length) applied_filters.state = input.state;
-        if (input.state?.length) applied_filters.state_is_not = input.state_is_not;
+        if (input.state_is_not?.length) applied_filters.state_is_not = input.state_is_not;
         if (input.priority?.length) applied_filters.priority = input.priority;
         if (input.assignee_email) applied_filters.assignee_email = input.assignee_email;
         if (input.requester_email) applied_filters.requester_email = input.requester_email;

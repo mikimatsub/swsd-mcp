@@ -103,7 +103,7 @@ describe('swsd_list_hardware_warranties', () => {
     const result = await invoke({ hardware_id: PARENT_ID });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('Not found');
-    expect(get).toHaveBeenCalledExactlyOnceWith('/hardwares/42/warranties.json', { page: 1, per_page: 25 });
+    expect(get).toHaveBeenCalledExactlyOnceWith('/hardwares/42/warranties.json', { page: 1, per_page: 25 }, 'warranties');
   });
 });
 
@@ -342,7 +342,7 @@ describe.each(CASES.filter((spec) => spec.root === 'warranty'))('$stem delete', 
     const remove = vi.spyOn(client, 'delete');
     const result = await invoke({ ...ref, confirm: true, confirm_id: ID });
     expect(result.isError).toBe(true);
-    expect(get).toHaveBeenCalledExactlyOnceWith(spec.previewPath);
+    expect(get).toHaveBeenCalledExactlyOnceWith(spec.previewPath, undefined, 'warranties');
     expect(remove).not.toHaveBeenCalled();
   });
 

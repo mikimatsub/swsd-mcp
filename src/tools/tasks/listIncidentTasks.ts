@@ -53,7 +53,7 @@ export function registerListIncidentTasks(server: McpServer, ctx: ToolContext): 
         const { id: resolvedIncidentId } = await resolveIncidentRef(incident_id, ctx.client);
         const { body, pagination } = await ctx.client.get<unknown>(
           `/incidents/${String(resolvedIncidentId)}/tasks.json`,
-          page === undefined ? undefined : { page, per_page },
+          { page, per_page },
         );
         const arr = requireListArray(body);
         const tasks = arr

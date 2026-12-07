@@ -11,6 +11,7 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
+import { observePageBounds } from '../../swsd/pagination.js';
 import { toCustomFieldSummary } from '../../swsd/mappers/customField.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -70,33 +71,40 @@ export function registerDescribeCustomFields(
     },
     async (input) => {
       try {
-        // Follow explicit continuation headers only. Some responses return the
-        // collection in one request regardless of per_page.
+        // Some tenants return all definitions regardless of the requested size.
+        // Keep that request and restart with a stable size only after SWSD
+        // explicitly reports another page.
+        const path = '/custom_fields.json';
+        const probe = await ctx.client.get<unknown>(path, { per_page: 1 });
+        const probeRows = requireListArray(probe.body);
+        const hasHeaders = ['link', 'x-total-pages', 'x-total-count', 'x-total'].some(key => probe.headers.has(key));
+        const paged = hasHeaders && probe.pagination.has_more && probe.pagination.total !== probeRows.length;
         const allFields = [];
         const ids = new Set<number>();
-        let expectedTotal: number | undefined;
+        let bounds: { total?: number; lastPage?: number } = { total: probe.pagination.total };
         let complete = false;
-        for (let page = 1; page <= 20; page++) {
-          const { body, pagination, headers } = await ctx.client.get<unknown>('/custom_fields.json', {
-            per_page: 1, ...(page > 1 ? { page } : {}),
-          });
-          const rows = requireListArray(body);
-          const hasHeaders = ['link', 'x-total-pages', 'x-total-count', 'x-total'].some(key => headers.has(key));
-          if (ids.size + rows.length > 2_000 || (pagination.total ?? 0) > 2_000) break;
-          if (expectedTotal !== undefined && pagination.total !== undefined && expectedTotal !== pagination.total) break;
-          expectedTotal ??= pagination.total;
+        for (let page = 1; page <= (paged ? 20 : 1); page++) {
+          if ((bounds.total ?? 0) > 2_000) break;
+          const response = paged ? await ctx.client.get<unknown>(path, { page, per_page: 100 }) : probe;
+          const { pagination } = response;
+          const rows = paged ? requireListArray(response.body) : probeRows;
+          const observed = observePageBounds(bounds, response, ids.size + rows.length);
+          bounds = observed;
+          if (observed.conflict || pagination.page !== page || ids.size + rows.length > 2_000 ||
+            (observed.total ?? 0) > 2_000 || (!rows.length && page > 1 && observed.lastPage === page)) break;
           for (const value of rows) {
             const field = toCustomFieldSummary(value);
             if (!field || ids.has(field.id)) throw new InputError('SWSD returned an unreadable or repeated custom field.');
             ids.add(field.id);
             allFields.push(field);
           }
-          const more = pagination.has_more && hasHeaders && (expectedTotal === undefined || ids.size < expectedTotal);
-          if (!more) {
-            complete = expectedTotal === undefined || ids.size === expectedTotal;
+          if (!paged || !observed.more) {
+            complete = (observed.total === undefined || ids.size === observed.total) &&
+              (!paged || ids.size > probeRows.length);
             break;
           }
-          if (!rows.length || (pagination.next_page ?? page + 1) !== page + 1) break;
+          if (!rows.length || (observed.total !== undefined && ids.size >= observed.total) ||
+            (pagination.next_page ?? page + 1) !== page + 1) break;
         }
         if (!complete) throw new InputError('Could not verify a complete custom field list within the scan limit.');
 
