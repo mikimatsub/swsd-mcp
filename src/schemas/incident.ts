@@ -6,6 +6,7 @@ import {
   MAX_FILTER_ITEMS,
   MAX_LABEL_CHARS,
   MAX_LONG_TEXT_CHARS,
+  MAX_PAGE,
   MAX_QUERY_CHARS,
   RelativeTimeAliasInput,
   RELATIVE_TIME_DESCRIPTION,
@@ -16,7 +17,7 @@ export const ListIncidentsInput = z.object({
     .number()
     .int()
     .min(1)
-    .max(10_000)
+    .max(MAX_PAGE)
     .default(1)
     .describe('Page number (1-indexed).'),
   per_page: z
@@ -25,7 +26,7 @@ export const ListIncidentsInput = z.object({
     .min(1)
     .max(100)
     .default(25)
-    .describe('Results per page (1-100). SWSD caps at 100.'),
+    .describe('Requested results per page (1-100). SWSD may return a different effective page size.'),
   states: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
@@ -43,7 +44,7 @@ export const ListIncidentsInput = z.object({
     .describe('Filter to incidents matching ANY of these category names.'),
   assignee_email: EmailInput
     .optional()
-    .describe('Filter to incidents assigned to this email.'),
+    .describe('Filter server-side to incidents assigned to the verified personal group for this email.'),
   requester_email: EmailInput
     .optional()
     .describe('Filter to incidents requested by this email.'),
@@ -55,13 +56,13 @@ export const ListIncidentsInput = z.object({
     .describe(RELATIVE_TIME_DESCRIPTION),
   updated_to: IsoDateOrDateTimeInput
     .optional()
-    .describe('Filter to incidents updated on or before this ISO date or datetime. Pair with updated_from for an explicit range.'),
+    .describe('Filter to incidents updated on or before this ISO date or datetime. Date-only upper bounds include the tenant calendar day. With no lower bound, defaults to 1970-01-01.'),
   created_from: IsoDateOrDateTimeInput
     .optional()
     .describe('Filter to incidents created on or after this ISO date or datetime (YYYY-MM-DD or RFC 3339).'),
   created_to: IsoDateOrDateTimeInput
     .optional()
-    .describe('Filter to incidents created on or before this ISO date or datetime.'),
+    .describe('Filter to incidents created on or before this ISO date or datetime. With no lower bound, defaults to 1970-01-01.'),
   sites: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
@@ -77,7 +78,7 @@ export const ListIncidentsInput = z.object({
     .int()
     .positive()
     .optional()
-    .describe('Filter to incidents assigned to this group ID. Use swsd_list_groups to find the ID. NOTE: this is GROUP id, not user id.'),
+    .describe('Filter the Group Assignment queue by ID. Use swsd_list_groups to find the queue.'),
   state_is_not: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
@@ -91,12 +92,22 @@ export const ListIncidentsInput = z.object({
     .enum(['ASC', 'DESC'])
     .optional()
     .describe('Sort direction. Use uppercase per SWSD convention.'),
-  query: z
-    .string()
-    .min(1)
-    .max(MAX_QUERY_CHARS)
-    .optional()
-    .describe('Free-text search across incident title and description. Same async-indexing caveat as solution search — just-created tickets may not appear for a few minutes.'),
+  query: z.string().max(MAX_QUERY_CHARS).optional().describe(
+    'Search text. With an upstream filter, matches literal words against title, visible description or ticket number on the fetched page. With only page-local filters, applies those filters to native SWSD search results. Blank text is ignored.',
+  ),
+  query_match: z.enum(['any', 'all']).optional().describe(
+    'Default any preserves native query text or matches any literal word when text is checked locally. All requires every word and uses uppercase AND in native search.',
+  ),
+  created_by_email: EmailInput.optional().describe('Filter server-side by the requester record for the incident creator.'),
+  unassigned: z.boolean().optional().describe('True matches an explicitly empty Assigned to field on the fetched page, including tickets in a queue.'),
+  subcategories: z.array(z.string().trim().min(1).max(MAX_LABEL_CHARS)).max(MAX_FILTER_ITEMS).optional()
+    .describe('Match any of these subcategory names on the fetched page, ignoring case.'),
+  origins: z.array(z.string().trim().min(1).max(MAX_LABEL_CHARS)).max(MAX_FILTER_ITEMS).optional()
+    .describe('Match any of these origins on the fetched page, ignoring case.'),
+  custom_field: z.object({
+    name: z.string().trim().min(1).max(MAX_LABEL_CHARS),
+    value: z.union([z.string().max(MAX_LONG_TEXT_CHARS), z.boolean(), z.number()]),
+  }).optional().describe('Match a custom field on the fetched page by case-insensitive name and exact string, boolean or numeric value.'),
 });
 
 export const GetIncidentInput = z.object({
@@ -117,6 +128,11 @@ export const GetIncidentInput = z.object({
         '"show me everything about ticket X" or wants comments/attachments/audits.',
     ),
 });
+
+const GroupName = z.string().max(MAX_LABEL_CHARS);
+const SubcategoryName = z.string().max(MAX_LABEL_CHARS).optional()
+  .describe('Exact subcategory name. Supply category_name in the same call.');
+const CcEmails = z.array(EmailInput).max(50);
 
 export const CreateIncidentInput = z.object({
   name: z
@@ -155,6 +171,9 @@ export const CreateIncidentInput = z.object({
     .max(MAX_LABEL_CHARS)
     .optional()
     .describe('Department name (see swsd_list_departments).'),
+  group_name: GroupName.min(1).optional().describe('Exact full name of the Group Assignment queue.'),
+  subcategory_name: SubcategoryName,
+  cc: CcEmails.optional().describe('Initial CC email addresses (up to 50).'),
   custom_fields: CustomFieldsArray,
 });
 
@@ -172,6 +191,11 @@ export const UpdateIncidentInput = z.object({
   category_name: z.string().max(MAX_LABEL_CHARS).optional().describe('New category name.'),
   site_name: z.string().max(MAX_LABEL_CHARS).optional().describe('New site name.'),
   department_name: z.string().max(MAX_LABEL_CHARS).optional().describe('New department name.'),
+  group_name: GroupName.optional().describe('Exact full queue name. Use an empty string to clear Group Assignment.'),
+  subcategory_name: SubcategoryName,
+  requester_email: EmailInput.optional().describe('Email of the new requester.'),
+  cc: CcEmails.optional().describe('CC addresses to add. An empty list makes no additions.'),
+  cc_remove: CcEmails.optional().describe('CC addresses to remove. The tool preserves other recipients when replacing the upstream CC list.'),
   custom_fields: CustomFieldsArray,
 });
 
@@ -202,8 +226,9 @@ export const AssignIncidentInput = z.object({
     .describe(
       'SWSD incident reference. Accepts either the internal id (>=7 digits, e.g. 180457930) or the human-facing number (<=6 digits, e.g. 60310). The handler auto-detects via digit count.',
     ),
-  assignee_email: EmailInput
-    .describe('Email of the agent to assign. Must be an SWSD user with available_for_assignment=true.'),
+  assignee_email: EmailInput.optional()
+    .describe('Email of the agent to assign. Provide an assignee, a Group Assignment queue, or both.'),
+  group_name: GroupName.optional().describe('Exact full queue name. Use an empty string to clear Group Assignment.'),
 });
 
 export const UpdateIncidentStateInput = z.object({

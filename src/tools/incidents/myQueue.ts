@@ -7,11 +7,13 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
-import { withTotalScope } from '../../swsd/pagination.js';
-import { toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
+import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, type SlaRiskLevel } from '../../swsd/mappers/slaRisk.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
-import { applyDateAlias, passesUpdatedCutoff, planUpdatedFrom } from '../../utils/dateAliases.js';
+import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
+import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
+import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const UI_RESOURCE_URI = 'ui://swsd/incident-list.html';
@@ -41,8 +43,8 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         'Work-queue view for the authenticated user (or a given assignee/group). ' +
         'Defaults to open incidents assigned to you, sorted by due_at ascending. ' +
         'Each row includes a computed SLA risk level for at-a-glance triage. ' +
-        'Supports assignee_email override (client-side filter), assigned_to_group ' +
-        '(server-side), states/priorities filters, and sort_by options.',
+        'Supports assignee_email override (verified personal group), assigned_to_group ' +
+        '(Group Assignment queue), states/priorities filters, and sort_by options.',
       inputSchema: MyQueueInput,
       outputSchema: z.object({
         incidents: z.array(MyQueueIncidentOutput),
@@ -62,77 +64,56 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
     },
     async (rawInput) => {
       try {
-        const input = applyDateAlias(rawInput);
+        const input = rawInput;
         const now = new Date();
-
-        let resolvedEmail: string | undefined;
-        let useClientFilter = false;
-
-        if (input.assignee_email) {
-          resolvedEmail = input.assignee_email;
-          useClientFilter = true;
-        } else if (input.assigned_to_group === undefined) {
+        const updated = planIncidentDates(input, now);
+        let resolvedEmail = input.assignee_email?.trim().toLowerCase();
+        let currentUser: Record<string, unknown> | undefined;
+        if (!resolvedEmail && input.assigned_to_group === undefined) {
           const resolved = await resolveCurrentUser(ctx.token, ctx.client);
-          if (!resolved.ok) {
-            return toolError(resolved.message);
-          }
+          if (!resolved.ok) return toolError(resolved.message);
           resolvedEmail = resolved.me.email;
-          useClientFilter = true;
+          currentUser = resolved.raw;
         }
+        const assignee = resolvedEmail ? await resolvePersonalGroup(ctx.client, resolvedEmail, currentUser) : undefined;
 
         const params: Record<string, unknown> = {
-          page: input.page,
-          per_page: input.per_page,
+          ...assignmentParams(input.assigned_to_group, assignee), ...updated.params,
+          page: input.page, per_page: input.per_page,
+          sort_by: input.sort_by ?? 'due_at', sort_order: 'ASC',
         };
-        if (input.states?.length) params.state = input.states;
-        if (input.priorities?.length) params.priority = input.priorities;
-        if (input.state_is_not?.length) params.state_is_not = input.state_is_not;
-        const updatedPlan = planUpdatedFrom(input.updated_from);
-        if (updatedPlan.upstream) params.updated_at = ['greater_than', updatedPlan.upstream];
-        if (input.assigned_to_group !== undefined) params.assigned_to = input.assigned_to_group;
-
-        const sortKey = input.sort_by ?? 'due_at';
-        params.sort_by = sortKey;
-        params.sort_order = 'ASC';
-
-        const { body, pagination } = await ctx.client.get<unknown>('/incidents.json', params);
-        const raw = requireListArray(body);
-        const candidates = raw
-          .map(toIncidentSummary)
-          .filter((x): x is NonNullable<typeof x> => x !== null);
-
-        const assigneeLower = useClientFilter && resolvedEmail
-          ? resolvedEmail.toLowerCase()
-          : undefined;
-        const clientFilterApplied = assigneeLower !== undefined || updatedPlan.cutoffMs !== undefined;
-        const filtered = clientFilterApplied
-          ? candidates.filter(
-              (c) =>
-                (assigneeLower === undefined || (c.assignee_email !== undefined &&
-                c.assignee_email.toLowerCase() === assigneeLower)) &&
-                passesUpdatedCutoff(c.updated_at, updatedPlan.cutoffMs),
-            )
-          : candidates;
-
-        const withRisk = filtered.map((inc) => {
-          const risk = computeSlaRisk(inc.due_at, [], 24, now);
-          return {
-            ...inc,
-            minutes_to_breach: risk.minutes_to_breach,
-            risk: risk.risk,
-          };
-        });
-
-        const applied_filters: Record<string, unknown> = {};
+        const applied_filters: Record<string, unknown> = { ...updated.dates };
         if (resolvedEmail) applied_filters.assignee_email = resolvedEmail;
         if (input.assigned_to_group !== undefined) applied_filters.assigned_to_group = input.assigned_to_group;
-        if (input.states?.length) applied_filters.states = input.states;
-        if (input.state_is_not?.length) applied_filters.state_is_not = input.state_is_not;
-        if (input.priorities?.length) applied_filters.priorities = input.priorities;
-        if (input.updated_from) applied_filters.updated_from = input.updated_from;
+        if (input.states?.length) {
+          params.state = input.states;
+          applied_filters.states = input.states;
+        }
+        if (input.priorities?.length) {
+          params.priority = input.priorities;
+          applied_filters.priorities = input.priorities;
+        }
+        if (input.state_is_not?.length) {
+          params.state_is_not = input.state_is_not;
+          applied_filters.state_is_not = input.state_is_not;
+        }
 
-        const hasAnyFilter = Object.keys(applied_filters).length > 0;
+        const fallback = emptyPagination(input.page, input.per_page);
+        const response = assignee === null ? undefined : await ctx.client.get<unknown>('/incidents.json', params);
+        const candidates = response ? requireListArray(response.body) : [];
+        const clientFilterApplied = assignee !== null && updated.cutoff !== undefined;
+        const observed = response && new PageWalk(input.page).observe(input.page, response, candidates.map(row => {
+          requireAssignmentScope(row, input.assigned_to_group, assignee);
+          const incident = toIncidentSummary(row);
+          return incident ? { id: incident.id, incident, row } : null;
+        }));
+        const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
+          if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
+          const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);
+          return [{ ...incident, minutes_to_breach: risk.minutes_to_breach, risk: risk.risk }];
+        });
 
+        const pagination = observed?.pagination ?? fallback;
         const summary =
           `Queue: ${String(withRisk.length)} incident${withRisk.length === 1 ? '' : 's'} ` +
           `${resolvedEmail ? `for ${resolvedEmail} ` : ''}` +
@@ -156,13 +137,14 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
               minutes_to_breach: i.minutes_to_breach,
               risk: i.risk as SlaRiskLevel,
             })),
-            pagination: withTotalScope(pagination, clientFilterApplied, hasAnyFilter, withRisk.length),
+            pagination: observed ? withTotalScope(pagination, clientFilterApplied,
+              Object.keys(applied_filters).length > 0, withRisk.length, observed.complete) : fallback,
             applied_filters,
             assignee_email: resolvedEmail,
             scan: {
               candidates_scanned: candidates.length,
               matches_in_page: withRisk.length,
-              unscanned_candidates_remain: pagination.has_more,
+              unscanned_candidates_remain: hasUnscannedCandidates(pagination),
               client_filter_applied: clientFilterApplied,
             },
           },

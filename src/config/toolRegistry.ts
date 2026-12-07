@@ -18,6 +18,7 @@ import { registerCreateIncident } from '../tools/incidents/createIncident.js';
 import { registerUpdateIncident } from '../tools/incidents/updateIncident.js';
 import { registerAssignIncident } from '../tools/incidents/assignIncident.js';
 import { registerUpdateIncidentState } from '../tools/incidents/updateIncidentState.js';
+import { registerLinkRecordsToIncident } from '../tools/incidents/linkRecordsToIncident.js';
 import { registerLinkSolutionToIncident } from '../tools/incidents/linkSolutionToIncident.js';
 
 import { registerListIncidentComments } from '../tools/comments/listIncidentComments.js';
@@ -27,6 +28,7 @@ import { registerAddRecordComment } from '../tools/comments/addRecordComment.js'
 import { registerUpdateComment } from '../tools/comments/updateComment.js';
 import { registerDeleteComment } from '../tools/comments/deleteComment.js';
 
+import { registerListTasks } from '../tools/tasks/listTasks.js';
 import { registerListIncidentTasks } from '../tools/tasks/listIncidentTasks.js';
 import { registerCreateIncidentTask } from '../tools/tasks/createIncidentTask.js';
 import { registerListRecordTasks } from '../tools/tasks/listRecordTasks.js';
@@ -198,6 +200,7 @@ const REGISTRARS: Record<string, Registrar> = {
   swsd_assign_incident: registerAssignIncident,
   swsd_update_incident_state: registerUpdateIncidentState,
   swsd_link_solution_to_incident: registerLinkSolutionToIncident,
+  swsd_link_records_to_incident: registerLinkRecordsToIncident,
 
   swsd_list_incident_comments: registerListIncidentComments,
   swsd_add_incident_comment: registerAddIncidentComment,
@@ -207,6 +210,7 @@ const REGISTRARS: Record<string, Registrar> = {
   swsd_add_record_comment: registerAddRecordComment,
 
   swsd_list_incident_tasks: registerListIncidentTasks,
+  swsd_list_tasks: registerListTasks,
   swsd_create_incident_task: registerCreateIncidentTask,
   swsd_update_task_state: registerUpdateTaskState,
   swsd_update_task: registerUpdateTask,
@@ -362,7 +366,10 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   if (forbiddenDeletes.length) {
     throw new Error(`Delete tools require operations or explicit selection in SWSD_TOOLS/SWSD_PROFILE_FILE: ${forbiddenDeletes.join(', ')}`);
   }
-  const all = new Set<string>([...profileTools, ...ctx.env.SWSD_ENABLE_EXTRAS]);
+  const extras = ctx.env.SWSD_ENABLE_EXTRAS.filter(t =>
+    t !== 'swsd_link_records_to_incident' || profileTools.includes(t),
+  );
+  const all = new Set<string>([...profileTools, ...extras]);
 
   for (const tool of all) {
     const register = REGISTRARS[tool];

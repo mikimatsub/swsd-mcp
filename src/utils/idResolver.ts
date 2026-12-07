@@ -35,6 +35,8 @@
  * verifying probe data.
  */
 import type { SwsdClient } from '../swsd/client.js';
+import { PageWalk } from '../swsd/pagination.js';
+import { unwrapRecord, wireId } from '../swsd/recordShape.js';
 
 /**
  * Digit-count threshold separating numbers from ids. Values with this many
@@ -74,22 +76,6 @@ export class InputError extends Error {
   }
 }
 
-interface RowWithIdAndNumber {
-  id: number;
-  number: number;
-}
-
-function isRowWithIdAndNumber(row: unknown): row is RowWithIdAndNumber {
-  if (!row || typeof row !== 'object') return false;
-  const r = row as { id?: unknown; number?: unknown };
-  return (
-    typeof r.id === 'number' &&
-    Number.isFinite(r.id) &&
-    typeof r.number === 'number' &&
-    Number.isFinite(r.number)
-  );
-}
-
 /**
  * Validate that `input` is a positive integer suitable for either id-passthrough
  * or number-lookup. Throws `InputError` otherwise.
@@ -100,7 +86,7 @@ function assertPositiveInteger(input: number, kind: 'incident' | 'solution' | 'p
       `${kind} id_or_number must be a finite positive integer; got ${String(input)}.`,
     );
   }
-  if (!Number.isInteger(input)) {
+  if (!Number.isSafeInteger(input)) {
     throw new InputError(
       `${kind} id_or_number must be an integer; got ${String(input)}.`,
     );
@@ -133,29 +119,40 @@ async function lookupByNumber(
   input: number,
   kind: 'incident' | 'solution' | 'problem',
 ): Promise<{ id: number }> {
-  const { body } = await client.get<unknown>(path, {
-    query: input,
-    per_page: RESOLVE_PAGE_SIZE,
-  });
-  if (!Array.isArray(body)) {
-    throw new InputError(
-      `Could not resolve ${kind} number ${String(input)}: SWSD returned an unexpected non-array response shape.`,
-    );
+  let match: number | undefined;
+  const walk = new PageWalk();
+  for (let page = 1; page <= 10; page++) {
+    const response = await client.get<unknown>(path, {
+      query: input, per_page: RESOLVE_PAGE_SIZE, ...(page > 1 ? { page } : {}),
+    });
+    if (!Array.isArray(response.body)) {
+      throw new InputError(`Could not resolve ${kind} number ${input}: SWSD returned an unexpected non-array response shape.`);
+    }
+    const observed = walk.observe(page, response, response.body.map(value => {
+      const row = unwrapRecord(value, kind);
+      if (!row) {
+        throw new InputError(`SWSD returned a contradictory ${kind} record during the number lookup.`);
+      }
+      const id = wireId(row.id);
+      const number = wireId(row.number);
+      return id && number ? { id, number } : null;
+    }));
+    for (const { id, number } of observed.items) {
+      if (number !== input) continue;
+      if (match !== undefined && match !== id) {
+        throw new InputError(`Multiple ${kind} records match number ${input}. Use a verified internal ID.`);
+      }
+      match = id;
+    }
+    if (observed.complete) {
+      if (match !== undefined) return { id: match };
+      throw new InputError(
+        `No ${kind} found with number ${input} in this tenant. If you meant the internal id, pass the 9-digit value (e.g., 180457930).`,
+      );
+    }
+    if (observed.incomplete || observed.nextPage === undefined) break;
   }
-  const exact = body.filter(isRowWithIdAndNumber).filter((row) => row.number === input);
-  if (exact.length === 0) {
-    throw new InputError(
-      `No ${kind} found with number ${String(input)} in this tenant. ` +
-        `If you meant the internal id, pass the 9-digit value (e.g., 180457930). ` +
-        `Otherwise, verify the number exists via swsd_list_${kind}s${
-          kind === 'solution' ? ' or swsd_search_solutions' : ''
-        }.`,
-    );
-  }
-  // Multiple exact matches would only happen if SWSD ever returned a duplicate
-  // row (it doesn't); pick the first deterministically.
-  const first = exact[0]!;
-  return { id: first.id };
+  throw new InputError(`Could not verify a unique ${kind} number ${input} within the search limit. Use a verified internal ID.`);
 }
 
 /**
@@ -206,11 +203,8 @@ export async function resolveSolutionRef(
  * `/problems.json?query=N`).
  *
  * Mirrors `resolveSolutionRef` exactly — the SWSD `/problems.json` endpoint
- * is assumed to share the same `?query=N` + client-side `row.number === input`
- * filter behavior documented for incidents and solutions (verified
- * 2026-05-07). The wire shape is presumed consistent based on the audit's
- * Section C gap #4 and `verified_swsd_api_quirks.md`; the client-side filter
- * tolerates substring-collision rows the way the other resolvers do.
+ * uses the existing query-only request and checks the display number locally.
+ * Problem search behavior still needs tenant verification.
  *
  * @throws InputError when input is not a positive integer or no problem
  *   matches the given number.

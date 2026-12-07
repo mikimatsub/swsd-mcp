@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { registerMyQueue } from '../../../src/tools/incidents/myQueue.js';
 import {
   makeFakeClient,
+  seedPersonalGroup,
   getRegisteredTool,
   type FakeClient,
   type RegisteredToolInternals,
@@ -42,9 +43,10 @@ describe('swsd_my_queue - defaults to current user', () => {
     registerMyQueue(server, makeCtxWithJwt(client));
     tool = getRegisteredTool(server, 'swsd_my_queue');
 
+    client.setBodyForPath(p => p === '/groups/82.json', { id: 82, email: 'me@example.com', is_user: true });
     client.setBodyForPath(
       (path) => path === '/users/42.json',
-      { id: 42, email: 'me@example.com' },
+      { id: 42, email: 'me@example.com', group_ids: [82] },
     );
   });
 
@@ -52,10 +54,9 @@ describe('swsd_my_queue - defaults to current user', () => {
     vi.useRealTimers();
   });
 
-  it('resolves JWT user and applies client-side assignee filter', async () => {
+  it('resolves JWT user and applies a server-side personal-group filter', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
       { id: 1, name: 'mine', assignee: { email: 'me@example.com' }, due_at: '2026-06-03T12:00:00Z' },
-      { id: 2, name: 'other', assignee: { email: 'other@example.com' }, due_at: '2026-06-03T12:00:00Z' },
     ]);
 
     const result = (await tool.handler({ page: 1, per_page: 25 }, {})) as StructuredToolResult;
@@ -115,7 +116,7 @@ describe('swsd_my_queue - group mode', () => {
 
   it('uses assigned_to_group server-side without JWT resolution when no assignee_email', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'group-ticket', assignee: { email: 'someone@example.com' }, due_at: '2026-06-03T12:00:00Z' },
+      { id: 1, name: 'group-ticket', group_assignee: { id: 99 }, assignee: { email: 'someone@example.com' }, due_at: '2026-06-03T12:00:00Z' },
     ]);
 
     const result = (await tool.handler(
@@ -125,7 +126,7 @@ describe('swsd_my_queue - group mode', () => {
 
     const get = client.calls.find((c) => c.type === 'get' && c.path === '/incidents.json');
     const params = get?.type === 'get' ? get.params : {};
-    expect(params.assigned_to).toBe(99);
+    expect(params.assigned_to_group).toEqual([99]);
 
     const usersCall = client.calls.find((c) => c.type === 'get' && c.path.startsWith('/users/'));
     expect(usersCall).toBeUndefined();
@@ -155,9 +156,9 @@ describe('swsd_my_queue - assignee_email override', () => {
   });
 
   it('uses provided assignee_email instead of JWT user', async () => {
+    seedPersonalGroup(client, 'colleague@example.com');
     client.setBodyForPath((path) => path === '/incidents.json', [
       { id: 1, name: 'colleague', assignee: { email: 'colleague@example.com' }, due_at: '2026-06-03T12:00:00Z' },
-      { id: 2, name: 'me', assignee: { email: 'me@example.com' }, due_at: '2026-06-03T12:00:00Z' },
     ]);
 
     const result = (await tool.handler(

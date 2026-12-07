@@ -1,44 +1,10 @@
+import { unwrapRecord } from '../recordShape.js';
 import type { ProblemSummary, ProblemDetail } from '../types.js';
 
-/**
- * Wire shape for SWSD problems (from `/problems.json` and
- * `/problems/{id}.json`):
- *
- * ASSUMED to mirror the incident shape based on the v2.1-audit-findings.md
- * Section C gap #4 ("Problems are entirely unexposed") and the SWSD API
- * convention documented in `verified_swsd_api_quirks.md` that ITIL records
- * (incidents, problems, changes) share a common envelope:
- *
- *   {
- *     "id":           <number>,
- *     "number":       <number>,
- *     "name":         "<string>",
- *     "state":        "<string>",                 // "New" / "In Progress" / "Resolved" / etc.
- *     "priority":     "<string>",                 // optional, tenant-specific
- *     "description":  "<HTML>",                   // optional
- *     "description_no_html": "<plain text>",      // optional projection
- *     "category":     { "id", "name" } | null,
- *     "subcategory":  { "id", "name" } | null,    // nested under category
- *     "requester":    { "id", "name", "email" } | null,
- *     "assignee":     { "id", "name", "email" } | null,
- *     "created_at":   "<ISO 8601>",
- *     "updated_at":   "<ISO 8601>",
- *     "href_account_domain": "<UI URL>"
- *   }
- *
- * No live probe artifact exists at `.research/v2/swsd-probes/problem*.json`
- * yet (no live API calls were made for this implementation, per the
- * task's discipline rule). Each field is therefore read DEFENSIVELY:
- * `typeof` checks, missing fields → `undefined`, non-object nested values
- * tolerated. If the live shape differs (e.g. `category` is a string instead
- * of `{ name }`, or the `description_no_html` projection is absent), the
- * mapper still produces a valid `ProblemSummary` — only `id` is required.
- *
- * If a future probe reveals the actual shape diverges, narrow the
- * defensive reads here without changing the contract.
- */
-export function toProblemSummary(raw: unknown): ProblemSummary | null {
-  if (!isPlainObject(raw)) return null;
+/** Project the documented problem envelope or an existing bare row. */
+export function toProblemSummary(value: unknown): ProblemSummary | null {
+  const raw = unwrapRecord(value, 'problem');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
 
@@ -60,8 +26,9 @@ export function toProblemSummary(raw: unknown): ProblemSummary | null {
   };
 }
 
-export function toProblemDetail(raw: unknown): ProblemDetail | null {
-  if (!isPlainObject(raw)) return null;
+export function toProblemDetail(value: unknown): ProblemDetail | null {
+  const raw = unwrapRecord(value, 'problem');
+  if (!raw) return null;
   const id = numberOrNull(raw.id);
   if (id === null) return null;
   return { ...raw, id };

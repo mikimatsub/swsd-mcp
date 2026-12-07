@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { SERVER_VERSION } from '../../src/mcp/server.js';
 import { PROFILE_TOOLS } from '../../src/config/profiles.js';
 
 const COPILOT_DIR = resolve('copilot-studio');
 
 describe('Copilot Studio Swagger artifacts', () => {
-  for (const profile of Object.keys(PROFILE_TOOLS)) {
+  for (const [profile, tools] of Object.entries(PROFILE_TOOLS)) {
     describe(`${profile}.swagger.yaml`, () => {
       const path = resolve(COPILOT_DIR, `${profile}.swagger.yaml`);
 
@@ -38,6 +39,11 @@ describe('Copilot Studio Swagger artifacts', () => {
 
       it('mentions the profile name in the title', () => {
         expect(content).toMatch(new RegExp(`title:.*${profile} profile`));
+      });
+
+      it('matches the registered profile count and server version', () => {
+        expect(content).toContain(`(${tools.length} tools)`);
+        expect(content).toContain(`version: ${SERVER_VERSION}`);
       });
 
       it('uses the placeholder host (must be edited before import)', () => {

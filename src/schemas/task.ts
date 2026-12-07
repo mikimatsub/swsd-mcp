@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { PaginationParams } from './common.js';
 import { EmailInput, IsoDateOrDateTimeInput, MAX_LONG_TEXT_CHARS } from './limits.js';
 
-export const ListIncidentTasksInput = z.object({
+export const ListIncidentTasksInput = PaginationParams.extend({
   incident_id: z
     .number()
     .int()

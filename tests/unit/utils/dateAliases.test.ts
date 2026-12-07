@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { parseDateAlias, applyDateAlias } from '../../../src/utils/dateAliases.js';
+import { parseDateAlias } from '../../../src/utils/dateAliases.js';
+import { passesUpdatedCutoff, planIncidentDates } from '../../../src/utils/incidentDates.js';
 
 describe('parseDateAlias', () => {
   afterEach(() => vi.useRealTimers());
@@ -56,55 +57,31 @@ describe('parseDateAlias', () => {
   });
 });
 
-describe('applyDateAlias', () => {
-  afterEach(() => vi.useRealTimers());
+describe('planIncidentDates', () => {
+  const now = new Date('2026-05-07T15:00:00Z');
 
-  it('passes through input untouched when updated_within is absent', () => {
-    const input = { page: 1, per_page: 25 };
-    expect(applyDateAlias(input)).toBe(input);
+  it('leaves the date constraints empty when none are supplied', () => {
+    expect(planIncidentDates({}, now)).toEqual({ params: {}, dates: {}, cutoff: undefined });
   });
 
-  it('translates updated_within to updated_from when no explicit updated_from', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-05-07T15:00:00Z'));
-    const result = applyDateAlias({ updated_within: '7d', page: 1 });
-    expect(result.updated_from).toBe('2026-04-30');
-    expect((result as { updated_within?: string }).updated_within).toBeUndefined();
-    expect(result.page).toBe(1);
+  it('uses an exact midnight cutoff for a relative day alias', () => {
+    const result = planIncidentDates({ updated_within: '7d' }, now);
+    expect(result.dates).toEqual({ updated_from: '2026-04-30T00:00:00.000Z' });
+    expect(result.params).toEqual({ updated_from: '2026-04-29' });
   });
 
   it('respects explicit updated_from over updated_within', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-05-07T15:00:00Z'));
-    const result = applyDateAlias({
-      updated_within: '7d',
-      updated_from: '2026-01-01',
-    });
-    expect(result.updated_from).toBe('2026-01-01');
+    const result = planIncidentDates({ updated_within: '7d', updated_from: '2026-01-01' }, now);
+    expect(result).toEqual({ params: { updated_from: '2026-01-01' }, dates: { updated_from: '2026-01-01' }, cutoff: undefined });
   });
 
-  it('passes through input when updated_within is unparseable', () => {
-    const input = { updated_within: 'garbage', page: 1 };
-    const result = applyDateAlias(input);
-    // Unparseable alias: keep input as-is (don't touch updated_from)
-    expect(result).toEqual(input);
-  });
-
-  describe('planUpdatedFrom', () => {
-    it('passes date-only values through', async () => {
-      const { planUpdatedFrom } = await import('../../../src/utils/dateAliases.js');
-      expect(planUpdatedFrom('2026-11-01')).toEqual({ upstream: '2026-11-01' });
-      expect(planUpdatedFrom(undefined)).toEqual({});
-    });
-    it('widens timestamps to the previous date and keeps the exact cutoff', async () => {
-      const { planUpdatedFrom, passesUpdatedCutoff } = await import('../../../src/utils/dateAliases.js');
-      const plan = planUpdatedFrom('2026-11-04T00:30:00Z');
-      expect(plan).toEqual({ upstream: '2026-11-03', cutoffMs: Date.parse('2026-11-04T00:30:00Z') });
-      expect(passesUpdatedCutoff('2026-11-04T00:30:00Z', plan.cutoffMs)).toBe(true);
-      expect(passesUpdatedCutoff('2026-11-03T20:29:00-04:00', plan.cutoffMs)).toBe(false);
-      expect(passesUpdatedCutoff(undefined, plan.cutoffMs)).toBe(false);
-      expect(passesUpdatedCutoff(undefined, undefined)).toBe(true);
-    });
+  it('widens timestamps to the previous date and keeps the exact cutoff', () => {
+    const plan = planIncidentDates({ updated_from: '2026-11-04T00:30:00Z' }, now);
+    expect(plan.params).toEqual({ updated_from: '2026-11-03' });
+    expect(passesUpdatedCutoff('2026-11-04T00:30:00Z', plan.cutoff)).toBe(true);
+    expect(passesUpdatedCutoff('2026-11-03T20:29:00-04:00', plan.cutoff)).toBe(false);
+    expect(passesUpdatedCutoff(undefined, plan.cutoff)).toBe(false);
+    expect(passesUpdatedCutoff(undefined)).toBe(true);
   });
 });
 

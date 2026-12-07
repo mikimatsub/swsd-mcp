@@ -5,12 +5,12 @@ import { makeFakeClient } from '../tools/_helpers/mockClient.js';
 
 const page = (body: unknown, n = 1, more = false, total?: number) => ({ body, headers: new Headers(), pagination: { page: n, per_page: 100, has_more: more, total } });
 describe('requester lookup and filtering', () => {
-  it('pages, exact-matches case-insensitively and deduplicates requester IDs, never user IDs', async () => {
+  it('pages and exact-matches case-insensitively using requester IDs, never user IDs', async () => {
     const client = makeFakeClient();
     const get = vi.spyOn(client, 'get').mockResolvedValueOnce(page([
       { id: 10, user_id: 999, description: ' Alice@Example.com ' },
       { id: 11, description: 'notalice@example.com' },
-    ], 1, true)).mockResolvedValueOnce(page([{ id: 10, description: 'alice@example.com' }, { id: 12, email: 'alice@example.com' }], 2));
+    ], 1, true)).mockResolvedValueOnce(page([{ id: 12, email: 'alice@example.com' }], 2));
     expect(await resolveRequesterIds(client, 'Alice@example.com')).toEqual([10, 12]);
     expect(get).toHaveBeenNthCalledWith(2, '/requesters.json', { email: 'alice@example.com', page: 2, per_page: 100 });
   });
@@ -31,13 +31,14 @@ describe('requester lookup and filtering', () => {
   it('fails instead of accepting a truncated requester directory', async () => {
     const client = makeFakeClient();
     const get = vi.spyOn(client, 'get').mockResolvedValue(page([], 1, true));
-    await expect(resolveRequesterIds(client, 'a@example.com')).rejects.toThrow('pagination limit');
-    expect(get).toHaveBeenCalledTimes(10);
+    await expect(resolveRequesterIds(client, 'a@example.com')).rejects.toThrow('Could not verify a complete requester lookup');
+    expect(get).toHaveBeenCalledTimes(1);
   });
   it('preserves requested page, combined filters and filtered totals', async () => {
     const client = makeFakeClient();
     const get = vi.spyOn(client, 'get').mockResolvedValueOnce(page([{ id: 88, description: 'a@example.com' }]))
-      .mockResolvedValueOnce(page([{ id: 123, name: 'A', requester: { email: 'A@example.com' } }], 2, true, 6));
+      .mockResolvedValueOnce({ ...page([{ id: 123, name: 'A', requester: { email: 'A@example.com' } }], 2, true, 6),
+        pagination: { page: 2, per_page: 2, has_more: true, total: 6 } });
     const result = await queryIncidents(client, { requester_email: 'a@example.com', page: 2, per_page: 2, states: ['New'], state_is_not: ['Closed'] });
     expect(get).toHaveBeenLastCalledWith('/incidents.json', { page: 2, per_page: 2, requested_by: [88], state: ['New'], state_is_not: ['Closed'] });
     expect(result.pagination).toMatchObject({ page: 2, total: 6, matched_total: 6, total_scope: 'filtered' });

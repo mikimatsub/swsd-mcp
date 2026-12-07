@@ -72,7 +72,7 @@ export function computeSlaRisk(
   const diffMs = dueDate.getTime() - now.getTime();
   const minutesToBreach = Math.round(diffMs / 60_000);
 
-  if (minutesToBreach < 0 || violations.length > 0) {
+  if (diffMs < 0 || violations.length > 0) {
     return {
       due_at: dueAt,
       minutes_to_breach: minutesToBreach,
@@ -84,7 +84,7 @@ export function computeSlaRisk(
   const criticalMinutes = 4 * 60;
   const warningMinutes = atRiskWithinHours * 60;
 
-  if (minutesToBreach <= criticalMinutes) {
+  if (diffMs <= criticalMinutes * 60_000) {
     return {
       due_at: dueAt,
       minutes_to_breach: minutesToBreach,
@@ -93,7 +93,7 @@ export function computeSlaRisk(
     };
   }
 
-  if (minutesToBreach <= warningMinutes) {
+  if (diffMs <= warningMinutes * 60_000) {
     return {
       due_at: dueAt,
       minutes_to_breach: minutesToBreach,

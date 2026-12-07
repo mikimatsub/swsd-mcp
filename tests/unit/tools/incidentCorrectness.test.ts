@@ -14,6 +14,7 @@ import { makeCtx, makeFakeClient, getRegisteredTool } from './_helpers/mockClien
 vi.mock('../../../src/utils/resolveCurrentUser.js', () => ({
   resolveCurrentUser: async () => ({
     ok: true, me: { id: 1234567, email: 'me@example.test', available_for_assignment: false },
+    raw: { id: 1234567, email: 'me@example.test', group_ids: [82] },
   }),
 }));
 
@@ -25,7 +26,7 @@ const tools = [
 ];
 const row = (id: number, assignee = 'me@example.test', requester = 'wanted@example.test') => ({
   id, name: `Synthetic incident ${String(id)}`, assignee: { email: assignee },
-  requester: { email: requester }, due_at: '2026-11-05T12:00:00Z',
+  requester: { email: requester }, updated_at: '2026-11-04T20:00:00Z', due_at: '2026-11-05T12:00:00Z',
 });
 type Result = {
   isError?: boolean;
@@ -39,9 +40,10 @@ type Result = {
   };
 };
 
-function setup(config = tools[0]!, pages: unknown[] = [[row(1234567), row(1234568, 'other@example.test')]], total = 200) {
+function setup(config = tools[0]!, pages: unknown[] = [[row(1234567), { ...row(1234568), updated_at: '2026-11-04T18:00:00Z' }]], total = 200) {
   const client = makeFakeClient();
   const get = vi.spyOn(client, 'get').mockImplementation(async (_path, params = {}) => {
+    if (_path === '/groups/82.json') return { body: { id: 82, is_user: true, email: 'me@example.test' } as never, pagination: { page: 1, per_page: 25, has_more: false }, headers: new Headers() };
     if (_path === '/requesters.json') return { body: [{ id: 99, description: 'wanted@example.test' }] as never, pagination: { page: 1, per_page: 100, has_more: false }, headers: new Headers() };
     const page = Number(params.page ?? 1);
     return {
@@ -54,7 +56,8 @@ function setup(config = tools[0]!, pages: unknown[] = [[row(1234567), row(123456
   const server = new McpServer({ name: 'synthetic', version: '0.0.0' });
   config.register(server, makeCtx(client));
   const tool = getRegisteredTool(server, config.name);
-  return { tool, get, run: async (input: Record<string, unknown> = {}) =>
+  const incidentCalls = () => get.mock.calls.filter(([path]) => path === '/incidents.json');
+  return { tool, get, incidentCalls, run: async (input: Record<string, unknown> = {}) =>
     await tool.handler(config.schema.parse(input), {}) as Result };
 }
 
@@ -62,33 +65,32 @@ afterEach(() => vi.useRealTimers());
 
 describe('incident correctness', () => {
   it('intersects requester and current assignee case-insensitively', async () => {
-    const { run, get } = setup(tools[1], [[
+    const { run, incidentCalls } = setup(tools[1], [[
       row(1234567, 'ME@example.test', 'WANTED@example.test'),
-      row(1234569, 'other@example.test'),
     ]]);
     const { structuredContent: sc } = await run({ requester_email: 'wanted@example.test' });
     expect(sc.incidents.map(i => i.id)).toEqual([1234567]);
     expect(sc.applied_filters.requester_email).toBe('wanted@example.test');
-    expect(get.mock.calls[0]?.[1]).not.toHaveProperty('requester_email');
+    expect(incidentCalls()[0]?.[1]).toMatchObject({ assigned_to: [82], requested_by: [99] });
   });
 
   it.each(tools)('$name keeps candidate totals upstream after local filtering', async config => {
     const { run } = setup(config);
-    const { structuredContent: sc } = await run({ assignee_email: 'me@example.test' });
+    const { structuredContent: sc } = await run({ updated_from: '2026-11-04T19:30:00Z' });
     expect(sc.incidents.map(i => i.id)).toEqual([1234567]);
     expect(sc.pagination).toMatchObject({ total: 200, total_scope: 'upstream', matched_total: null });
     expect(PaginationWithScopeOutput.safeParse(sc.pagination).success).toBe(true);
   });
 
   it.each(tools)('$name counts matches only when the full candidate set was scanned', async config => {
-    const { run } = setup(config, [[row(1234567), row(1234568, 'other@example.test')]], 2);
-    const { structuredContent: sc } = await run({ assignee_email: 'me@example.test' });
+    const { run } = setup(config, [[row(1234567), { ...row(1234568), updated_at: '2026-11-04T18:00:00Z' }]], 2);
+    const { structuredContent: sc } = await run({ updated_from: '2026-11-04T19:30:00Z' });
     expect(sc.pagination).toMatchObject({ total: 2, total_scope: 'upstream', matched_total: 1 });
   });
 
   it.each(tools)('$name leaves matched total unknown on a final page starting after page one', async config => {
     const { run } = setup(config, [[row(1234567)]], 26);
-    const { structuredContent: sc } = await run({ page: 2, assignee_email: 'me@example.test' });
+    const { structuredContent: sc } = await run({ page: 2, updated_from: '2026-11-04T19:30:00Z' });
     expect(sc.pagination.matched_total).toBeNull();
   });
 
@@ -109,7 +111,7 @@ describe('incident correctness', () => {
   });
 
   it.each(tools)('$name does not claim empty filter arrays were applied', async config => {
-    const { run, get } = setup(config);
+    const { run, incidentCalls } = setup(config);
     const { structuredContent: sc } = await run({
       states: [], priorities: [], categories: [], sites: [], departments: [], state_is_not: [],
     });
@@ -117,7 +119,7 @@ describe('incident correctness', () => {
       expect(sc.applied_filters).not.toHaveProperty(field);
     }
     for (const field of ['state', 'priority', 'category', 'site', 'department', 'state_is_not']) {
-      expect(get.mock.calls[0]?.[1]).not.toHaveProperty(field);
+      expect(incidentCalls()[0]?.[1]).not.toHaveProperty(field);
     }
     if (config.name === 'swsd_list_incidents') expect(sc.pagination.total_scope).toBe('tenant');
   });
@@ -125,36 +127,36 @@ describe('incident correctness', () => {
   it.each(tools)('$name sends a date-only cutoff upstream and applies the hour locally', async config => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-04T20:30:00Z'));
-    const { run, get } = setup(config, [[
+    const { run, incidentCalls } = setup(config, [[
       { ...row(1234567), updated_at: '2026-11-04T19:45:00Z' },
       { ...row(1234568), updated_at: '2026-11-04T19:00:00Z' },
-      row(1234569),
+      { ...row(1234569), updated_at: undefined },
     ]]);
     const { structuredContent: sc } = await run({ updated_within: '1h' });
-    expect(get.mock.calls[0]?.[1]?.updated_at).toEqual(['greater_than', '2026-11-03']);
+    expect(incidentCalls()[0]?.[1]?.updated_from).toBe('2026-11-03');
     expect(sc.incidents.map(i => i.id)).toEqual([1234567]);
     expect(sc.applied_filters.updated_from).toBe('2026-11-04T19:30:00.000Z');
     expect(sc.pagination.total_scope).toBe('upstream');
   });
 
   it.each(tools)('$name passes date-only updated_from through without local filtering', async config => {
-    const { run, get } = setup(config, [[row(1234567)]]);
+    const { run, incidentCalls } = setup(config, [[row(1234567)]]);
     const { structuredContent: sc } = await run({ updated_from: '2026-11-01' });
-    expect(get.mock.calls[0]?.[1]?.updated_at).toEqual(['greater_than', '2026-11-01']);
+    expect(incidentCalls()[0]?.[1]?.updated_from).toBe('2026-11-01');
     expect(sc.incidents.map(i => i.id)).toEqual([1234567]);
   });
 
   it('recommends the public assigned_to_group parameter in both group hints', async () => {
     const { tool, run } = setup(tools[1]);
-    expect(tool.description).toContain('assigned_to_group=<group_id>');
+    expect(tool.description).toContain('assigned_to_group');
     const result = await run();
     expect(result.content[0]?.text).toContain('assigned_to_group=<group_id>');
     expect(ListIncidentsInput.parse({ assigned_to_group: 1234567 }).assigned_to_group).toBe(1234567);
   });
 
   it('collects SLA matches across pages and marks a result cap as truncated', async () => {
-    const { run, get } = setup(tools[3], [[row(1234567, 'other@example.test')], [row(1234568)], [row(1234569)]], 4);
-    const { structuredContent: sc } = await run({ per_page: 1, max_results: 2, assignee_email: 'me@example.test' });
+    const { run, get } = setup(tools[3], [[{ ...row(1234567), due_at: undefined }], [row(1234568)], [row(1234569)]], 4);
+    const { structuredContent: sc } = await run({ per_page: 1, max_results: 2 });
     expect(get).toHaveBeenCalledTimes(3);
     expect(sc.incidents.map(i => i.id)).toEqual([1234568, 1234569]);
     expect(sc.scan).toMatchObject({ pages_scanned: 3, candidates_scanned: 3, truncated: true });
@@ -162,8 +164,9 @@ describe('incident correctness', () => {
   });
 
   it('stops the SLA scan at ten pages even when no rows match', async () => {
-    const { run, get } = setup(tools[3], [[row(1234567, 'other@example.test')]], 100);
-    const { structuredContent: sc } = await run({ per_page: 1, max_results: 2, assignee_email: 'me@example.test' });
+    const { run, get } = setup(tools[3], Array.from({ length: 10 }, (_, index) =>
+      [{ ...row(1234567 + index), due_at: undefined }]), 100);
+    const { structuredContent: sc } = await run({ per_page: 1, max_results: 2 });
     expect(get).toHaveBeenCalledTimes(10);
     expect(sc.incidents).toEqual([]);
     expect(sc.scan).toMatchObject({ pages_scanned: 10, truncated: true });

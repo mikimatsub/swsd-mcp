@@ -1,3 +1,4 @@
+import { PaginationOutput } from '../../schemas/output.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ListRecordTasksInput } from '../../schemas/recordCommentsTasks.js';
@@ -39,22 +40,24 @@ export function registerListRecordTasks(server: McpServer, ctx: ToolContext): vo
       outputSchema: z.object({
         tasks: z.array(TaskOutput),
         count: z.number().int(),
+        pagination: PaginationOutput,
         record_type: ListRecordTasksInput.shape.record_type,
         record_id: z.number().int(),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
-    async ({ record_type, record_id }) => {
+    async ({ record_type, record_id, page, per_page }) => {
       try {
-        const { body } = await ctx.client.get<unknown>(
+        const { body, pagination } = await ctx.client.get<unknown>(
           `/${record_type}/${String(record_id)}/tasks.json`,
+          { page, per_page },
         );
         const arr = requireListArray(body);
         const tasks = arr
           .map(toTask)
           .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
-          { tasks, count: tasks.length, record_type, record_id },
+          { tasks, count: tasks.length, pagination, record_type, record_id },
           `Returned ${String(tasks.length)} task${tasks.length === 1 ? '' : 's'} on ${record_type} record ${String(record_id)}.`,
         );
       } catch (err) {

@@ -1,21 +1,22 @@
+import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { TicketStatsInput, TicketStatsOutput } from '../../schemas/ticketStats.js';
-import { IsoDateOrDateTimeInput } from '../../schemas/limits.js';
+import {
+  compareIncidentTimestamps, formatIncidentTimestamp, parseIncidentTimestamp, type IncidentTimestamp,
+} from '../../utils/incidentTimestamp.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { PageWalk } from '../../swsd/pagination.js';
+import { positiveId } from '../../swsd/recordShape.js';
 import { computeSlaRisk } from '../../swsd/mappers/slaRisk.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const UI_RESOURCE_URI = 'ui://swsd/ticket-stats.html';
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-
-function timestamp(value: unknown): number {
-  return IsoDateOrDateTimeInput.safeParse(value).success ? Date.parse(value as string) : NaN;
-}
 
 function increment(counts: Map<string, number>, label: string): void {
   counts.set(label, (counts.get(label) ?? 0) + 1);
@@ -56,44 +57,49 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       if (!parsed.success) return toolError('Invalid ticket stats input: ' + parsed.error.message);
       const input = parsed.data;
       const now = new Date();
-      const toMs = input.to ? timestamp(input.to) : now.getTime();
-      const fromMs = input.from ? timestamp(input.from) : toMs - WEEK_MS;
-      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
+      const to = parseIncidentTimestamp(input.to ?? now.toISOString());
+      const from = input.from ? parseIncidentTimestamp(input.from)
+        : to && { ...to, secondMs: to.secondMs - WEEK_MS };
+      if (!from || !to || compareIncidentTimestamps(from, to) >= 0) {
         return toolError('Ticket stats window must have a valid from strictly before to.');
       }
-      const window = { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString() };
-      const inWindow = (ms: number): boolean => ms >= fromMs && ms < toMs;
+      const window = { from: formatIncidentTimestamp(from), to: formatIncidentTimestamp(to) };
+      const inWindow = (time: IncidentTimestamp | undefined): time is IncidentTimestamp =>
+        time !== undefined && compareIncidentTimestamps(time, from) >= 0 && compareIncidentTimestamps(time, to) < 0;
       // Separate queries preserve OR semantics: combining the date filters would
       // incorrectly exclude older incidents updated/resolved during this window.
       // Query keys follow listIncidents.ts and https://apidoc.samanage.com/.
-      const scans: Array<{ page: number; params: Record<string, unknown> }> = [
-        { page: 1, params: { created_from: window.from, created_to: window.to } },
-        { page: 1, params: { updated_at: ['greater_than', window.from], updated_to: window.to } },
+      const scans: Array<{ page: number; params: Record<string, unknown>; walk: PageWalk }> = [
+        { page: 1, params: { created_from: window.from, created_to: window.to }, walk: new PageWalk() },
+        { page: 1, params: { updated_from: window.from, updated_to: window.to }, walk: new PageWalk() },
       ];
       const scan = { pages_scanned: 0, truncated: false };
       const candidates = new Map<number, NonNullable<ReturnType<typeof toIncidentDetail>>>();
       while (scans.length > 0 && scan.pages_scanned < input.max_pages) {
         const current = scans.shift()!;
-        const params: Record<string, unknown> = { ...current.params, page: current.page, per_page: input.per_page };
-        if (input.assigned_to_group !== undefined) params.assigned_to = input.assigned_to_group;
-        const { body, pagination } = await ctx.client.get<unknown>('/incidents.json', params);
+        const params: Record<string, unknown> = { ...current.params, ...assignmentParams(input.assigned_to_group), page: current.page, per_page: input.per_page };
+        const response = await ctx.client.get<unknown>('/incidents.json', params);
         scan.pages_scanned++;
-        if (!Array.isArray(body)) return toolError('Unexpected SWSD incident list response: expected an array.');
-        for (const row of body) {
-          const detail = toIncidentDetail(row);
-          if (!detail || !Number.isSafeInteger(detail.id) || detail.id <= 0) continue;
+        if (!Array.isArray(response.body)) return toolError('Unexpected SWSD incident list response: expected an array.');
+        const details = response.body.map(row => {
+          requireAssignmentScope(row, input.assigned_to_group);
+          return toIncidentDetail(row);
+        });
+        const observed = current.walk.observe(current.page, response, details);
+        // Reconcile the newest valid projection independently of scan completeness.
+        for (const detail of details) {
+          if (!detail || !positiveId(detail.id)) continue;
           const previous = candidates.get(detail.id);
-          if (!previous || !(timestamp(previous.updated_at) > timestamp(detail.updated_at))) {
+          const incomingTime = parseIncidentTimestamp(detail.updated_at);
+          const previousTime = parseIncidentTimestamp(previous?.updated_at);
+          if (!previous || (incomingTime && (!previousTime || compareIncidentTimestamps(incomingTime, previousTime) > 0))) {
             candidates.set(detail.id, detail);
           }
         }
-        if (pagination.has_more) {
-          current.page = pagination.next_page && pagination.next_page > current.page
-            ? pagination.next_page : current.page + 1;
-          scans.push(current);
-        }
+        if (observed.nextPage !== undefined) scans.push({ ...current, page: observed.nextPage });
+        else scan.truncated ||= !observed.complete;
       }
-      scan.truncated = scans.length > 0;
+      scan.truncated ||= scans.length > 0;
       const totals = { total: 0, open: 0, resolved_in_window: 0, created_in_window: 0, breached: 0, unassigned: 0 };
       const states = new Map<string, number>();
       const priorities = new Map<string, number>();
@@ -101,8 +107,8 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       const categories = new Map<string, number>();
       const resolutionHours: number[] = [];
       for (const detail of candidates.values()) {
-        const created = timestamp(detail.created_at);
-        if (!inWindow(created) && !inWindow(timestamp(detail.updated_at))) continue;
+        const created = parseIncidentTimestamp(detail.created_at);
+        if (!inWindow(created) && !inWindow(parseIncidentTimestamp(detail.updated_at))) continue;
         const summary = toIncidentSummary(detail)!;
         totals.total++;
         const state = summary.state?.trim() || 'Unknown';
@@ -117,10 +123,13 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         // reference (2026-11-04); it is optional on REST list rows. Missing
         // timestamps stay missing; updated_at is never a resolution proxy.
         // https://documentation.solarwinds.com/en/success_center/swsd/content/completeguidetoswsd/powerbi.htm
-        const resolved = timestamp(detail.resolved_at);
+        const resolved = parseIncidentTimestamp(detail.resolved_at);
         if (inWindow(resolved)) {
           totals.resolved_in_window++;
-          if (Number.isFinite(created) && resolved >= created) resolutionHours.push((resolved - created) / 3_600_000);
+          if (created && compareIncidentTimestamps(resolved, created) >= 0) {
+            const fractionSeconds = Number('0.' + resolved.fraction) - Number('0.' + created.fraction);
+            resolutionHours.push(((resolved.secondMs - created.secondMs) / 1_000 + fractionSeconds) / 3_600);
+          }
         }
         increment(states, state);
         increment(priorities, summary.priority?.trim() || 'Unknown');

@@ -89,7 +89,7 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
     const result = await invoke(ref);
 
     expect(client.calls).toEqual([
-      { type: 'get', path: basePath + '/tasks.json', params: {} },
+      { type: 'get', path: basePath + '/tasks.json', params: { page: 1, per_page: 25 } },
     ]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({

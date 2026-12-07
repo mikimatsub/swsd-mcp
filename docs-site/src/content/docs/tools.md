@@ -1,9 +1,9 @@
 ---
 title: Tools reference
-description: All 146 MCP tools swsd-mcp registers, organized by category with per-profile availability.
+description: All 148 MCP tools swsd-mcp registers, organized by category with per-profile availability.
 ---
 
-swsd-mcp registers **146 tools** across 15 categories. Each tool's input schema and full description are discovered by your MCP client at runtime; calls return structured results. Ask your agent _"what swsd tools are available?"_ for the live list.
+swsd-mcp registers **148 tools** across 15 categories. Each tool's input schema and full description are discovered by your MCP client at runtime; calls return structured results. Ask your agent _"what swsd tools are available?"_ for the live list.
 
 `operations` exposes every tool in these tables. With [`custom`](/configuration/#custom-profiles), availability follows the explicit CSV/file selection; prompts and widgets also require all tools they use. The catalog form requires the service-request write tool as well as the catalog lookup.
 
@@ -67,7 +67,7 @@ Use the reference accepted by each tool's input schema; an asset, directory, cat
 
 ---
 
-## Incidents (12)
+## Incidents (13)
 
 | Tool | Type | triage | agent | knowledge | operations |
 |---|---|---|---|---|---|
@@ -82,22 +82,26 @@ Use the reference accepted by each tool's input schema; an asset, directory, cat
 | `swsd_assign_incident` | W |   | ✓ |   | ✓ |
 | `swsd_update_incident_state` | W |   | ✓ |   | ✓ |
 | `swsd_link_solution_to_incident` | W |   | ✓ |   | ✓ |
+| `swsd_link_records_to_incident` | W |   | ✓ |   | ✓ |
 | `swsd_delete_incident` | W |   |   |   | ✓ |
 
-- **`swsd_list_incidents`**: paginated list with structured filters using SWSD repeated-key array semantics (multiple values within a filter are OR-ed). Requester email resolves to requester IDs and filters server-side across pages. An unknown requester returns zero; lookup errors fail explicitly. Assignee email and exact timestamp cutoffs remain page-local, with honest scan and total-scope metadata. Filters: `states`, `priorities`, `categories`, `assignee_email`, `requester_email`, `sites`, `departments`, `assigned_to_group` (group ID, not user ID), `created_from`/`created_to`, `updated_from`/`updated_to`, `updated_within` (date-natural-language alias, such as `"24h"`, `"7d"`, `"1w"`, or `"30d"`), `state_is_not` (negative state filter, such as `["Resolved", "Closed"]` to see only open work), `sort_by` (`created_at`, `updated_at`, `priority`, `name`, `due_at`), `sort_order` (`ASC`/`DESC`), and `query` (free-text across title and description). Returns compact summaries (id, name, state, priority, assignee_email, requester_email, category, updated_at); call `swsd_get_incident` for full detail of any one row.
-- **`swsd_list_my_incidents`**: use `role: "requester"` for tickets requested by the authenticated user, filtered server-side. The default `role: "assignee"` preserves assigned-to-me page-local filtering. Identity is resolved from the token and `/users/{id}.json`; another requester cannot be substituted in requester mode. Other filters match `swsd_list_incidents`, except `assignee_email` is supplied automatically. Renders the shared incident-list widget. For another person, use `swsd_list_incidents` with explicit filters.
-- **`swsd_sla_risk`**: lists open incidents ranked by SLA breach risk. Computes a risk level for each incident based on `due_at` and `sla_violations`: "breached" (overdue or has violations), "critical" (due within 4 hours), "warning" (due within `at_risk_within_hours`, default 24h), "ok", or "no_due_date". Results are sorted breached-first (most overdue first), then by time-to-breach ascending, no_due_date last. Defaults to excluding Resolved and Closed states. Supports `assignee_email` (client-side filter), `assigned_to_group` (server-side), `include_no_due_date`, and `max_results`. Renders the `sla-risk` widget in MCP Apps-capable hosts (risk-count chips + color-coded table with due countdowns). Limitation: list rows normally only include `due_at`; `sla_violations[]` is only present on SWSD's long incident layout, so rows are ranked primarily by `due_at` and violations are counted only when SWSD includes them on the row. Use `swsd_get_incident` with `detail_level: "long"` for full per-incident SLA detail.
-- **`swsd_ticket_stats`**: summary of incidents created or updated in a window (`from`/`to`, default the last 7 days). Returns totals (open, created, resolved, breached, unassigned), breakdowns by state, priority, top-10 assignee and top-10 category, and the median resolution time. Scans up to `max_pages` pages and reports `scan.truncated` when more tickets may exist. Optional `assigned_to_group`. Renders the `ticket-stats` widget in MCP Apps-capable hosts (KPI tiles and breakdown tables). Counts cover scanned matches and current states; missing `resolved_at` timestamps make resolution metrics incomplete.
-- **`swsd_my_queue`**: work-queue view for the authenticated user (or a given assignee/group). Defaults to open incidents assigned to you, sorted by `due_at` ascending. Each row includes a computed SLA risk level for at-a-glance triage. Supports `assignee_email` override (client-side filter), `assigned_to_group` (server-side), `states`/`priorities` filters, and `sort_by` options (`due_at`, `updated_at`, `priority`, `created_at`). Reuses the `incident-list` widget.
+- **`swsd_list_incidents`**: paginated list with structured filters. Requester and creator emails resolve to requester IDs, and assignee email resolves to the verified personal group. These filters apply across pages. An unknown identity returns zero; lookup errors fail explicitly. Exact timestamp cutoffs and the local filters below apply to the fetched candidate page. Filters: `states`, `priorities`, `categories`, `assignee_email`, `requester_email`, `sites`, `departments`, `assigned_to_group` (Group Assignment queue ID), `created_from`/`created_to`, `updated_from`/`updated_to`, `updated_within` (date-natural-language alias, such as `"24h"`, `"7d"`, `"1w"`, or `"30d"`), `state_is_not` (negative state filter, such as `["Resolved", "Closed"]` to see only open work), `sort_by` (`created_at`, `updated_at`, `priority`, `name`, `due_at`), `sort_order` (`ASC`/`DESC`), and `query` with `query_match: "any" | "all"` (defaults to `any`). Local filters also include `unassigned` (empty Assigned to field), `subcategories`, `origins`, and an exact typed `custom_field: {name, value}`. Use `created_by_email` for creator scope. Returns compact summaries (id, name, state, priority, assignee_email, requester_email, category, group, subcategory, origin, created_by_email, updated_at); call `swsd_get_incident` for full detail of any one row.
+- **`swsd_list_my_incidents`**: use `role: "requester"` for tickets requested by the authenticated user, filtered server-side. The default `role: "assignee"` filters server-side by your verified personal group. Identity is resolved from the token and `/users/{id}.json`; another requester cannot be substituted in requester mode. Other filters match `swsd_list_incidents`, except `assignee_email` is supplied automatically. Renders the shared incident-list widget. For another person, use `swsd_list_incidents` with explicit filters.
+- **`swsd_sla_risk`**: lists open incidents ranked by SLA breach risk. Computes a risk level for each incident based on `due_at` and `sla_violations`: "breached" (overdue or has violations), "critical" (due within 4 hours), "warning" (due within `at_risk_within_hours`, default 24h), "ok", or "no_due_date". Results are sorted breached-first (most overdue first), then by time-to-breach ascending, no_due_date last. Defaults to excluding Resolved and Closed states. Supports `assignee_email` (verified personal group), `assigned_to_group` (Group Assignment queue), `include_no_due_date`, and `max_results`. Renders the `sla-risk` widget in MCP Apps-capable hosts (risk-count chips + color-coded table with due countdowns). Risk buckets count returned rows, and the ranking covers scanned candidates. The tool uses violations when SWSD includes them on the row. Use `swsd_get_incident` with `detail_level: "long"` for full per-incident SLA detail.
+- **`swsd_ticket_stats`**: summary of incidents created or updated in a window (`from`/`to`, default the last 7 days). Returns totals (open, created, resolved, breached, unassigned), breakdowns by state, priority, top-10 assignee and top-10 category, and the median resolution time. Scans up to `max_pages` pages and reports `scan.truncated` when more tickets may exist. Optional `assigned_to_group` scopes both scans to the Group Assignment queue. Renders the `ticket-stats` widget in MCP Apps-capable hosts (KPI tiles and breakdown tables). Counts cover scanned matches and current states; missing `resolved_at` timestamps make resolution metrics incomplete.
+- **`swsd_my_queue`**: work-queue view for the authenticated user (or a given assignee/group). Defaults to open incidents assigned to you, sorted by `due_at` ascending. Each row includes a computed SLA risk level for at-a-glance triage. Supports `assignee_email` override (verified personal group), `assigned_to_group` (Group Assignment queue), `states`/`priorities` filters, and `sort_by` options (`due_at`, `updated_at`, `priority`, `created_at`). Reuses the `incident-list` widget.
 - **`swsd_get_incident`**: full incident detail as returned by SWSD (passthrough), including custom-field values. Accepts the incident's `id` or human-facing `number`. Pass `detail_level: "long"` to include comments, attachments, audits, SLA data, tags, statistics, satisfaction, and resolution detail in one call. Default `"short"` is faster and cheaper; recommend `"long"` when the user asks "show me everything about ticket X" or wants comments/attachments/audits. Renders the `incident-detail` widget in MCP Apps-capable hosts (description, due date with Overdue badge, SLA violations, resolution body, custom fields).
-- **`swsd_create_incident`**: minimum required: `name`. Strongly recommended: `description`, `requester_email`, `category_name`, `site_name`. Returns the created incident's full payload. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]`: call `swsd_describe_custom_fields` first to discover field names and (for Dropdowns) allowed values. Values may be strings, numbers, or booleans; SWSD validates tenant-specific field rules.
-- **`swsd_update_incident`**: partial-update semantics: pass only the fields you want to change. Accepts the incident's `id` or human-facing `number`. The schema accepts optional values, not `null`; use the dedicated assignment and state tools for those changes. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]`: call `swsd_describe_custom_fields` first to discover field names and (for Dropdowns) allowed values. Values may be strings, numbers, or booleans; SWSD validates tenant-specific field rules.
-- **`swsd_assign_incident`**: assign an incident by `assignee_email`. Accepts the incident's `id` or human-facing `number`. Use `swsd_list_users` first to find an available assignee; SWSD validates the write.
+- **`swsd_create_incident`**: minimum required: `name`. Strongly recommended: `description`, `requester_email`, `category_name`, `site_name`. Returns the created incident's full payload. Set the queue with `group_name`, send `subcategory_name` with `category_name`, and use `cc` for initial email recipients. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]`: call `swsd_describe_custom_fields` first to discover field names and (for Dropdowns) allowed values. Values may be strings, numbers, or booleans; SWSD validates tenant-specific field rules.
+- **`swsd_update_incident`**: partial-update semantics: pass only the fields you want to change. Accepts the incident's `id` or human-facing `number`. The schema accepts optional values, not `null`; use the dedicated state tool for state changes. Set or clear the queue with `group_name` (an empty string clears it), change the requester with `requester_email`, or add and remove CC recipients with `cc` and `cc_remove`. Pair `subcategory_name` with `category_name` in the same call. To set tenant-specific custom field values, pass `custom_fields: [{name, value}]`: call `swsd_describe_custom_fields` first to discover field names and (for Dropdowns) allowed values. Values may be strings, numbers, or booleans; SWSD validates tenant-specific field rules.
+- **`swsd_assign_incident`**: assign an incident by `assignee_email`, set the Group Assignment queue with `group_name`, or do both. Use an empty `group_name` to clear the queue. Accepts the incident's `id` or human-facing `number`. Use `swsd_list_users` first to find an available assignee; SWSD validates the write.
 - **`swsd_update_incident_state`**: state transition using `id` and `state`. Accepts the incident's `id` or human-facing `number`. SWSD validates the tenant-specific state name.
 - **`swsd_link_solution_to_incident`**: append-only solution linking. Accepts both ids/numbers (incident and solution) in either form. Fetches existing links, adds the new one, PUTs the merged set so existing links aren't dropped.
+- **`swsd_link_records_to_incident`**: add a problem by `problem_number`, changes by `change_numbers`, other incidents by `related_incident_numbers`, or hardware by `hardware_ids`. Preserves existing links, checks the update, and supports dry-run previews. An incident can have one problem. Changed problem, change, and incident lists can contain up to 25 retained and added links combined. The merged hardware list can contain up to 1,000 links.
+
+Incident text uses SWSD search alone or with page-local filters such as `subcategories`, `origins`, `unassigned` and `custom_field`. With an upstream constraint such as state, date or assignment, text checks the fetched candidate page against title, visible description and ticket number. For example, `{query: "printer slow", query_match: "all", states: ["New"]}` checks for both words on the page of New tickets. An empty result can still have `has_more: true`. A date-only range uses the tenant calendar, and `Nd` and `Nw` use midnight UTC. An upper-only date uses 1970-01-01 as its lower bound.
 
 :::note[List response scope]
- `swsd_list_incidents` and `swsd_list_my_incidents` return an `applied_filters` block (a verbatim echo of the filters used, or an empty object if none) and a `pagination.total_scope` discriminator (`"filtered"` | `"tenant"` | `"upstream"` | `"unknown"`). Use these together to determine whether a 25-incident result is "page 1 of 87 matching your filters" or "page 1 of 56,800 tenant-wide" without guessing. `"upstream"` means the upstream count precedes local filtering; `matched_total` is null unless a reliable match total is known. `"unknown"` means neither `X-Total-Count` nor `X-Total` supplied a total.
+ `swsd_list_incidents` and `swsd_list_my_incidents` return an `applied_filters` block (the effective filters used, or an empty object if none) and a `pagination.total_scope` discriminator (`"filtered"` | `"tenant"` | `"upstream"` | `"unknown"`). Use these together to determine whether a 25-incident result is "page 1 of 87 matching your filters" or "page 1 of 56,800 tenant-wide" without guessing. `"upstream"` means the upstream count precedes local filtering; `matched_total` is null unless a reliable match total is known. `"unknown"` means neither `X-Total-Count` nor `X-Total` supplied a total.
 :::
 
 ---
@@ -141,10 +145,11 @@ New comments do not request notification callbacks by default. On either add-com
 
 ---
 
-## Tasks (7)
+## Tasks (8)
 
 | Tool | Type | triage | agent | knowledge | operations |
 |---|---|---|---|---|---|
+| `swsd_list_tasks` | R | ✓ | ✓ |   | ✓ |
 | `swsd_list_incident_tasks` | R | ✓ | ✓ |   | ✓ |
 | `swsd_create_incident_task` | W |   | ✓ |   | ✓ |
 | `swsd_update_task_state` | W |   | ✓ |   | ✓ |
@@ -155,7 +160,8 @@ New comments do not request notification callbacks by default. On either add-com
 
 Incident task tools take `incident_id` (internal id or human-facing number) and, for updates/deletes, an internal `task_id`. The record-task tools instead take `record_type` (`problems`, `changes`, or `releases`) and an internal `record_id`.
 
-- **`swsd_list_incident_tasks`**: task list for one incident. Returns id, name, completion status, assignee, position (display order), and timestamps. Use this to see open work without opening the parent incident.
+- **`swsd_list_tasks`**: tasks assigned to an explicit `assignee_email` across tickets. Supports `states` and returns the parent record when SWSD includes it.
+- **`swsd_list_incident_tasks`**: paginated task list for one incident. Returns id, name, completion status, assignee, position (display order), and timestamps. Use this to see open work without opening the parent incident.
 - **`swsd_create_incident_task`**: create a sub-task on the parent incident. Required: `incident_id` and `name`. Optional: `assignee_email`, `due_at`, `description`. Posted via `POST /incidents/{id}/tasks.json`.
 - **`swsd_update_task_state`**: toggle a task's completion. `completed: true` sets state to `Completed`; `completed: false` sets state to `New`. PUTs to `/incidents/{incident_id}/tasks/{task_id}.json`.
 
@@ -288,6 +294,9 @@ These tools expose asset and CMDB reads plus create/update/delete operations. So
 - **Configuration item tools**: CMDB lookup and maintenance for change planning and dependency review.
 - **Hardware warranties**: list, add, update, or confirm deletion of a hardware warranty.
 
+Hardware search accepts `query` for whole words across hardware fields. Add a trailing `*` to search by prefix.
+
+
 ---
 
 ## Procurement & Risk (22)
@@ -381,6 +390,9 @@ List/get lookups validate IDs/names before writes (e.g., look up a site name bef
 | `swsd_delete_role` | W |   |   |   | ✓ |
 
 List/get lookups return `id`, `name`, plus type-specific fields (e.g., `time_zone` for sites, `disabled` for groups). The `swsd_get_*` lookups fetch one record by id: `swsd_get_user` adds `group_ids`, and `swsd_get_group` adds its `members` (membership id and, when supplied, user id, name, email).
+
+User text search uses SolarWinds. Group, role, and category searches scan up to 2,000 rows and paginate the case-insensitive name matches. Site and department searches use their existing SWSD name filters.
+
 
 ---
 

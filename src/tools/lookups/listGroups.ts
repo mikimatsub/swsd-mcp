@@ -1,11 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ListLookupInput } from '../../schemas/lookup.js';
-import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toGroupSummary } from '../../swsd/mappers/lookup.js';
-import { fetchAndMap } from '../../swsd/list-helper.js';
+import { DIRECTORY_SEARCH_HELP, DirectorySearchPagination, listDirectory } from './listDirectory.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const GroupSummaryOutput = z.object({
@@ -22,24 +21,17 @@ export function registerListGroups(server: McpServer, ctx: ToolContext): void {
     {
       description:
         'List SWSD groups (assignment teams). Returns id, name, description, disabled, ' +
-        'member_count. Useful for understanding team structure when triaging tickets.',
+        'member_count. Useful for understanding team structure when triaging tickets.' + DIRECTORY_SEARCH_HELP,
       inputSchema: ListLookupInput,
       outputSchema: z.object({
         groups: z.array(GroupSummaryOutput),
-        pagination: PaginationOutput,
+        pagination: DirectorySearchPagination,
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
     async (input) => {
       try {
-        const params: Record<string, unknown> = { page: input.page, per_page: input.per_page };
-        if (input.query) params.name = input.query;
-        const { items, pagination } = await fetchAndMap(
-          ctx.client,
-          '/groups.json',
-          toGroupSummary,
-          params,
-        );
+        const { items, pagination } = await listDirectory(ctx.client, '/groups.json', toGroupSummary, input);
         return structuredResult(
           { groups: items, pagination },
           `Returned ${String(items.length)} groups (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,

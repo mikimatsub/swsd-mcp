@@ -1,3 +1,4 @@
+import { InputError } from '../../utils/idResolver.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import {
   registerAppTool,
@@ -10,11 +11,13 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
+import { PageWalk } from '../../swsd/pagination.js';
 import { toCustomFieldSummary } from '../../swsd/mappers/customField.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const UI_RESOURCE_URI = 'ui://swsd/custom-fields.html';
+const FIELD_LIMIT = 2_000;
 
 const CustomFieldSummaryOutput = z.object({
   id: z.number().int(),
@@ -69,16 +72,38 @@ export function registerDescribeCustomFields(
     },
     async (input) => {
       try {
-        // Note: SWSD's /custom_fields.json silently ignores per_page and
-        // returns the entire collection. We fetch once and apply filtering +
-        // pagination client-side so the agent's per_page is honored.
-        const { body } = await ctx.client.get<unknown>('/custom_fields.json', {
-          per_page: 1,
+        // Some tenants return all definitions regardless of the requested size.
+        // A one-row response can also be the first page of a paged directory.
+        const path = '/custom_fields.json';
+        const probe = await ctx.client.get<unknown>(path, { per_page: 1 });
+        const probeRows = requireListArray(probe.body);
+        if (probeRows.length > FIELD_LIMIT) throw new InputError('The custom field list exceeds the 2,000-field scan limit.');
+        const first = new PageWalk().observe(1, probe, probeRows.map(toCustomFieldSummary), {
+          inferFromSize: probeRows.length <= 1 || probe.headers.has('x-per-page'),
         });
-        const arr = requireListArray(body);
-        const allFields = arr
-          .map(toCustomFieldSummary)
-          .filter((f): f is NonNullable<typeof f> => f !== null);
+        let allFields = first.items;
+        let complete = first.complete;
+        if (!first.incomplete && first.nextPage !== undefined) {
+          // Page numbers from the size-one probe cannot be reused at size 100.
+          // Convert that evidence to row bounds before restarting at page one.
+          const min = first.distinct + Math.max(first.explicitNext === undefined ? 0 : 1, (first.lastPage ?? 1) - 1);
+          const max = first.lastPage === undefined || first.advertisedSize === undefined
+            ? undefined : first.lastPage * first.advertisedSize;
+          const walk = new PageWalk(1, { min, max, total: first.advertisedTotal });
+          allFields = [];
+          for (let page = 1; min <= FIELD_LIMIT && (first.advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 20; page++) {
+            const response = await ctx.client.get<unknown>(path, { page, per_page: 100 });
+            const rows = requireListArray(response.body);
+            if (rows.length > FIELD_LIMIT) break;
+            const observed = walk.observe(page, response, rows.map(toCustomFieldSummary));
+            if (observed.incomplete || observed.distinct > FIELD_LIMIT || (observed.advertisedTotal ?? 0) > FIELD_LIMIT) break;
+            allFields.push(...observed.items);
+            complete = observed.complete;
+            if (observed.nextPage === undefined) break;
+          }
+          complete &&= first.items.every(field => allFields.some(current => current.id === field.id));
+        }
+        if (!complete) throw new InputError('Could not verify a complete custom field list within the scan limit.');
 
         let filtered = allFields;
         if (input.active_only) filtered = filtered.filter((f) => f.active);

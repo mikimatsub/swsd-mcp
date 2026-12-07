@@ -14,8 +14,8 @@ const row = (id: number, extra: Record<string, unknown> = {}) => ({
   created_at: '2026-11-01T10:00:00Z', updated_at: '2026-11-02T10:00:00Z',
   assignee: { id: 1, email: 'jane.doe@acme.example' }, category: { name: 'Software' }, ...extra,
 });
-const page = (body: unknown, has_more = false, next_page?: number) => ({
-  body, pagination: { page: 1, per_page: 25, has_more, next_page }, headers: new Headers(),
+const page = <T>(body: T, has_more = false, next_page?: number, current = 1) => ({
+  body, pagination: { page: current, per_page: 25, has_more, next_page }, headers: new Headers(),
 });
 let client: ReturnType<typeof makeFakeClient>;
 let server: McpServer;
@@ -52,7 +52,7 @@ describe('swsd_ticket_stats aggregation', () => {
     expect(out.by_assignee).toEqual([{ email: 'jane.doe@acme.example', count: 3 }]);
     expect(out.by_category).toEqual([{ category: 'Software', count: 4 }, { category: 'Uncategorized', count: 1 }]);
     expect(out.median_resolution_hours).toBe(4);
-    expect(out.scan).toEqual({ pages_scanned: 2, truncated: false });
+    expect(out.scan).toEqual({ pages_scanned: 2, truncated: true });
   });
   it('includes older updated tickets and newly created tickets updated after the window; uses exclusive to', async () => {
     client.setLookupBody([
@@ -115,8 +115,8 @@ describe('swsd_ticket_stats paging and filters', () => {
     const out = await stats({ assigned_to_group: 17 });
     expect(out.window).toEqual(window);
     expect(client.calls).toEqual([
-      { type: 'get', path: '/incidents.json', params: { created_from: window.from, created_to: window.to, assigned_to: 17, page: 1, per_page: 25 } },
-      { type: 'get', path: '/incidents.json', params: { updated_at: ['greater_than', window.from], updated_to: window.to, assigned_to: 17, page: 1, per_page: 25 } },
+      { type: 'get', path: '/incidents.json', params: { created_from: window.from, created_to: window.to, assigned_to_group: [17], page: 1, per_page: 25 } },
+      { type: 'get', path: '/incidents.json', params: { updated_from: window.from, updated_to: window.to, assigned_to_group: [17], page: 1, per_page: 25 } },
     ]);
   });
   it('normalizes offsets and date-only input; defaults from relative to an explicit to', async () => {
@@ -126,20 +126,23 @@ describe('swsd_ticket_stats paging and filters', () => {
     expect((await stats({ from: '2026-11-01' })).window.to).toBe(window.to);
   });
   it('shares a hard default five-page budget between alternating queries and reports truncation', async () => {
-    const get = vi.spyOn(client, 'get').mockResolvedValue(page([row(1)], true));
+    const get = vi.spyOn(client, 'get').mockImplementation(async <T>(_path: string, params?: Record<string, unknown>) => {
+      const current = Number(params?.page);
+      return page([row(current)] as T, true, current + 1, current);
+    });
     const out = await stats();
     expect(get).toHaveBeenCalledTimes(5);
     expect(get.mock.calls.map(c => c[1]?.page)).toEqual([1, 1, 2, 2, 3]);
     expect(out.scan).toEqual({ pages_scanned: 5, truncated: true });
-    expect(out.totals.total).toBe(1);
+    expect(out.totals.total).toBe(3);
   });
   it('continues a remaining scan, follows next_page, and stops at exhaustion', async () => {
     const get = vi.spyOn(client, 'get')
-      .mockResolvedValueOnce(page([row(1)], true, 3))
+      .mockResolvedValueOnce(page([row(1)], true, 2))
       .mockResolvedValueOnce(page([row(1), row(2)]))
-      .mockResolvedValueOnce(page([row(3)]));
+      .mockResolvedValueOnce(page([row(3)], false, undefined, 2));
     const out = await stats({ per_page: 100, max_pages: 10 });
-    expect(get.mock.calls.map(c => c[1]?.page)).toEqual([1, 1, 3]);
+    expect(get.mock.calls.map(c => c[1]?.page)).toEqual([1, 1, 2]);
     expect(get.mock.calls.every(c => c[1]?.per_page === 100)).toBe(true);
     expect(out.scan).toEqual({ pages_scanned: 3, truncated: false });
     expect(out.totals.total).toBe(3);

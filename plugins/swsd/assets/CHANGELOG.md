@@ -7,10 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- List a person's assigned tasks across tickets, with parent record details.
+  Add problem, change, related incident, and hardware links while preserving
+  the ticket's existing links. (#262)
+- Set and clear ticket queues, set subcategories with their category, change
+  requesters, and add or remove CC recipients. List incidents by creator,
+  unassigned status, subcategory, origin, and a custom field. Search hardware
+  by whole words or a prefix. (#262)
+- Choose whether an incident search requires any word or all words. (#261)
+
 ### Fixed
 
+- Filter the Group Assignment queue separately from the assigned person.
+  Resolve individual assignees across pages and report lookup failures. (#257)
+- Send valid incident date ranges, use midnight UTC for relative day and week
+  cutoffs, keep fractional seconds in exact cutoffs, and restore ticket statistics. (#258)
+- Restore user search by name or email. Search group, role, and category names
+  across up to 2,000 directory rows and paginate the matches. (#259)
+- Keep SolarWinds date, state, and assignment filters active when searching
+  incident text. Search the fetched page within that scope. When using only
+  page-level filters, apply them to the SolarWinds search results. (#260)
+- Verify the requested assignee and retained recipients and links before
+  reporting success. The Windows custom profile picker shows tools from the
+  active runtime. (#262)
+- Respect SolarWinds pagination headers, preserve directory and record
+  results returned in documented wrappers, and check additional pages for
+  display-number lookups and warranty previews.
+- Use returned SLA violations in the work queue and classify deadlines before
+  rounding the display. Preserve the latest valid row in ticket statistics.
 - Refresh the Windows plugin and companion source candidate to 3.4.4 with the
   published 3.5.1 runtime, matching launcher path and bundled release notes.
+
+### Security
+
+- Block redirects on authenticated SolarWinds API requests to keep the SWSD
+  token from being forwarded to another host.
 
 ## [3.5.1] - 2026-12-06
 

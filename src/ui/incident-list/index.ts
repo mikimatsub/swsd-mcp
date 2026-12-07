@@ -129,7 +129,9 @@ function updateTitle(shown: number, pagination: Pagination | undefined): void {
     : pagination?.total_scope === 'filtered' || pagination?.total_scope === 'tenant'
       ? pagination.total : undefined;
   if (typeof total === 'number') {
-    titleEl.textContent = `Incidents (${String(shown)} of ${String(total)})`;
+    titleEl.textContent = all.length === 0 && total > 0
+      ? `Incidents (${String(total)} ${total === 1 ? 'match' : 'matches'})`
+      : `Incidents (${String(shown)} of ${String(total)})`;
   } else {
     titleEl.textContent = `Incidents (${String(shown)} shown)`;
   }
@@ -146,6 +148,9 @@ function render(): void {
     rowsEl.appendChild(renderRow(i));
   }
   emptyEl.hidden = filtered.length > 0;
+  emptyEl.textContent = pagination?.matched_total === 0
+    ? 'No incidents match the current filter.'
+    : pagination?.has_more ? 'No matches on this page. More candidate pages are available.' : 'No matches on this page';
 }
 
 /**
@@ -192,6 +197,14 @@ function renderRow(inc: Incident): HTMLTableRowElement {
           el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, [name]),
         ])
       : el('td', undefined, [name]);
+
+  const context = ([
+    ['group', 'Queue'], ['subcategory', 'Subcategory'], ['origin', 'Origin'], ['created_by_email', 'Creator'],
+  ] as const).flatMap(([key, label]) => {
+    const value = pickString(inc, key);
+    return value ? [label + ' ' + value] : [];
+  });
+  if (context.length) nameCell.appendChild(el('div', { class: 'incident-context' }, [context.join(' · ')]));
 
   return el('tr', undefined, [
     numberCell,

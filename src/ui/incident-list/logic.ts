@@ -42,7 +42,7 @@ export const SORT_KEYS: ReadonlySet<SortKey> = new Set<SortKey>([
  * Returns true when the incident's searchable fields contain `q` as a
  * case-insensitive substring. An empty/whitespace-only query matches every
  * incident. Searched fields: `name`, `assignee_email`, `requester_email`,
- * and `category` (flat string or nested `category.name`).
+ * category and the compact incident context fields.
  */
 export function matchesQuery(inc: Incident, q: string): boolean {
   const needle = q.trim().toLowerCase();
@@ -52,6 +52,10 @@ export function matchesQuery(inc: Incident, q: string): boolean {
     pickString(inc, 'assignee_email'),
     pickString(inc, 'requester_email'),
     pickString(inc, 'category') ?? pickNestedString(inc, 'category', 'name'),
+    pickString(inc, 'group'),
+    pickString(inc, 'subcategory'),
+    pickString(inc, 'origin'),
+    pickString(inc, 'created_by_email'),
   ];
   return haystack.some((v) => typeof v === 'string' && v.toLowerCase().includes(needle));
 }

@@ -72,8 +72,8 @@ describe('swsd_list_hardware_warranties', () => {
     const result = await invoke({ hardware_id: PARENT_ID });
     expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true });
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toEqual({ hardware_id: PARENT_ID, warranties: [{ ...warranty, id: ID }] });
-    expect(client.calls).toEqual([{ type: 'get', path: '/hardwares/42/warranties.json', params: {} }]);
+    expect(result.structuredContent).toMatchObject({ hardware_id: PARENT_ID, warranties: [{ ...warranty, id: ID }], pagination: { page: 1 } });
+    expect(client.calls).toEqual([{ type: 'get', path: '/hardwares/42/warranties.json', params: { page: 1, per_page: 25 } }]);
   });
 
   it.each([
@@ -83,7 +83,7 @@ describe('swsd_list_hardware_warranties', () => {
   ])('accepts empty, flat and enveloped lists: $body', async ({ body, expected }) => {
     const { client, invoke } = setup('swsd_list_hardware_warranties');
     client.setLookupBody(body);
-    expect((await invoke({ hardware_id: PARENT_ID })).structuredContent).toEqual({ hardware_id: PARENT_ID, warranties: expected });
+    expect((await invoke({ hardware_id: PARENT_ID })).structuredContent).toMatchObject({ hardware_id: PARENT_ID, warranties: expected, pagination: { page: 1 } });
   });
 
   it.each([null, {}, 'invalid', { warranties: null }, [null], [{ id: 0 }]].map((body) => ({ body })))(
@@ -103,7 +103,7 @@ describe('swsd_list_hardware_warranties', () => {
     const result = await invoke({ hardware_id: PARENT_ID });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('Not found');
-    expect(get).toHaveBeenCalledExactlyOnceWith('/hardwares/42/warranties.json');
+    expect(get).toHaveBeenCalledExactlyOnceWith('/hardwares/42/warranties.json', { page: 1, per_page: 25 }, 'warranties');
   });
 });
 
@@ -315,7 +315,7 @@ describe.each(CASES.filter((spec) => spec.root === 'warranty'))('$stem delete', 
 
   it.each(['live', 'dry-run'] as const)('returns not-found and never deletes an absent child in %s mode', async (mode) => {
     const { client, invoke } = setup(name, mode);
-    for (const rows of [[], [{ id: 99 }], [null, { id: 'invalid' }]]) {
+    for (const rows of [[], [{ id: 99 }], [{ id: 71 }, { id: 99 }]]) {
       client.setLookupBody(previewBody(spec, rows));
       const result = await invoke({ ...ref, confirm: true, confirm_id: ID });
       expect(result.isError).toBe(true);
@@ -342,7 +342,7 @@ describe.each(CASES.filter((spec) => spec.root === 'warranty'))('$stem delete', 
     const remove = vi.spyOn(client, 'delete');
     const result = await invoke({ ...ref, confirm: true, confirm_id: ID });
     expect(result.isError).toBe(true);
-    expect(get).toHaveBeenCalledExactlyOnceWith(spec.previewPath);
+    expect(get).toHaveBeenCalledExactlyOnceWith(spec.previewPath, undefined, 'warranties');
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -431,7 +431,7 @@ describe('asset subresource schemas and profiles', () => {
     expect(ctx.enabledTools.includes('swsd_list_hardware_warranties')).toBe(ctx.enabledTools.includes('swsd_get_hardware_asset'));
   });
 
-  it.each([null, {}, { warranties: null }].map((body) => ({ body })))('rejects malformed warranty delete lists: $body', async ({ body }) => {
+  it.each([null, {}, { warranties: null }, [null, { id: 'invalid' }]].map((body) => ({ body })))('rejects malformed warranty delete lists: $body', async ({ body }) => {
     const { client, invoke } = setup('swsd_delete_hardware_warranty');
     client.setLookupBody(body);
     const result = await invoke({ hardware_id: PARENT_ID, warranty_id: ID, confirm: true, confirm_id: ID });

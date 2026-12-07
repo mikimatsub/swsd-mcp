@@ -1,9 +1,24 @@
+import { MAX_PAGE } from '../schemas/limits.js';
+import { positiveId } from './recordShape.js';
+
 export interface PaginationMeta {
   page: number;
   per_page: number;
   total?: number;
   has_more: boolean;
   next_page?: number;
+  page_limit_reached?: true;
+}
+
+export function hasUnscannedCandidates(pagination: Pick<PaginationMeta, 'has_more' | 'page_limit_reached'>): boolean {
+  return pagination.has_more || pagination.page_limit_reached === true;
+}
+
+function pageContinuation(next: number | undefined, limited = false) {
+  if (limited || (next !== undefined && next > MAX_PAGE)) {
+    return { has_more: false, page_limit_reached: true as const };
+  }
+  return { has_more: next !== undefined, next_page: next };
 }
 
 /** Keep upstream counts separate from matches after local filtering. */
@@ -12,33 +27,78 @@ export function withTotalScope(
   clientFilterApplied: boolean,
   hasServerFilter: boolean,
   matches: number,
-  allPagesScanned = pagination.page === 1 && !pagination.has_more,
+  allPagesScanned = pagination.page === 1 && !hasUnscannedCandidates(pagination),
 ): PaginationMeta & { total_scope: 'upstream' | 'filtered' | 'tenant' | 'unknown'; matched_total: number | null } {
   return {
     ...pagination,
     total_scope: pagination.total === undefined ? 'unknown'
       : clientFilterApplied ? 'upstream' : hasServerFilter ? 'filtered' : 'tenant',
-    matched_total: allPagesScanned ? matches : clientFilterApplied ? null : pagination.total ?? null,
+    matched_total: clientFilterApplied ? (allPagesScanned ? matches : null) : pagination.total ?? (allPagesScanned ? matches : null),
   };
 }
 
-const LINK_PART_RE = /<([^>]+)>;\s*rel="?([^"]+)"?/;
-const PAGE_PARAM_RE = /[?&]page=(\d+)/;
+const LINK_PART_RE = /<([^>]+)>\s*;\s*rel=(?:"([^"]+)"|([^;\s,]+))/g;
 
-/**
- * Parse RFC 5988 Link header into a rel→url map.
- * Example: <...?page=2>; rel="next", <...?page=10>; rel="last"
- */
+/** Parse the pagination relations without using their URLs for requests. */
 export function parseLinkHeader(header: string | null | undefined): Map<string, string> {
   const links = new Map<string, string>();
-  if (!header) return links;
-  for (const part of header.split(',')) {
-    const match = part.trim().match(LINK_PART_RE);
-    if (match && match[1] && match[2]) {
-      links.set(match[2], match[1]);
+  for (const match of (header ?? '').matchAll(LINK_PART_RE)) {
+    for (const relation of (match[2] ?? match[3] ?? '').split(/\s+/)) {
+      if (relation && match[1]) links.set(relation, match[1]);
     }
   }
   return links;
+}
+
+function nonnegativeInteger(value: string | null): number | undefined {
+  if (value === null || !/^\d+$/.test(value)) return undefined;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+
+function linkPage(link: string | undefined, collection?: URL): number | undefined {
+  if (!link) return undefined;
+  try {
+    const url = new URL(link, collection ?? 'https://pagination.invalid/');
+    const resourcePath = (path: string) => path.replace(/\.(json|xml)$/, '');
+    if (collection && (url.origin !== collection.origin || resourcePath(url.pathname) !== resourcePath(collection.pathname))) {
+      return undefined;
+    }
+    return nonnegativeInteger(url.searchParams.get('page')) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pageEvidence(headers: Headers, page: number, collection?: URL) {
+  const count = nonnegativeInteger(headers.get('x-total-count'));
+  const alternateCount = nonnegativeInteger(headers.get('x-total'));
+  const size = nonnegativeInteger(headers.get('x-per-page')) || undefined;
+  const pages = nonnegativeInteger(headers.get('x-total-pages'));
+  const links = parseLinkHeader(headers.get('link'));
+  const next = linkPage(links.get('next'), collection);
+  const last = linkPage(links.get('last'), collection);
+  const prev = linkPage(links.get('prev'), collection);
+  const conflict = (count !== undefined && alternateCount !== undefined && count !== alternateCount) ||
+    (pages !== undefined && last !== undefined && pages !== last) ||
+    (headers.has('x-total-count') && count === undefined) || (headers.has('x-total') && alternateCount === undefined) ||
+    (headers.has('x-per-page') && size === undefined) || (headers.has('x-total-pages') && pages === undefined) ||
+    (links.has('last') && last === undefined) || (links.has('next') && (next === undefined || next <= page)) ||
+    (links.has('prev') && prev !== page - 1);
+  return {
+    total: count ?? alternateCount, size, lastPage: pages ?? last,
+    next: next !== undefined && next > page ? next : undefined,
+    terminal: !links.has('next') && prev === page - 1,
+    conflict,
+  };
+}
+
+function partialWalkHasMore(
+  rowsOnPage: number, rowsRead: number, skippedPages: number, size: number | undefined, total: number,
+): boolean {
+  // A full page can hide a tail when an earlier page was short. An empty page
+  // ends the walk. A nonempty page must be short with enough confirmed capacity.
+  return rowsOnPage > 0 && (size === undefined || rowsOnPage >= size || skippedPages * size + rowsRead < total);
 }
 
 export function extractPagination(
@@ -46,37 +106,115 @@ export function extractPagination(
   page: number,
   perPage: number,
   bodyLength: number,
-): PaginationMeta {
-  const totalRaw = responseHeaders.get('x-total-count') ?? responseHeaders.get('x-total');
-  const total =
-    totalRaw !== null && totalRaw !== '' && !Number.isNaN(Number(totalRaw))
-      ? Number(totalRaw)
-      : undefined;
+  collection?: URL,
+): PaginationMeta & { lastPage?: number } {
+  const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, collection);
+  const effectiveSize = size ?? perPage;
+  const inferredMore = total === undefined ? bodyLength >= effectiveSize
+    : page === 1 ? bodyLength < total
+      : partialWalkHasMore(bodyLength, bodyLength, page - 1, conflict ? undefined : size, total);
+  const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage : !terminal && inferredMore);
 
-  const links = parseLinkHeader(responseHeaders.get('link'));
-  const hasNextLink = links.has('next');
+  return {
+    page, per_page: effectiveSize, total, lastPage, ...pageContinuation(hasMore ? next ?? page + 1 : undefined),
+  };
+}
 
-  let has_more: boolean;
-  if (hasNextLink) {
-    has_more = true;
-  } else if (total !== undefined) {
-    has_more = page * perPage < total;
-  } else {
-    // A full page suggests more results; a short page is the end.
-    has_more = bodyLength >= perPage;
+interface PageResponse {
+  pagination: PaginationMeta;
+  headers: Headers;
+  lastPage?: number;
+  collection?: URL;
+}
+
+/** One instance per sequential collection, including each independent date stream. */
+export class PageWalk {
+  private readonly seen = new Set<number>();
+  private expectedPage: number | undefined;
+  private promisedPage?: number;
+  private lastPage?: number;
+  private total?: number;
+  private size?: number;
+  private rowsRead = 0;
+  private incomplete = false;
+
+  constructor(private readonly startPage = 1, private readonly expectedCount: { min?: number; max?: number; total?: number } = {}) {
+    this.expectedPage = startPage;
   }
 
-  let next_page: number | undefined;
-  if (hasNextLink) {
-    const nextUrl = links.get('next');
-    if (nextUrl) {
-      const m = nextUrl.match(PAGE_PARAM_RE);
-      if (m && m[1]) next_page = Number(m[1]);
+  /** Supply one entry per wire row, with null for unreadable identities. */
+  observe<T extends { id: number }>(
+    page: number, response: PageResponse, rows: readonly (T | null | undefined)[], { inferFromSize = true } = {},
+  ) {
+    const { pagination, headers, collection } = response;
+    const evidence = pageEvidence(headers, page, collection);
+    const total = evidence.total ?? pagination.total;
+    const last = evidence.lastPage ?? response.lastPage;
+    const { min = 0, max = Infinity, total: expectedTotal = min === max ? min : undefined } = this.expectedCount;
+    const retainedTotal = this.total ?? expectedTotal;
+    this.rowsRead += rows.length;
+    let conflict = evidence.conflict || page !== this.expectedPage || page !== pagination.page ||
+      (retainedTotal !== undefined && total !== undefined && retainedTotal !== total) ||
+      (this.lastPage !== undefined && last !== undefined && this.lastPage !== last) ||
+      (this.size !== undefined && evidence.size !== undefined && this.size !== evidence.size);
+    this.total ??= total;
+    this.lastPage ??= last;
+    this.size ??= evidence.size;
+
+    const size = this.size ?? pagination.per_page;
+    const lastPage = this.lastPage;
+    const knownTotal = this.total ?? expectedTotal;
+    const fromBeginning = this.startPage === 1;
+    const items: T[] = [];
+    for (const row of rows) {
+      if (!row || !positiveId(row.id) || this.seen.has(row.id)) this.incomplete = true;
+      else {
+        this.seen.add(row.id);
+        items.push(row);
+      }
     }
-  }
-  if (next_page === undefined && has_more) {
-    next_page = page + 1;
-  }
+    const distinct = this.seen.size;
 
-  return { page, per_page: perPage, total, has_more, next_page };
+    // The HTTP client derives has_more per response. Only clients supplying
+    // pagination directly can use it as independent continuation evidence.
+    const clientPagination = collection === undefined ? pagination : undefined;
+    const clientNext = clientPagination?.has_more ? clientPagination.next_page ?? page + 1 : undefined;
+    const explicitNext = evidence.next ?? clientNext;
+    const fullPage = inferFromSize && (this.size !== undefined || collection !== undefined) && rows.length >= size;
+    // A count from this walk can imply continuation. A count from an earlier
+    // probe only limits the fallback and constrains the final reconciliation.
+    const inferredMore = this.total === undefined ? fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)
+      : fromBeginning ? distinct < this.total
+        : partialWalkHasMore(rows.length, distinct, this.startPage - 1, conflict ? undefined : this.size, this.total);
+    const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
+      : !evidence.terminal && clientPagination?.has_more !== false && inferredMore);
+    const next = hasMore ? explicitNext ?? page + 1 : undefined;
+    const continuation = pageContinuation(next, clientPagination?.page_limit_reached);
+    const exhausted = !hasUnscannedCandidates(continuation);
+    conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
+      (this.size !== undefined && rows.length > this.size) ||
+      (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
+      (lastPage !== undefined && knownTotal !== undefined && (lastPage > Math.max(1, knownTotal) ||
+        (this.size !== undefined && knownTotal > lastPage * this.size))) ||
+      (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage)));
+
+    this.incomplete ||= conflict || (knownTotal !== undefined && (knownTotal < min || knownTotal > max || distinct > knownTotal ||
+      (fromBeginning && exhausted && distinct !== knownTotal))) ||
+      distinct > max || (fromBeginning && exhausted && distinct < min);
+    this.expectedPage = conflict || items.length === 0 ? undefined : continuation.next_page;
+    this.promisedPage = evidence.next;
+
+    return {
+      items, distinct, incomplete: this.incomplete, complete: fromBeginning && exhausted && !this.incomplete,
+      nextPage: this.expectedPage, explicitNext, lastPage, advertisedSize: this.size, advertisedTotal: this.total,
+      pagination: {
+        page, per_page: size, total: this.incomplete ? undefined : knownTotal, ...continuation,
+      } satisfies PaginationMeta,
+    };
+  }
+}
+
+/** Pagination for an identity lookup that definitively found no matching record. */
+export function emptyPagination(page: number, per_page: number) {
+  return withTotalScope({ page, per_page, total: 0, has_more: false }, false, true, 0, true);
 }

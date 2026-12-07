@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { registerSlaRisk } from '../../../src/tools/incidents/slaRisk.js';
 import {
   makeFakeClient,
+  seedPersonalGroup,
   getRegisteredTool,
   type FakeClient,
   type RegisteredToolInternals,
@@ -51,7 +52,7 @@ describe('swsd_sla_risk - server-side params', () => {
     expect(params.state_is_not).toEqual(['Resolved', 'Closed']);
   });
 
-  it('translates updated_within to updated_at greater_than', async () => {
+  it('translates updated_within to updated_from', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-06-01T12:00:00Z'));
 
@@ -59,7 +60,7 @@ describe('swsd_sla_risk - server-side params', () => {
 
     const get = client.calls.find((c) => c.type === 'get' && c.path === '/incidents.json');
     const params = get?.type === 'get' ? get.params : {};
-    expect(params.updated_at).toEqual(['greater_than', '2026-05-25']);
+    expect(params.updated_from).toBe('2026-05-24');
     vi.useRealTimers();
   });
 });
@@ -156,7 +157,7 @@ describe('swsd_sla_risk - risk computation and sorting', () => {
   });
 });
 
-describe('swsd_sla_risk - client-side assignee filter', () => {
+describe('swsd_sla_risk - server-side assignee filter', () => {
   let server: McpServer;
   let client: FakeClient;
   let tool: RegisteredToolInternals;
@@ -174,14 +175,14 @@ describe('swsd_sla_risk - client-side assignee filter', () => {
     vi.useRealTimers();
   });
 
-  it('filters by assignee_email case-insensitively client-side', async () => {
+  it('verifies the assignee case-insensitively after server filtering', async () => {
+    seedPersonalGroup(client, 'me@example.com');
     client.setBodyForPath((path) => path === '/incidents.json', [
       { id: 1, name: 'mine', assignee: { email: 'Me@Example.com' }, due_at: '2026-06-03T12:00:00Z' },
-      { id: 2, name: 'other', assignee: { email: 'other@example.com' }, due_at: '2026-06-03T12:00:00Z' },
     ]);
 
     const result = (await tool.handler(
-      { page: 1, per_page: 25, assignee_email: 'me@example.com' },
+      { page: 1, per_page: 25, assignee_email: 'me@example.com', include_no_due_date: true },
       {},
     )) as StructuredToolResult;
 
@@ -190,6 +191,7 @@ describe('swsd_sla_risk - client-side assignee filter', () => {
     expect(incidents).toHaveLength(1);
     expect(incidents[0]?.id).toBe(1);
     const scan = sc.scan as { client_filter_applied: boolean };
-    expect(scan.client_filter_applied).toBe(true);
+    expect(scan.client_filter_applied).toBe(false);
+    expect(client.calls.find(c => c.path === '/incidents.json')).toMatchObject({ params: { assigned_to: [82] } });
   });
 });

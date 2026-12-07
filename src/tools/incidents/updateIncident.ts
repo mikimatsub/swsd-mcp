@@ -3,11 +3,12 @@ import { UpdateIncidentInput } from '../../schemas/incident.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import {
-  buildIncidentWritePayload,
-  toIncidentDetail,
-} from '../../swsd/mappers/incident.js';
+import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
+import {
+  ccEdits, incidentEditVerifier, incidentPath, incidentSnapshot, readIncidentForMerge,
+  requireUnchangedFields, validateIncidentEdit, verifyIncidentWrite, withIncidentMerge,
+} from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -19,40 +20,48 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
         'Update an existing SWSD incident. Pass `id` and any fields to change. Only fields ' +
         'you provide are sent — others stay as-is. For state transitions prefer swsd_update_incident_state ' +
         '(safer wrapper); for assignment prefer swsd_assign_incident; for comments use swsd_add_incident_comment. ' +
-        'WRITE — does not retry on transient failure.' +
+        'Set Group Assignment with group_name, pair subcategory_name with category_name, and manage CC with cc and cc_remove. WRITE.' +
         ' To set tenant-specific custom field values, pass `custom_fields: [{name, value}]` — call swsd_describe_custom_fields first to discover field names and (for Dropdowns) allowed values. Validated for Text, Dropdown, Number, Checkbox, and Date types.',
       inputSchema: UpdateIncidentInput,
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
     },
     async (input) => {
       try {
-        const { id, ...fields } = input;
+        const { id, cc, cc_remove, ...fields } = input;
+        if (ctx.env.SWSD_WRITE_MODE === 'disabled') {
+          return checkWriteMode(ctx, { method: 'PUT', path: incidentPath(id), action: 'update incident' })!;
+        }
+        validateIncidentEdit(fields);
+        const merge = ccEdits(cc, cc_remove);
         const payload = buildIncidentWritePayload(fields);
-        if (Object.keys(payload.incident).length === 0) {
+        if (!merge && !Object.keys(payload.incident).length && cc === undefined && cc_remove === undefined) {
           return toolError(
             'No fields to update — provide at least one field besides id.',
-            'Pass any of: name, description, priority, category_name, site_name, department_name, custom_fields.',
+            'Pass name, description, priority, category_name, subcategory_name, group_name, requester_email, cc, cc_remove, site_name, department_name, or custom_fields.',
           );
         }
         const { id: resolvedId } = await resolveIncidentRef(id, ctx.client);
-        const path = `/incidents/${String(resolvedId)}.json`;
-        const gated = checkWriteMode(ctx, {
-          method: 'PUT',
-          path,
-          body: payload,
-          action: `update incident ${String(resolvedId)}`,
-        });
-        if (gated) return gated;
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const incident = toIncidentDetail(body);
-        if (!incident) {
-          return toolError('Could not parse updated-incident response from SWSD.');
-        }
-        const changed = Object.keys(payload.incident);
-        return structuredResult(
-          { incident, changed_fields: changed },
-          `Updated incident ${String(resolvedId)} (${changed.join(', ')}).`,
-        );
+        const path = incidentPath(resolvedId);
+        const update = async () => {
+          const before = merge ? await readIncidentForMerge(ctx, resolvedId) : undefined;
+          const mergedCC = before && merge ? merge(before.cc) : undefined;
+          if (mergedCC?.changed) payload.incident.cc = mergedCC.recipients;
+          const changed = Object.keys(payload.incident);
+          if (!changed.length) return structuredResult(
+            { ...(before ? { incident: before } : {}), changed_fields: [] },
+            `Incident ${resolvedId} already has the requested CC recipients. No update was needed.`,
+          );
+
+          const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload, action: `update incident ${resolvedId}` });
+          if (gated) return gated;
+          if (before && mergedCC?.changed) await requireUnchangedFields(ctx, before, ['cc']);
+          const { body } = await ctx.client.put<unknown>(path, payload);
+          const verify = incidentEditVerifier({ ...fields, cc: mergedCC?.recipients });
+          const incident = verify ? await verifyIncidentWrite(ctx, resolvedId, body, verify) : incidentSnapshot(body, resolvedId);
+          if (!incident) return toolError('Incident update sent, outcome unverified. Check SWSD before trying again.');
+          return structuredResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`);
+        };
+        return merge ? await withIncidentMerge(ctx, resolvedId, update) : await update();
       } catch (err) {
         return mapSwsdError(err);
       }

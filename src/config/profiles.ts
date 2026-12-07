@@ -147,6 +147,7 @@ const AGENT_TOOLS = [
   'swsd_assign_incident',
   'swsd_update_incident_state',
   'swsd_link_solution_to_incident',
+  'swsd_link_records_to_incident',
   // Service catalog WRITE — submit a catalog request as an SR-flagged incident
   'swsd_create_service_request',
   'swsd_list_sites',
@@ -167,6 +168,7 @@ const AGENT_TOOLS = [
   'swsd_get_record_audits',
   // Sub-task workflow — list/create/mark-complete inline-only sub-tasks
   'swsd_list_incident_tasks',
+  'swsd_list_tasks',
   'swsd_create_incident_task',
   'swsd_update_task_state',
   'swsd_update_task',
@@ -188,6 +190,7 @@ export const PROFILE_TOOLS = {
     'swsd_add_incident_comment',
     // Sub-task visibility helps triagers see open work without escalating
     'swsd_list_incident_tasks',
+    'swsd_list_tasks',
     // Read-only problem visibility — surface root-cause records without
     // granting promote/create rights to first-line support.
     'swsd_list_problems',

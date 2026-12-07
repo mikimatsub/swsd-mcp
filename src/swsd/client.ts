@@ -5,11 +5,14 @@ import { serializeQuery } from './query.js';
 import { extractPagination, type PaginationMeta } from './pagination.js';
 import { SwsdDecodeError, SwsdHttpError, SwsdNetworkError } from './errors.js';
 import { redactValue } from '../utils/secrets.js';
+import { record } from './recordShape.js';
 
 export interface SwsdGetResult<T> {
   body: T;
   pagination: PaginationMeta;
   headers: Headers;
+  lastPage?: number;
+  collection?: URL;
 }
 
 export interface SwsdRawResult {
@@ -33,7 +36,7 @@ export interface SwsdMutationResult<T> {
 
 export interface SwsdClient {
   download(path: string, maxBytes: number): Promise<AttachmentDownload>;
-  get<T = unknown>(path: string, params?: Record<string, unknown>): Promise<SwsdGetResult<T>>;
+  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string): Promise<SwsdGetResult<T>>;
   post<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   put<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   delete<T = unknown>(path: string): Promise<SwsdMutationResult<T>>;
@@ -105,6 +108,7 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
     const requestInit: RequestInit = {
       method,
       headers,
+      redirect: 'manual',
     };
     if (init.body !== undefined) {
       requestInit.body =
@@ -114,6 +118,10 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
     }
 
     const res = await fetchWithRetry(url, requestInit, isRetryable);
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new SwsdHttpError(res.status, 'SWSD redirect was not followed. Check SWSD_BASE_URL and tenant region.');
+    }
 
     const contentType = res.headers.get('content-type') ?? '';
     const isJson = contentType.includes('application/json') || contentType.includes('+json');
@@ -144,14 +152,17 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
     async get<T>(
       path: string,
       params: Record<string, unknown> = {},
+      collectionKey?: string,
     ): Promise<SwsdGetResult<T>> {
       const page = coerceInt(params.page, 1);
       const perPage = coerceInt(params.per_page, DEFAULT_PER_PAGE);
       const merged = { ...params, page, per_page: perPage };
       const { body, headers } = await rawRequest(path, { method: 'GET', query: merged });
-      const bodyLength = Array.isArray(body) ? body.length : 1;
-      const pagination = extractPagination(headers, page, perPage, bodyLength);
-      return { body: body as T, pagination, headers };
+      const rows = collectionKey ? record(body)?.[collectionKey] ?? body : body;
+      const bodyLength = Array.isArray(rows) ? rows.length : 1;
+      const collection = new URL(baseUrl + ensureLeadingSlash(path));
+      const { lastPage, ...pagination } = extractPagination(headers, page, perPage, bodyLength, collection);
+      return { body: body as T, pagination, headers, lastPage, collection };
     },
     async post<T>(path: string, body: unknown): Promise<SwsdMutationResult<T>> {
       const res = await rawRequest(path, { method: 'POST', body });

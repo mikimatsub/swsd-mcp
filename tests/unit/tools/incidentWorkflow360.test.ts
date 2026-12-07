@@ -1,0 +1,1226 @@
+import { randomUUID } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
+import { afterEach, expect, it, vi } from 'vitest';
+import { EnvSchema } from '../../../src/config/env.js';
+import { registerTools } from '../../../src/config/toolRegistry.js';
+import { PaginationOutput } from '../../../src/schemas/output.js';
+import { createSwsdClient } from '../../../src/swsd/client.js';
+import { extractPagination } from '../../../src/swsd/pagination.js';
+import { computeSlaRisk } from '../../../src/swsd/mappers/slaRisk.js';
+import { makeCtx } from './_helpers/mockClient.js';
+
+const email = 'operator@example.test';
+const queue = 31;
+const personalGroup = 82;
+const id = 180000007;
+const path = '/incidents/180000007.json';
+const incident = {
+  id, number: 304, name: 'Adobe request', description: '<p>China</p>', state: 'Assigned',
+  requester: { email, id: 52 }, assignee: { email }, group_assignee: { id: queue, name: 'Help Desk' },
+  created_by: { id: 52, email }, sub_category: { name: 'Applications' }, origin: 'Portal',
+  created_at: '2026-11-03T00:00:00Z', updated_at: '2026-11-04T00:00:00Z',
+  due_at: '2026-11-05T12:00:00Z',
+};
+const json = (value: unknown, headers?: HeadersInit, status = 200) =>
+  Response.json(value, { headers, status });
+const party = (url: URL) => {
+  switch (url.pathname) {
+    case '/users/54.json': return json({ user: { id: 54, email, group_ids: [queue, personalGroup] } });
+    case '/users.json': return json([{ id: 54, email, group_ids: [queue, personalGroup] }]);
+    case '/groups/31.json': return json({ id: queue, email, is_user: false });
+    case '/groups/82.json': return json({ group: { id: personalGroup, email, is_user: true } });
+    case '/requesters.json': return json([{ id: 52, description: email }]);
+  }
+};
+
+type Responder = (url: URL, init?: RequestInit) => Response | undefined;
+async function call(
+  name: string, args: Record<string, unknown>, respond: Responder, mode?: 'disabled' | 'dry-run',
+  concurrentArgs?: Record<string, unknown>,
+) {
+  const requests: Array<{ url: URL; method?: string; body?: BodyInit | null; redirect?: RequestRedirect }> = [];
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    requests.push({ url, method: init?.method, body: init?.body, redirect: init?.redirect });
+    return respond(url, init) ?? json([], undefined, 404);
+  });
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ user_id: 54 })).toString('base64url');
+  const token = [header, payload, randomUUID()].join('.');
+  const env = EnvSchema.parse({ SWSD_BASE_URL: 'https://api.samanage.com/', SWSD_RETRY_MAX_ATTEMPTS: 0, SWSD_WRITE_MODE: mode });
+  const swsd = createSwsdClient({ env, token });
+  const server = new McpServer({ name: 'fixture', version: '0.0.0' });
+  registerTools(server, { ...makeCtx(swsd), env, token, profile: 'operations' });
+  const client = new Client({ name: 'fixture-client', version: '0.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const [result, concurrent] = await Promise.all([
+      client.callTool({ name, arguments: args }),
+      concurrentArgs && client.callTool({ name, arguments: concurrentArgs }),
+    ]);
+    return { result, concurrent, requests, data: result.structuredContent };
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+const decoded = ({ url, method, body }: Awaited<ReturnType<typeof call>>['requests'][number]) => [
+  method, url.pathname, Object.fromEntries([...new Set(url.searchParams.keys())].map(key => {
+    const values = url.searchParams.getAll(key);
+    return [key, values.length === 1 ? values[0] : values];
+  })), ...(body ? [JSON.parse(String(body))] : []),
+];
+const getPage = (path: string, page: number, per_page: number, params = {}) =>
+  ['GET', path, { ...params, page: String(page), per_page: String(per_page) }];
+const pageNumber = (url: URL) => Number(url.searchParams.get('page'));
+const threePages = { 'X-Total-Pages': '3', 'X-Per-Page': '1' };
+
+it('round 2 N1 verifies every display-number candidate before writing', async () => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: incident.number, change_numbers: [8] }, (url, init) => {
+    if (url.pathname !== '/incidents.json') return json({ ...incident, changes: init?.method === 'PUT' ? [{ number: 8 }] : [] });
+    const page = pageNumber(url);
+    return json([{ ...incident, id: id + page - 1, number: page === 2 ? 305 : incident.number }], page === 1 ? threePages : {});
+  });
+  expect(requests.map(decoded)).toEqual([1, 2, 3].map(page => getPage('/incidents.json', page, 25, { query: String(incident.number) })));
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/multiple.*match/i) })]);
+});
+
+it.each([false, true])('round 2 N2 verifies an already linked problem after adding a change (readback recovers=%s)', async recover => {
+  let written = false;
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [8], problem_number: 9 }, (_url, init) => {
+    if (init?.method === 'PUT') written = true;
+    return json({ ...incident, problems: !written || (recover && init?.method === 'GET') ? [{ number: 9 }] : [],
+      changes: written ? [{ number: 8 }] : [] });
+  });
+  expect(requests.map(decoded)).toEqual([
+    getPage(path, 1, 25, { layout: 'long' }), getPage(path, 1, 25, { layout: 'long' }),
+    ['PUT', path, {}, { incident: { changes: [{ number: 8 }] } }], getPage(path, 1, 25, { layout: 'long' }),
+  ]);
+  expect(Boolean(result.isError)).toBe(!recover);
+});
+
+it.each(['cc', 'cc_remove'])('round 2 N2 verifies a no-op %s request when editing the title', async field => {
+  let written = false;
+  const before = field === 'cc' ? [email] : [];
+  const { result, requests } = await call('swsd_update_incident', { id, name: 'Edited', [field]: [email] }, (_url, init) => {
+    if (init?.method === 'PUT') written = true;
+    return json({ ...incident, cc: written ? field === 'cc' ? [] : [email] : before });
+  });
+  expect(requests.filter(request => request.method === 'PUT').map(decoded)).toEqual([['PUT', path, {}, { incident: { name: 'Edited' } }]]);
+  expect(requests.at(-1)).toMatchObject({ method: 'GET' });
+  expect(result.isError).toBe(true);
+});
+
+it.each([false, 'false', true])('round 2 N3 and finding 9 verify personal assignment on readback (%s)', async marker => {
+  const { result, requests } = await call('swsd_assign_incident', { id, assignee_email: email }, (_url, init) =>
+    json({ ...incident, assignee: { email, is_user: init?.method === 'PUT' ? false : marker } }));
+  expect(requests.map(decoded)).toEqual([
+    ['PUT', path, {}, { incident: { assignee: { email } } }], getPage(path, 1, 25, { layout: 'long' }),
+  ]);
+  expect(Boolean(result.isError)).toBe(marker !== true);
+});
+
+it.each(['same', 'conflicting'])('round 2 N4 and finding 5 reject duplicate user IDs (%s)', async kind => {
+  const other = { id: 54, email: 'someone@example.test', group_ids: [82] };
+  const { result, requests } = await call('swsd_list_tasks', { assignee_email: email }, url => url.pathname === '/users.json'
+    ? json([other, kind === 'same' ? other : { ...other, id: '54', email }], { 'X-Total-Count': '2' }) : party(url) ?? json([]));
+  expect(requests.map(decoded)).toEqual([getPage('/users.json', 1, 100, { email })]);
+  expect(result.isError).toBe(true);
+});
+
+it('round 2 finding 5 rejects overlapping requester pages even with a matching email and no count', async () => {
+  const matching = { id: 52, email };
+  const { result, requests } = await call('swsd_list_incidents', { requester_email: email }, url => {
+    if (url.pathname !== '/requesters.json') return json([incident]);
+    return pageNumber(url) === 1 ? json([matching], { 'X-Total-Pages': '2' }) : json([matching, { ...matching, id: 53 }]);
+  });
+  expect(requests.map(decoded)).toEqual([1, 2].map(page => getPage('/requesters.json', page, 100, { email })));
+  expect(result.isError).toBe(true);
+});
+
+it.each([3, 4])('round 2 N5 carries the advertised bound in each stats stream with budget %s', async max_pages => {
+  const from = '2026-11-01T00:00:00.000Z';
+  const to = '2026-11-06T00:00:00.000Z';
+  const { data, requests } = await call('swsd_ticket_stats', { from, to, max_pages }, url => {
+    const page = pageNumber(url);
+    return url.searchParams.has('created_from') ? json([{ ...incident, id: id + page }], page === 1 ? threePages : {}) : json([]);
+  });
+  expect(requests.map(decoded)).toEqual([
+    getPage('/incidents.json', 1, 25, { created_from: from, created_to: to }),
+    getPage('/incidents.json', 1, 25, { updated_from: from, updated_to: to }),
+    ...[2, 3].slice(0, max_pages - 2).map(page => getPage('/incidents.json', page, 25, { created_from: from, created_to: to })),
+  ]);
+  expect(data?.scan).toEqual({ pages_scanned: max_pages, truncated: max_pages === 3 });
+  expect(data?.totals).toMatchObject({ created_in_window: max_pages - 1 });
+});
+
+it('round 2 N5 keeps the newest projection of a repeated ticket and marks the stream incomplete', async () => {
+  const { data, requests } = await call('swsd_ticket_stats', { from: '2026-11-01', to: '2026-11-06' }, url => {
+    if (url.searchParams.has('updated_to')) return json([]);
+    return json([pageNumber(url) === 1 ? incident : { ...incident, state: 'Closed', updated_at: '2026-11-05T00:00:00Z' }], fullPageHeaders);
+  });
+  expect(requests.map(({ url }) => [url.searchParams.has('created_to'), pageNumber(url)])).toEqual([[true, 1], [false, 1], [true, 2]]);
+  expect(data?.scan).toEqual({ pages_scanned: 3, truncated: true });
+  expect(data?.totals).toMatchObject({ total: 1, open: 0 });
+});
+
+it.each([2, 3])('round 2 N5 retains calendar bounds with budget %s', async max_pages => {
+  const { data, requests } = await call('swsd_change_calendar', { kinds: ['change'], max_pages, per_page: 25 }, url => {
+    const page = pageNumber(url);
+    return json([{ change: { id: page, name: 'Change' } }], page === 1 ? threePages : {});
+  });
+  expect(requests.map(decoded)).toEqual([1, 2, 3].slice(0, max_pages).map(page => getPage('/changes.json', page, 25)));
+  expect(data?.scan).toMatchObject({ truncated: max_pages === 2, unscheduled: max_pages });
+});
+
+it.each(['warranty', 'comment', 'attachment'])('round 2 N5 and audit retain the third %s page', async kind => {
+  const warranty = kind === 'warranty';
+  const attachment = kind === 'attachment';
+  const collection = warranty ? `/hardwares/${id}/warranties.json` : `/incidents/${id}/comments.json`;
+  const tool = warranty ? 'swsd_delete_hardware_warranty' : attachment ? 'swsd_get_incident_attachment' : 'swsd_delete_comment';
+  const args = warranty ? { hardware_id: id, warranty_id: 3 } : attachment ? { id } : { incident_id: id, comment_id: 3 };
+  const { data, requests, result } = await call(tool, args, url => {
+    if (url.pathname === path) return json(incident);
+    const page = pageNumber(url);
+    const headers = page === 1 ? threePages : {};
+    return warranty ? json({ warranties: [{ warranty: { id: page, service: 'Cover' } }] }, headers)
+      : json([{ id: page, body: 'Comment' }], headers);
+  });
+  expect(requests.map(decoded)).toEqual([
+    ...(attachment ? [getPage(path, 1, 25, { layout: 'long' })] : []),
+    ...[1, 2, 3].map(page => getPage(collection, page, warranty ? 25 : 100)),
+  ]);
+  expect(result.isError).not.toBe(true);
+  if (!attachment) expect(data?.would_delete).toMatchObject({ id: 3 });
+});
+
+it('round 2 finding 18 rejects an exact warranty-list count with a repeated ID', async () => {
+  const { result, requests } = await call('swsd_list_hardware_warranties', { hardware_id: id }, () =>
+    json({ warranties: [{ id: 1 }, { id: 1 }] }, { 'X-Total-Count': '2' }));
+  expect(requests.map(decoded)).toEqual([getPage(`/hardwares/${id}/warranties.json`, 1, 25)]);
+  expect(result.isError).toBe(true);
+});
+
+it.each([undefined, 'dry-run'] as const)('round 2 N6 preflights solution-link overflow in %s mode', async mode => {
+  const solutions = Array.from({ length: 1_000 }, (_, index) => ({ id: 190000000 + index }));
+  let written = false;
+  const { result, requests } = await call('swsd_link_solution_to_incident', { incident_id: id, solution_id: 190001000 }, (_url, init) => {
+    if (init?.method === 'PUT') written = true;
+    return json({ ...incident, solutions: written ? [...solutions, { id: 190001000 }] : solutions });
+  }, mode);
+  expect(requests.map(decoded)).toEqual([getPage(path, 1, 25, { layout: 'long' })]);
+  expect(result.isError).toBe(true);
+});
+
+it.each([false, true])('round 2 N7 and finding 17 reconcile the restarted custom-field walk with the size-one probe (size header=%s)', async sizeHeader => {
+  const fields = Array.from({ length: 3 }, (_, index) => ({ id: index + 1, name: 'Field ' + (index + 1), type: 'Text', active: true }));
+  const { result, requests } = await call('swsd_describe_custom_fields', {}, url => url.searchParams.get('per_page') === '1'
+    ? json(fields.slice(0, 1), { 'X-Total-Pages': '27', ...(sizeHeader ? { 'X-Per-Page': '1' } : {}) }) : json(fields));
+  expect(requests.map(decoded)).toEqual([getPage('/custom_fields.json', 1, 1), getPage('/custom_fields.json', 1, 100)]);
+  expect(result.isError).toBe(true);
+});
+
+it.each([{ total: 1, sizeHeader: true }, { total: 27, sizeHeader: false }])(
+  'round 3 finding 17 verifies an ambiguous one-field probe ($total fields, size header=$sizeHeader)', async ({ total, sizeHeader }) => {
+    const fields = Array.from({ length: total }, (_, index) => ({ id: index + 1, name: `Field ${index + 1}`, active: true }));
+    const collection = '/custom_fields.json';
+    const { data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+      const size = Number(url.searchParams.get('per_page'));
+      return json(fields.slice(0, size), sizeHeader ? { 'X-Per-Page': String(size) } : undefined);
+    });
+    expect(requests.map(decoded)).toEqual([getPage(collection, 1, 1), getPage(collection, 1, 100)]);
+    expect(data?.pagination).toMatchObject({ total });
+  },
+);
+
+it.each(['complete', 'next link', 'missing probe ID'])('round 3 finding 17 verifies a 2,000-field directory (%s)', async mode => {
+  const collection = '/custom_fields.json';
+  const fields = Array.from({ length: 2_000 }, (_, i) => ({ id: i + 1, name: `Field ${i + 1}`, active: true }));
+  const { result, data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+    if (url.searchParams.get('per_page') === '1') {
+      return json([fields[0]], { 'X-Total-Pages': '2000', 'X-Per-Page': '1' });
+    }
+    const page = pageNumber(url);
+    const rows = fields.slice((page - 1) * 100, page * 100);
+    if (mode === 'missing probe ID' && page === 1) rows[0] = { id: 2001, name: 'Replacement', active: true };
+    return json(rows, mode === 'next link' && page === 20 ? { Link: '<?page=21>; rel="next"' } : undefined);
+  });
+  expect(requests.map(decoded)).toEqual([getPage(collection, 1, 1), ...Array.from({ length: 20 }, (_, i) => getPage(collection, i + 1, 100))]);
+  if (mode === 'complete') expect(data?.pagination).toMatchObject({ total: 2_000 });
+  else expect(result.isError).toBe(true);
+});
+
+it('round 2 N8 refuses an exact local incident total with duplicate IDs', async () => {
+  const { data, requests } = await call('swsd_list_incidents', { origins: ['Portal'] }, () =>
+    json([incident, { ...incident, name: 'Conflicting projection' }], { 'X-Total-Count': '2' }));
+  expect(requests.map(decoded)).toEqual([getPage('/incidents.json', 1, 25)]);
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+  expect(data?.pagination).toMatchObject({ matched_total: null, has_more: true, next_page: 2 });
+});
+
+it('round 2 N9 distinguishes incomplete SLA results from a next page', async () => {
+  const { data, requests } = await call('swsd_sla_risk', { max_results: 5, include_no_due_date: true }, url =>
+    json([incident], pageNumber(url) === 1 ? { 'X-Total-Pages': '2', 'X-Total-Count': '2', 'X-Per-Page': '1' } : {}));
+  expect(requests.map(decoded)).toEqual([1, 2].map(page => getPage('/incidents.json', page, 25,
+    { 'state_is_not[]': ['Resolved', 'Closed'], sort_by: 'due_at', sort_order: 'ASC' })));
+  expect(data?.pagination).toMatchObject({ has_more: false, matched_total: null });
+  expect(data?.scan).toMatchObject({ truncated: true, incomplete: true, unscanned_candidates_remain: false });
+});
+
+it('round 2 N10 preserves the hardware list summary punctuation', async () => {
+  const { result, requests } = await call('swsd_list_hardware_assets', {}, () => json([]));
+  expect(requests[0]?.url.pathname).toBe('/hardwares.json');
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/\(page 1\)\.$/) })]);
+});
+
+const fullPageHeaders = { 'X-Total-Pages': '2', 'X-Total-Count': '2', 'X-Per-Page': '1' };
+const twoPageReads = (path: string, size: number, params = {}) => [1, 2].map(page => getPage(path, page, size, params));
+const twoPageFixtures = [
+  { name: 'swsd_get_incident', args: { id: incident.number },
+    wire: [...twoPageReads('/incidents.json', 25, { query: String(incident.number) }), getPage(path, 1, 25)] },
+  { name: 'swsd_list_incidents', args: { requester_email: email }, wire: [
+    ...twoPageReads('/requesters.json', 100, { email }), getPage('/incidents.json', 1, 25, { 'requested_by[]': '52' }),
+  ] },
+  { name: 'swsd_list_tasks', args: { assignee_email: email }, wire: [
+    ...twoPageReads('/users.json', 100, { email }), getPage('/groups/82.json', 1, 25),
+    getPage('/tasksv2.json', 1, 25, { 'assigned_to[]': '82', layout: 'long' }),
+  ] },
+  { name: 'swsd_list_roles', args: { query: 'desk' }, wire: twoPageReads('/roles.json', 100) },
+  { name: 'swsd_change_calendar', args: { kinds: ['change'] }, wire: twoPageReads('/changes.json', 100) },
+  { name: 'swsd_delete_hardware_warranty', args: { hardware_id: id, warranty_id: 2 }, wire: twoPageReads(`/hardwares/${id}/warranties.json`, 25) },
+  { name: 'swsd_delete_comment', args: { incident_id: id, comment_id: 2 }, wire: twoPageReads(`/incidents/${id}/comments.json`, 100) },
+  { name: 'swsd_get_incident_attachment', args: { id },
+    wire: [getPage(path, 1, 25, { layout: 'long' }), ...twoPageReads(`/incidents/${id}/comments.json`, 100)] },
+  { name: 'swsd_describe_custom_fields', args: {}, wire: [getPage('/custom_fields.json', 1, 1), ...twoPageReads('/custom_fields.json', 100)] },
+  { name: 'swsd_sla_risk', args: { max_results: 3 }, wire: twoPageReads('/incidents.json', 25,
+    { 'state_is_not[]': ['Resolved', 'Closed'], sort_by: 'due_at', sort_order: 'ASC' }) },
+  { name: 'swsd_ticket_stats', args: { from: '2026-11-01', to: '2026-11-06' }, wire: [1, 2].flatMap(page =>
+    ['created', 'updated'].map(key => getPage('/incidents.json', page, 25,
+      { [key + '_from']: '2026-11-01T00:00:00.000Z', [key + '_to']: '2026-11-06T00:00:00.000Z' }))) },
+];
+
+it.each(twoPageFixtures)('legacy wire comparison for well-formed pages in $name', async ({ name, args, wire }) => {
+  const { result, requests } = await call(name, args, url => {
+    const page = pageNumber(url);
+    const row = { ...incident, id: id + page - 2, number: page === 1 ? 303 : incident.number };
+    switch (url.pathname) {
+      case path: return json(incident);
+      case '/groups/82.json': return party(url);
+      case '/requesters.json': return json([{ id: page + 50, email: page === 2 ? email : 'other@example.test' }], fullPageHeaders);
+      case '/users.json': return json([{ id: page, email: page === 2 ? email : 'other@example.test', group_ids: [82] }], fullPageHeaders);
+      case '/tasksv2.json': return json([]);
+      case '/incidents.json': return url.searchParams.has('requested_by[]') ? json([incident]) : json([row], fullPageHeaders);
+      case '/custom_fields.json': {
+        const size = Number(url.searchParams.get('per_page'));
+        const fields = Array.from({ length: 101 }, (_, index) => ({ id: index + 1, name: 'Field', type: 'Text', active: true }));
+        return json(fields.slice((page - 1) * size, page * size),
+          { 'X-Total-Count': '101', 'X-Total-Pages': String(Math.ceil(101 / size)), 'X-Per-Page': String(size) });
+      }
+      default: return json([{ id: page, name: 'Help Desk', body: 'Comment' }], fullPageHeaders);
+    }
+  });
+  expect(requests.map(decoded)).toEqual(wire);
+  expect(result.isError).not.toBe(true);
+});
+
+it.each(['swsd_list_incidents', 'swsd_list_my_incidents', 'swsd_my_queue', 'swsd_sla_risk', 'swsd_ticket_stats'])(
+  '#257 %s sends the queue key and, when supplied, a separate verified personal group', async name => {
+    const args = { assigned_to_group: queue, ...(name === 'swsd_ticket_stats' ? {} : { assignee_email: email }) };
+    const { result, requests } = await call(name, args, url => party(url) ?? json([incident], { 'X-Total-Count': '1' }));
+    const lists = requests.filter(({ url }) => url.pathname === '/incidents.json');
+    expect(lists.length).toBeGreaterThan(0);
+    for (const { url } of lists) {
+      expect(url.searchParams.getAll('assigned_to_group[]')).toEqual(['31']);
+      expect(url.searchParams.getAll('assigned_to[]')).toEqual(name === 'swsd_ticket_stats' ? [] : ['82']);
+    }
+    expect(result.isError).not.toBe(true);
+  });
+
+it('#257 distinguishes an absent user from an unresolved group and never reads incidents', async () => {
+  for (const missing of [true, false]) {
+    const { result, data, requests } = await call('swsd_list_incidents', { page: 9, assignee_email: email }, url => {
+      if (url.pathname === '/users.json' && missing) return json([]);
+      if (url.pathname === '/groups/82.json') return json({}, undefined, 403);
+      return party(url) ?? json([incident]);
+    });
+    expect(requests.some(({ url }) => url.pathname === '/incidents.json')).toBe(false);
+    if (missing) expect(data?.pagination).toMatchObject({ page: 9, total: 0, matched_total: 0 });
+    else expect(result.isError).toBe(true);
+  }
+});
+
+it('#258 pairs upper-only dates and fixes both stats streams', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-06T00:00:00Z'));
+  const respond: Responder = url => {
+    for (const field of ['created', 'updated']) {
+      if (url.searchParams.has(field + '_to') && !url.searchParams.has(field + '_from')) return json({}, undefined, 400);
+    }
+    return json([incident]);
+  };
+  const list = await call('swsd_list_incidents', { created_to: '2026-11-06', updated_to: '2026-11-06' }, respond);
+  expect(list.requests[0]?.url.searchParams.get('created_from')).toBe('1970-01-01');
+  expect(list.requests[0]?.url.searchParams.get('updated_from')).toBe('1970-01-01');
+  expect(list.result.isError).not.toBe(true);
+  const stats = await call('swsd_ticket_stats', {}, respond);
+  expect(stats.result.isError).not.toBe(true);
+  expect(stats.requests[1]?.url.searchParams.get('updated_from')).toBe('2026-10-30T00:00:00.000Z');
+});
+
+it('#258 widens a day alias upstream and uses the exact UTC midnight locally', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-05T01:02:00Z'));
+  const { data, requests } = await call('swsd_list_incidents', { updated_within: '1d' },
+    () => json([{ ...incident, id: id + 1, updated_at: '2026-11-03T23:59:59Z' }, incident]));
+  expect(requests[0]?.url.searchParams.get('updated_from')).toBe('2026-11-03');
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it.each([['groups', 'group'], ['roles', 'role'], ['categories', 'category']])(
+  '#259 searches every %s page and pages the match set', async (plural, singular) => {
+    const { data, requests } = await call('swsd_list_' + plural, { query: 'desk', per_page: 1, page: 2 }, url => {
+      const number = Number(url.searchParams.get('page'));
+      return json([{ [singular]: { id: number, name: number === 1 ? 'Help Desk' : 'Service DESK' } }],
+        { 'X-Per-Page': '1', 'X-Total-Pages': '2', 'X-Total-Count': '2' });
+    });
+    expect(requests.map(({ url }) => url.searchParams.toString())).toEqual(['page=1&per_page=100', 'page=2&per_page=100']);
+    expect(data?.[plural]).toEqual([expect.objectContaining({ name: 'Service DESK' })]);
+    expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, total: 2, has_more: false });
+  });
+
+it('#259 uses the server user query and scopes locally filtered counts', async () => {
+  const { data, requests } = await call('swsd_list_users', { query: 'operator', available_for_assignment_only: true },
+    () => json([{ id: 54, name: 'Operator', email }], { 'X-Total-Count': '100' }));
+  expect(requests[0]?.url.searchParams.get('query')).toBe('operator');
+  expect(data?.pagination).toMatchObject({ total_scope: 'upstream', matched_total: null });
+});
+
+it('#260 scopes search before matching a candidate page', async () => {
+  const expectedQuery = [['state[]', 'Assigned'], ['page', '2'], ['per_page', '25']];
+  const { data, requests } = await call('swsd_list_incidents', { query: 'China', states: ['Assigned'], page: 2 }, url =>
+    JSON.stringify([...url.searchParams]) === JSON.stringify(expectedQuery)
+      ? json([incident], { 'X-Total-Count': '60' })
+      : json([{ ...incident, state: 'Closed', description: 'Other topic' }]));
+  expect([...requests[0]!.url.searchParams]).toEqual(expectedQuery);
+  expect(data?.incidents).toEqual([expect.objectContaining({ state: 'Assigned' })]);
+  expect(data?.pagination).toMatchObject({ total: 60, total_scope: 'upstream', matched_total: null, next_page: 3 });
+});
+
+it('#261 sends the uppercase native AND and echoes the requested mode', async () => {
+  const { data, requests } = await call('swsd_list_incidents', { query: '"adobe" or china', query_match: 'all' }, () => json([]));
+  expect(requests[0]?.url.searchParams.get('query')).toBe('adobe AND china');
+  expect(data?.applied_filters).toMatchObject({ query: '"adobe" or china', query_match: 'all' });
+});
+
+it('#262 projects compact fields and matches typed raw row predicates', async () => {
+  const scoped = { ...incident, assignee: null, custom_fields_values: [{ name: 'Flag', value: false }] };
+  const { data, requests } = await call('swsd_list_incidents', {
+    created_by_email: email, unassigned: true, subcategories: ['applications'], origins: ['PORTAL'],
+    custom_field: { name: 'flag', value: false }, query: 'adobe china', query_match: 'all',
+  }, url => party(url) ?? json([scoped, { ...scoped, id: id + 1, assignee: undefined }]));
+  expect(requests.at(-1)?.url.searchParams.getAll('created_by[]')).toEqual(['52']);
+  expect(data?.incidents).toEqual([expect.objectContaining({
+    id, group: 'Help Desk', created_by_email: email, origin: 'Portal', subcategory: 'Applications',
+  })]);
+});
+
+it('#262 discovers cross-ticket tasks and projects their long-layout parent', async () => {
+  const expectedQuery = [['assigned_to[]', '82'], ['state[]', 'Assigned'], ['layout', 'long'], ['page', '1'], ['per_page', '25']];
+  const { data, requests } = await call('swsd_list_tasks', { assignee_email: email, states: ['Assigned'] }, url => {
+    const identity = party(url);
+    if (identity) return identity;
+    const scoped = JSON.stringify([...url.searchParams]) === JSON.stringify(expectedQuery);
+    return json([{ id: 14, name: 'Check', state: scoped ? 'Assigned' : 'Closed', assignee: { email }, parent: { incident } }]);
+  });
+  expect(requests.at(-1)?.url.pathname).toBe('/tasksv2.json');
+  expect([...requests.at(-1)!.url.searchParams]).toEqual(expectedQuery);
+  expect(data?.tasks).toEqual([expect.objectContaining({ parent: { type: 'incident', id, number: 304, name: 'Adobe request' } })]);
+});
+
+it('#262 searches hardware with the literal prefix and accepts its documented wrapper', async () => {
+  const { data, requests } = await call('swsd_list_hardware_assets', { query: 'Think*' }, () => json([{ hardware: { id: 18, name: 'ThinkPad' } }]));
+  expect(requests[0]?.url.searchParams.get('query')).toBe('Think*');
+  expect(data).toEqual(expect.objectContaining({ hardware_assets: [expect.objectContaining({ id: 18 })] }));
+});
+
+const statelessLists = [
+  { tool: 'swsd_list_incidents', key: 'incidents', endpoint: '/incidents.json',
+    args: { assigned_to_group: queue, states: ['Assigned'], query: 'onlyfinal specialterm', query_match: 'all' },
+    wire: { 'assigned_to_group[]': String(queue), 'state[]': 'Assigned' },
+    row: (id: number, name: string) => ({ ...incident, id, name }) },
+  { tool: 'swsd_list_users', key: 'users', endpoint: '/users.json',
+    args: { query: 'operator', available_for_assignment_only: true }, wire: { query: 'operator' },
+    row: (id: number, name: string, final: boolean) => ({ user: { id, name, email, available_for_assignment: final } }) },
+  { tool: 'swsd_list_tasks', key: 'tasks', endpoint: '/tasksv2.json', args: { assignee_email: email, states: ['Assigned'] },
+    wire: { 'assigned_to[]': String(personalGroup), 'state[]': 'Assigned', layout: 'long' },
+    row: (id: number, name: string) => ({ id, name, state: 'Assigned', assignee: { email, is_user: true }, parent: { incident } }) },
+  { tool: 'swsd_list_hardware_assets', key: 'hardware_assets', endpoint: '/hardwares.json',
+    args: { query: 'Device*' }, wire: { query: 'Device*' },
+    row: (id: number, name: string) => ({ hardware: { id, name } }) },
+];
+
+it.each([
+  { page: 1, explicit: false, visited: [1, 2] },
+  { page: 2, explicit: false, visited: [2, 3] },
+  { page: 2, explicit: true, visited: [2] },
+])('stops the size-one SLA walk from page $page with explicit bounds=$explicit', async ({ page, explicit, visited }) => {
+  const { result, data, requests } = await call('swsd_sla_risk', { page, per_page: 1, max_results: 100 }, url =>
+    json(pageNumber(url) <= 2 ? [{ ...incident, id: id + pageNumber(url) }] : [],
+      { 'X-Total-Count': '2', 'X-Per-Page': '1', ...(explicit ? { 'X-Total-Pages': '2' } : {}) }));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual(visited);
+  expect(data?.pagination).toMatchObject({ page: visited.at(-1), has_more: false });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+  expect(data?.scan).toMatchObject({
+    pages_scanned: visited.length, earlier_pages_excluded: page > 1, unscanned_candidates_remain: false, incomplete: false,
+  });
+});
+
+it('round 5 flags a bounded SLA walk cut off at the input limit', async () => {
+  const { result, data, requests } = await call('swsd_sla_risk', { page: 9999, per_page: 1, max_results: 100 }, url =>
+    json([{ ...incident, id: id + pageNumber(url) }], { 'X-Total-Count': '10001', 'X-Per-Page': '1' }));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([9999, 10_000]);
+  expect(data?.pagination).toMatchObject({ page: 10_000, has_more: false, page_limit_reached: true });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+  expect(data?.scan).toMatchObject({ pages_scanned: 2, unscanned_candidates_remain: true, incomplete: false, truncated: true });
+});
+
+it.each(statelessLists.flatMap(list => [false, true].map(explicit => ({ ...list, explicit }))))(
+  '$tool resolves a full size-one page two with explicit bounds=$explicit', async ({ tool, endpoint, args, row, explicit }) => {
+    const { result, data, requests } = await call(tool, { ...args, page: 2, per_page: 100 }, url =>
+      url.pathname === endpoint ? json([row(id, 'Device operator onlyfinal specialterm', true)],
+        { 'X-Total-Count': '2', 'X-Per-Page': '1', ...(explicit ? { 'X-Total-Pages': '2' } : {}) }) : party(url));
+    expect(result.isError).not.toBe(true);
+    expect(requests.filter(({ url }) => url.pathname === endpoint).map(({ url }) => pageNumber(url))).toEqual([2]);
+    expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, has_more: !explicit });
+    expect(PaginationOutput.parse(data?.pagination).next_page).toBe(explicit ? undefined : 3);
+  },
+);
+
+it.each([
+  { total: '10000', bounds: { 'X-Total-Pages': '10000' }, remaining: false },
+  { total: '10000', bounds: {}, remaining: true },
+  { total: '10001', bounds: {}, remaining: true },
+])('returns valid incident pagination at the input limit (total=$total, bounds=$bounds)', async ({ total, bounds, remaining }) => {
+  const { result, data, requests } = await call('swsd_list_incidents', { page: 10_000, per_page: 1 }, () =>
+    json([incident], { 'X-Total-Count': total, 'X-Per-Page': '1', ...bounds } as HeadersInit));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(decoded)).toEqual([getPage('/incidents.json', 10_000, 1)]);
+  expect(data?.pagination).toMatchObject({ page: 10_000, has_more: false });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+  if (remaining) expect(data?.pagination).toHaveProperty('page_limit_reached', true);
+  else expect(data?.pagination).not.toHaveProperty('page_limit_reached');
+  expect(data?.scan).toMatchObject({ unscanned_candidates_remain: remaining });
+});
+
+const iteratorCases = [
+  { scenario: 'short middle page', pageSizes: [25, 24, 1], per_page: 25, explicitPages: [1, 3], visitedPages: [1, 2, 3] },
+  { scenario: 'cap without size header', pageSizes: [25, 25, 1], per_page: 100, explicitPages: [], visitedPages: [1, 2, 3, 4] },
+  { scenario: 'ragged four pages', pageSizes: [25, 24, 25, 1], per_page: 25, explicitPages: [1, 2], visitedPages: [1, 2, 3, 4] },
+];
+
+it.each(statelessLists.flatMap(list => iteratorCases.map(testCase => ({ ...list, ...testCase }))))(
+  'follows $tool next_page to the final match with $scenario',
+  async ({ tool, key, endpoint, args, wire, row, pageSizes, per_page, explicitPages, visitedPages }) => {
+    const total = pageSizes.reduce((sum, size) => sum + size, 0);
+    const targetId = id + total;
+    const respond: Responder = url => {
+      if (url.pathname !== endpoint) return party(url);
+      const page = pageNumber(url);
+      const offset = pageSizes.slice(0, page - 1).reduce((sum, size) => sum + size, 0);
+      const headers: Record<string, string> = { 'X-Total-Count': String(total) };
+      if (explicitPages.length > 0) {
+        headers['X-Per-Page'] = '25';
+        if (explicitPages.includes(page)) headers['X-Total-Pages'] = String(pageSizes.length);
+      }
+      return json(Array.from({ length: pageSizes[page - 1] ?? 0 }, (_, index) => {
+        const rowId = id + offset + index + 1;
+        return row(rowId, rowId === targetId ? 'Device operator onlyfinal specialterm' : 'Device operator', rowId === targetId);
+      }), headers);
+    };
+
+    const visited: number[] = [];
+    const foundOn: number[] = [];
+    let page = 1;
+    for (;;) {
+      const { result, data, requests } = await call(tool, { ...args, page, per_page }, respond);
+      expect(result.isError).not.toBe(true);
+      expect(requests.filter(request => request.url.pathname === endpoint).map(decoded))
+        .toEqual([getPage(endpoint, page, per_page, wire)]);
+      const pagination = data?.pagination as { has_more: boolean; next_page?: number; matched_total?: number | null };
+      visited.push(page);
+      if ((data?.[key] as { id: number }[]).some(item => item.id === targetId)) foundOn.push(page);
+      if (key === 'incidents' || key === 'users') expect(pagination.matched_total).toBeNull();
+      if (key !== 'hardware_assets') expect(data?.scan).toMatchObject({ unscanned_candidates_remain: pagination.has_more });
+      if (!pagination.has_more) {
+        expect(pagination.next_page).toBeUndefined();
+        break;
+      }
+      expect(page).toBeLessThan(visitedPages.length);
+      expect(pagination.next_page).toBe(page + 1);
+      page = pagination.next_page!;
+    }
+    expect(visited).toEqual(visitedPages);
+    expect(foundOn).toEqual([pageSizes.length]);
+  },
+);
+
+it('#262 previews create and queue-only assign with documented names', async () => {
+  const created = await call('swsd_create_incident', {
+    name: 'New ticket', group_name: 'Service Desk', category_name: 'IT', subcategory_name: 'Laptop', cc: [email],
+  }, () => undefined, 'dry-run');
+  const assigned = await call('swsd_assign_incident', { id, group_name: '' }, () => undefined, 'dry-run');
+  expect(created.data?.request).toMatchObject({ body: { incident: {
+    group_assignee: { name: 'Service Desk' }, category: { name: 'IT' }, subcategory: { name: 'Laptop' }, cc: [email],
+  } } });
+  expect(assigned.data?.request).toMatchObject({ body: { incident: { group_assignee: { name: '' } } } });
+});
+
+it('#262 conserves and replaces CC with normalized addresses', async () => {
+  const { data, requests } = await call('swsd_update_incident', {
+    id, requester_email: email, cc: ['added@example.test'], cc_remove: ['remove@example.test'],
+  }, () => json({ ...incident, cc: ['Operator <OPERATOR@example.test>', 'remove@example.test'] }), 'dry-run');
+  expect(requests.map(({ url }) => url.pathname)).toEqual([path]);
+  expect(data?.request).toMatchObject({ body: { incident: {
+    requester: { email }, cc: ['OPERATOR@example.test', 'added@example.test'],
+  } } });
+});
+
+it('#262 merges record numbers by hydrating links, never using internal IDs as numbers', async () => {
+  const { data } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [26] }, url => {
+    if (url.pathname === path) return json({ ...incident, changes: [{ id: 183000777, href: '/untrusted' }] });
+    if (url.pathname === '/changes/183000777.json') return json({ change: { id: 183000777, number: 23 } });
+  }, 'dry-run');
+  expect(data?.request).toMatchObject({ body: { incident: { changes: [{ number: 23 }, { number: 26 }] } } });
+});
+
+it('rejects an unknown existing solution collection and performs no write', async () => {
+  const { result, requests } = await call('swsd_link_solution_to_incident', { incident_id: id, solution_id: 180000009 },
+    () => json(incident));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+});
+
+it('uses effective pagination and classifies SLA risk before rounding', () => {
+  const headers = new Headers({ 'X-Per-Page': '25', 'X-Total-Pages': '3' });
+  expect(extractPagination(headers, 1, 100, 25)).toMatchObject({ per_page: 25, has_more: true, next_page: 2 });
+  expect(computeSlaRisk('2026-11-05T00:00:00Z', [], 24, new Date('2026-11-05T00:00:00.001Z')).risk).toBe('breached');
+});
+
+it('#259 fails a directory search with over 2,000 candidates', async () => {
+  const { result, requests } = await call('swsd_list_groups', { query: 'desk' }, () =>
+    json([{ id: 31, name: 'Help Desk' }], { 'X-Total-Count': '2001' }));
+  expect(result.isError).toBe(true);
+  expect(requests).toHaveLength(1);
+});
+
+it('keeps empty problem filters and blank text out of the request and count scope', async () => {
+  const { data, requests } = await call('swsd_list_problems', { state: [], priority: [], state_is_not: [], query: '   ' },
+    () => json([], { 'X-Total-Count': '0' }));
+  expect(requests[0]?.url.searchParams.has('query')).toBe(false);
+  expect(data?.applied_filters).toEqual({});
+  expect(data?.pagination).toMatchObject({ total_scope: 'tenant' });
+});
+
+it('forwards long layout and reads the documented other_asset envelope', async () => {
+  const { data, requests } = await call('swsd_list_other_assets', { detail_level: 'long' },
+    () => json([{ other_asset: { id: 45, name: 'Test asset' } }]));
+  expect(requests[0]?.url.searchParams.get('layout')).toBe('long');
+  expect(data?.other_assets).toEqual([expect.objectContaining({ id: 45 })]);
+});
+
+it('#262 detects an ignored queue edit even when SWSD sends a successful response', async () => {
+  const { result, requests } = await call('swsd_assign_incident', { id, group_name: 'Other Queue' }, () => json(incident));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['PUT', 'GET']);
+});
+
+it('#262 validates category and CC conflicts before any calls', async () => {
+  const wrongCategory = await call('swsd_create_incident', { name: 'New', subcategory_name: 'Laptop' }, () => json(incident));
+  expect(wrongCategory.result.isError).toBe(true);
+  expect(wrongCategory.requests).toHaveLength(0);
+  const overlap = await call('swsd_update_incident', { id, cc: [email], cc_remove: [email.toUpperCase()] }, () => json(incident));
+  expect(overlap.result.isError).toBe(true);
+  expect(overlap.requests).toHaveLength(0);
+});
+
+it('resolves an exact incident display number on a later page', async () => {
+  const { result, requests } = await call('swsd_get_incident', { id: incident.number }, url => {
+    if (url.pathname === path) return json(incident);
+    return url.searchParams.get('page') === '1'
+      ? json([{ ...incident, id: id + 1, number: 402, name: 'Mentions 304' }], { 'X-Total-Pages': '2' })
+      : json([incident], { 'X-Total-Pages': '2' });
+  });
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual(['/incidents.json', '/incidents.json', path]);
+});
+
+it('refuses an ambiguous display number before any write', async () => {
+  const { result, requests } = await call('swsd_assign_incident', { id: incident.number, group_name: 'Other queue' }, url => {
+    if (url.pathname === '/incidents.json') return url.searchParams.get('page') === '1'
+      ? json([incident], { 'X-Total-Pages': '2' }) : json([{ ...incident, id: id + 1 }], { 'X-Total-Pages': '2' });
+    return json({ ...incident, group_assignee: { name: 'Other queue' } });
+  });
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET']);
+});
+
+it.each([
+  ['swsd_list_incident_tasks', { incident_id: id }, '/incidents/180000007/tasks.json'],
+  ['swsd_list_record_tasks', { record_type: 'problems', record_id: id }, '/problems/180000007/tasks.json'],
+  ['swsd_list_hardware_warranties', { hardware_id: id }, '/hardwares/180000007/warranties.json'],
+])('exposes response paging for %s', async (tool, args, collection) => {
+  const { data, requests } = await call(tool as string, { ...args as Record<string, unknown>, page: 2, per_page: 1 },
+    () => json([{ id: 34, name: 'Sanitized row', state: 'New' }], { 'X-Total-Pages': '3' }));
+  expect(requests[0]?.url).toMatchObject({ pathname: collection, search: '?page=2&per_page=1' });
+  expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, next_page: 3, has_more: true });
+});
+
+it('finds a hardware warranty preview on the indicated next page', async () => {
+  const { result, data, requests } = await call('swsd_delete_hardware_warranty', { hardware_id: id, warranty_id: 34 }, url =>
+    url.searchParams.get('page') === '1'
+      ? json([{ warranty: { id: 33, service: 'Different warranty' } }], { 'X-Total-Pages': '2' })
+      : json([{ warranty: { id: 34, service: 'Sanitized warranty' } }], { 'X-Total-Pages': '2' }));
+  expect(result.isError).not.toBe(true);
+  expect(data?.would_delete).toMatchObject({ id: 34 });
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET']);
+});
+
+it('does not let an unreadable stats duplicate replace a valid timestamp', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-06T00:00:00Z'));
+  const { data } = await call('swsd_ticket_stats', {}, url => json([
+    url.searchParams.has('updated_to')
+      ? { ...incident, updated_at: 'invalid', created_at: 'invalid', state: 'Closed' }
+      : incident,
+  ]));
+  expect(data?.totals).toMatchObject({ total: 1, open: 1 });
+});
+
+it('shows an existing SLA violation in the queue before the due time', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-04T00:00:00Z'));
+  const { data } = await call('swsd_my_queue', { assigned_to_group: queue },
+    () => json([{ ...incident, sla_violations: [{ name: 'First response', violation_type: 'response' }] }]));
+  expect(data?.incidents).toEqual([expect.objectContaining({ risk: 'breached' })]);
+});
+
+it.each([
+  ['swsd_list_changes', 'change', 'changes'], ['swsd_list_releases', 'release', 'releases'],
+  ['swsd_list_mobile_devices', 'mobile', 'mobile_devices'], ['swsd_list_printers', 'printer', 'printers'],
+  ['swsd_list_software_assets', 'software', 'software_assets'],
+  ['swsd_list_configuration_items', 'configuration_item', 'configuration_items'],
+  ['swsd_list_contracts', 'contract', 'contracts'], ['swsd_list_purchase_orders', 'purchase_order', 'purchase_orders'],
+  ['swsd_list_vendors', 'vendor', 'vendors'], ['swsd_list_problems', 'problem', 'problems'],
+  ['swsd_search_solutions', 'solution', 'solutions'], ['swsd_list_catalog_items', 'catalog_item', 'items'],
+])('reads the documented envelope in %s alongside existing flat rows', async (tool, key, output) => {
+  const { data } = await call(tool, tool === 'swsd_search_solutions' ? { query: 'test' } : {},
+    () => json([{ [key]: { id: 34, name: 'Wrapped row' } }, { id: 35, name: 'Flat row' }]));
+  expect(data?.[output]).toEqual([expect.objectContaining({ id: 34 }), expect.objectContaining({ id: 35 })]);
+});
+
+it('visits explicit custom-field continuation pages before reporting an exact total', async () => {
+  const { data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+    const page = Number(url.searchParams.get('page'));
+    return json([{ id: page, name: 'Custom field ' + String(page), type: 'Text', active: true }],
+      { 'X-Total-Pages': '2' });
+  });
+  expect(requests.map(({ url }) => url.searchParams.get('page'))).toEqual(['1', '1', '2']);
+  expect(data?.pagination).toMatchObject({ total: 2 });
+});
+
+it('reports a partial calendar when SWSD advertises a gap in continuation', async () => {
+  const { data, requests } = await call('swsd_change_calendar', { kinds: ['change'] }, () =>
+    json([{ id: 25, name: 'Change without schedule' }],
+      { Link: '</changes.json?page=3>; rel="next"' }));
+  expect(requests).toHaveLength(1);
+  expect(data?.scan).toMatchObject({ truncated: true, pages_fetched: { change: 1 } });
+});
+
+it('reports a truncated stats scan instead of skipping a missing date-stream page', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-06T00:00:00Z'));
+  const { data, requests } = await call('swsd_ticket_stats', {}, url =>
+    json([incident], url.searchParams.has('created_from')
+      ? { Link: '</incidents.json?page=3>; rel="next"' } : undefined));
+  expect(requests).toHaveLength(2);
+  expect(data?.scan).toMatchObject({ pages_scanned: 2, truncated: true });
+});
+
+it('#257 rejects an ignored assignment before scoped text could hide the contradictory row', async () => {
+  const { result, data } = await call('swsd_list_incidents', { assigned_to_group: queue, query: 'Adobe' }, url =>
+    party(url) ?? json([incident, { ...incident, id: id + 1, name: 'Unrelated', group_assignee: { id: queue + 1 } }]));
+  expect(result.isError).toBe(true);
+  expect(data).toBeUndefined();
+});
+
+it('#259 rejects a repeated directory page before calling the matches exact', async () => {
+  const { result, data, requests } = await call('swsd_list_groups', { query: 'desk' },
+    () => json([{ id: queue, name: 'Help Desk' }], { 'X-Total-Pages': '2', 'X-Per-Page': '1' }));
+  expect(result.isError).toBe(true);
+  expect(data).toBeUndefined();
+  expect(requests).toHaveLength(2);
+});
+
+it('#259 uses only exact email on the wire when user query and email are combined', async () => {
+  const { data, requests } = await call('swsd_list_users', { query: 'OPER', email }, () =>
+    json([{ user: { id: 54, name: 'Operator', email } }], { 'X-Total-Count': '1' }));
+  expect(requests[0]?.url.searchParams.get('email')).toBe(email);
+  expect(requests[0]?.url.searchParams.has('query')).toBe(false);
+  expect(data?.pagination).toMatchObject({ total_scope: 'upstream', matched_total: 1 });
+});
+
+it('#261 applies any and all to raw scoped fields and preserves empty-page continuation', async () => {
+  const rows = [incident,
+    { ...incident, id: id + 1, number: 405, name: 'Unrelated', description: '<p>Elsewhere</p>' }];
+  for (const query_match of ['any', 'all']) {
+    const { data, requests } = await call('swsd_list_incidents', {
+      states: ['Assigned'], query: 'adobe 405', query_match, page: 2,
+    }, () => json(rows, { 'X-Total-Pages': '3', 'X-Total-Count': '6', 'X-Per-Page': '2' }));
+    expect(requests[0]?.url.searchParams.has('query')).toBe(false);
+    expect(data?.incidents).toHaveLength(query_match === 'any' ? 2 : 0);
+    expect(data?.pagination).toMatchObject({ matched_total: null, next_page: 3 });
+    expect(data?.scan).toMatchObject({ candidates_scanned: 2, client_filter_applied: true });
+  }
+  const blank = await call('swsd_list_incidents', { query: '', query_match: 'all' }, () => json([]));
+  expect(blank.requests[0]?.url.searchParams.has('query')).toBe(false);
+  expect(blank.data?.applied_filters).toEqual({});
+  const operatorOnly = await call('swsd_list_incidents', { query: '"AND" or', query_match: 'all' }, () => json([]));
+  expect(operatorOnly.result.isError).toBe(true);
+  expect(operatorOnly.requests).toHaveLength(0);
+});
+
+it.each([
+  ['swsd_create_incident', { name: 'New', group_name: 'Help Desk' }],
+  ['swsd_update_incident', { id: 304, cc: [email] }],
+  ['swsd_assign_incident', { id: 304, group_name: 'Help Desk' }],
+  ['swsd_link_records_to_incident', { incident_id: 304, problem_number: 11 }],
+  ['swsd_link_solution_to_incident', { incident_id: 304, solution_id: 26 }],
+])('#262 blocks %s before any dependency call in disabled mode', async (name, args) => {
+  const { result, requests } = await call(name as string, args as Record<string, unknown>, () => json(incident), 'disabled');
+  expect(result.isError).toBe(true);
+  expect(requests).toHaveLength(0);
+});
+
+it('#262 sends a single full CC replacement and verifies an incomplete PUT response by reading back', async () => {
+  let cc = ['Name <operator@example.test>', 'remove@example.test'];
+  const { result, data, requests } = await call('swsd_update_incident', {
+    id, cc: ['added@example.test'], cc_remove: ['remove@example.test'],
+  }, (_url, init) => {
+    if (init?.method === 'PUT') {
+      cc = JSON.parse(String(init.body)).incident.cc;
+      return json({ id });
+    }
+    return json({ ...incident, cc });
+  });
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET', 'PUT', 'GET']);
+  expect(cc).toEqual([email, 'added@example.test']);
+  expect(data?.changed_fields).toEqual(['cc']);
+});
+
+it('#262 cancels a CC edit if the snapshot drifts and keeps other fields out of the wire', async () => {
+  let reads = 0;
+  const { result, requests } = await call('swsd_update_incident', { id, cc: [email], name: 'New title' },
+    () => json({ ...incident, cc: reads++ ? ['external@example.test'] : [] }));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET']);
+});
+
+it('#262 refuses a problem swap, self-link, and unknown asset type before any mutation', async () => {
+  for (const [args, prior] of [
+    [{ problem_number: 18 }, { problems: [{ number: 17 }] }],
+    [{ related_incident_numbers: [304] }, { incidents: [] }],
+    [{ hardware_ids: [22] }, { assets: [{ id: 12, href: '/mobiles/12' }] }],
+  ] as const) {
+    const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, ...args },
+      () => json({ ...incident, ...prior }));
+    expect(result.isError).toBe(true);
+    expect(requests.map(({ method }) => method)).toEqual(['GET']);
+  }
+});
+
+it('#262 merges, verifies, and reports exactly the changed link sets', async () => {
+  const existing = { changes: [{ number: 23 }], assets: [{ id: 12, href: '/hardwares/12' }], problems: [{ number: 17 }] };
+  const { result, data, requests } = await call('swsd_link_records_to_incident',
+    { incident_id: id, change_numbers: [23, 26, 26], hardware_ids: [22], problem_number: 17 },
+    (_url, init) => init?.method === 'PUT' ? json({
+      ...incident, ...existing, changes: [...existing.changes, { number: 26 }],
+      assets: [...existing.assets, { id: 22, href: '/hardwares/22' }],
+    }) : json({ ...incident, ...existing }));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET', 'PUT']);
+  expect(JSON.parse(String(requests.at(-1)?.body))).toEqual({ incident: {
+    changes: [{ number: 23 }, { number: 26 }], assets: [{ id: 12 }, { id: 22 }],
+  } });
+  expect(data).toMatchObject({ added: { change_numbers: [26], hardware_ids: [22] },
+    already_linked: { change_numbers: [23], problem_number: [17] } });
+});
+
+it('#262 skips the link mutation when all requested records are linked', async () => {
+  const { result, data, requests } = await call('swsd_link_records_to_incident',
+    { incident_id: id, change_numbers: [23] }, () => json({ ...incident, changes: [{ number: 23 }] }));
+  expect(result.isError).not.toBe(true);
+  expect(data).toMatchObject({ added: { change_numbers: [] }, already_linked: { change_numbers: [23] } });
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+});
+
+it('#262 serializes overlapping CC merges for one authenticated incident', async () => {
+  let cc = [email];
+  const { result, concurrent, requests } = await call('swsd_update_incident', {
+    id, cc: ['first@example.test'],
+  }, (_url, init) => {
+    if (init?.method === 'PUT') cc = JSON.parse(String(init.body)).incident.cc;
+    return json({ ...incident, cc });
+  }, undefined, { id, cc: ['second@example.test'] });
+  expect(result.isError).not.toBe(true);
+  expect(concurrent?.isError).not.toBe(true);
+  expect(new Set(cc)).toEqual(new Set([email, 'first@example.test', 'second@example.test']));
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET', 'PUT', 'GET', 'GET', 'PUT']);
+});
+
+it('#260 matches visible text from HTML while excluding tags and scripts', async () => {
+  const { data } = await call('swsd_list_incidents', { states: ['Assigned'], query: 'R&D portal', query_match: 'all' },
+    () => json([
+      { ...incident, description: '<p>R&amp;D&#32;Portal</p>' },
+      { ...incident, id: id + 1, description: '<p title="R&amp;D">Portal</p>' },
+      { ...incident, id: id + 2, description: '<p>R&amp;D</p><script>Portal</script>' },
+    ]));
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it.each([
+  'first@example.test, Second <second@example.test>',
+  'Second <second@example.test> trailing',
+])('review 1 refuses an ambiguous CC entry before writing any fields (%s)', async cc => {
+  const { result, requests } = await call('swsd_update_incident', { id, name: 'Edited', cc: ['new@example.test'] },
+    (_url, init) => json({ ...incident, cc: init?.method === 'PUT' ? JSON.parse(String(init.body)).incident.cc : [cc] }));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+});
+
+it('review 1 preserves a mailbox with a quoted name containing a comma', async () => {
+  const { data } = await call('swsd_update_incident', { id, cc: ['new@example.test'] },
+    () => json({ ...incident, cc: ['"Second, \\"Sam\\"" <second@example.test>'] }), 'dry-run');
+  expect(data?.request).toMatchObject({ body: { incident: { cc: ['second@example.test', 'new@example.test'] } } });
+});
+
+it.each([
+  [[{ id: 45, number: 12 }, { id: 46 }], 12],
+  [[{ id: 45, number: 12 }, { id: 45 }], 13],
+])('review 2 rejects conflicting relation identities including hydrated links (%j)', async (changes, hydratedNumber) => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [15] }, (url, init) => {
+    if (url.pathname.startsWith('/changes/')) {
+      return json({ change: { id: Number(url.pathname.match(/\d+/)?.[0]), number: hydratedNumber } });
+    }
+    return json({ ...incident, changes: init?.method === 'PUT' ? JSON.parse(String(init.body)).incident.changes : changes });
+  });
+  expect(result.isError).toBe(true);
+  expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+});
+
+it('review 2 accepts identical links and keeps their association during verification', async () => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [15] },
+    (_url, init) => json({ ...incident, changes: init?.method === 'PUT'
+      ? [{ id: 45, number: 12 }, { id: 46, number: 15 }]
+      : [{ id: 45, number: 12 }, { id: 45, number: 12 }] }));
+  expect(result.isError).not.toBe(true);
+  expect(JSON.parse(String(requests.at(-1)?.body))).toEqual({ incident: { changes: [{ number: 12 }, { number: 15 }] } });
+});
+
+it.each([
+  [[], ['Closed', 'Resolved']], [['New', 'Assigned'], []], [['New'], ['Closed']], [[], []],
+])('review 3 sends and echoes both problem state filters independently (%j, %j)', async (state, state_is_not) => {
+  const { data, requests } = await call('swsd_list_problems', { state, state_is_not }, url => json(
+    url.searchParams.getAll('state_is_not[]').includes('Closed') ? [] : [{ id, name: 'Problem', state: 'Closed' }],
+  ));
+  expect(requests[0]?.url.searchParams.getAll('state[]')).toEqual(state);
+  expect(requests[0]?.url.searchParams.getAll('state_is_not[]')).toEqual(state_is_not);
+  expect(data?.applied_filters).toEqual({ ...(state.length && { state }), ...(state_is_not.length && { state_is_not }) });
+});
+
+it.each([
+  ['swsd_list_incidents', false], ['swsd_list_my_incidents', true], ['swsd_my_queue', true],
+  ['swsd_sla_risk', false], ['swsd_list_tasks', false],
+])('review 4 normalizes and deduplicates mixed user group IDs through %s', async (name, byId) => {
+  const { result, requests } = await call(name, byId ? {} : { assignee_email: email }, url => {
+    if (url.pathname === '/users/54.json' || url.pathname === '/users.json') {
+      const user = { id: 54, email, group_ids: ['82', 82] };
+      return url.pathname === '/users.json' ? json([{ user }]) : json({ user });
+    }
+    return party(url) ?? json([]);
+  });
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual([
+    byId ? '/users/54.json' : '/users.json', '/groups/82.json', name === 'swsd_list_tasks' ? '/tasksv2.json' : '/incidents.json',
+  ]);
+  expect(requests.at(-1)?.url.searchParams.getAll('assigned_to[]')).toEqual(['82']);
+});
+
+it.each(['created_by_email', 'requester_email'])('review 5 rejects an incomplete %s lookup instead of returning zero', async key => {
+  const { result, requests } = await call('swsd_list_incidents', { [key]: email }, () => json([], { 'X-Total-Count': '1' }));
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual(['/requesters.json']);
+});
+
+it('review 5 distinguishes a completed unknown lookup from a lost requester page', async () => {
+  const unknown = await call('swsd_list_incidents', { requester_email: email }, () => json([]));
+  expect(unknown.data?.pagination).toMatchObject({ matched_total: 0 });
+  const incomplete = await call('swsd_list_incidents', { requester_email: email }, url =>
+    url.searchParams.get('page') === '1'
+      ? json([{ id: 52, description: email }], { 'X-Total-Pages': '3' })
+      : json([]));
+  expect(incomplete.result.isError).toBe(true);
+  expect(incomplete.requests.map(({ url }) => url.pathname)).toEqual(['/requesters.json', '/requesters.json']);
+});
+
+it.each([{ rows: [] }, { rows: [{ id: 55, email, group_ids: [82] }] }])(
+  'review 5 fails authenticated fallback with missing or conflicting user ($rows)', async ({ rows }) => {
+  const { result, requests } = await call('swsd_list_my_incidents', {}, url => {
+    if (url.pathname === '/users/54.json') return json({ user: { id: 54, email } });
+    if (url.pathname === '/users.json') return json(rows);
+    return party(url) ?? json([incident]);
+  });
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ url }) => url.pathname)).toEqual(['/users/54.json', '/users.json']);
+});
+
+it.each([
+  ['swsd_list_incident_tasks', { incident_id: id }, '/incidents/180000007/tasks.json'],
+  ['swsd_list_record_tasks', { record_type: 'problems', record_id: id }, '/problems/180000007/tasks.json'],
+  ['swsd_list_hardware_warranties', { hardware_id: id }, '/hardwares/180000007/warranties.json'],
+] as const)('review 23 uses validated MCP page defaults for %s', async (tool, args, collection) => {
+  const valid = await call(tool, args, () => json([]));
+  expect(valid.requests[0]?.url).toMatchObject({ pathname: collection, search: '?page=1&per_page=25' });
+  expect(valid.data?.pagination).toMatchObject({ page: 1, per_page: 25 });
+  const invalid = await call(tool, { ...args, page: 0 }, () => json([]));
+  expect(invalid.result.isError).toBe(true);
+  expect(invalid.requests).toEqual([]);
+});
+
+it('review 5 accepts complete memberships for the same authenticated user', async () => {
+  const { result, requests } = await call('swsd_list_my_incidents', {}, url => url.pathname === '/users/54.json'
+    ? json({ user: { id: 54, email } }) : party(url) ?? json([incident]));
+  expect(result.isError).not.toBe(true);
+  expect(requests.at(-1)?.url.searchParams.getAll('assigned_to[]')).toEqual(['82']);
+});
+
+it.each([
+  { assignee: { email, is_user: false, group_id: 31 } },
+  { assignee: { email, group_id: 31 } },
+  { is_complete: true },
+])('review 6 refuses contradictory task assignee or projected state (%j)', async fields => {
+  const { result, requests } = await call('swsd_list_tasks', { assignee_email: email, states: ['Assigned'] }, url =>
+    party(url) ?? json([{ id: 14, name: 'Check', state: 'Assigned', assignee: { email }, ...fields }]));
+  expect(requests.at(-1)?.url.searchParams.getAll('assigned_to[]')).toEqual(['82']);
+  expect(result.isError).toBe(true);
+});
+
+it.each([undefined, 'dry-run'] as const)('review 7 rejects an unverifiable link batch before PUT or preview (%s)', async mode => {
+  const change_numbers = Array.from({ length: 26 }, (_, i) => i + 1);
+  let written = false;
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers }, (url, init) => {
+    if (url.pathname.startsWith('/changes/')) {
+      const childId = Number(url.pathname.match(/\d+/)?.[0]);
+      return json({ change: { id: childId, number: childId - 190000000 } });
+    }
+    if (init?.method === 'PUT') written = true;
+    return json({ ...incident, changes: written ? change_numbers.map(number =>
+      ({ id: 190000000 + number, href: '/changes/' + (190000000 + number) })) : [] });
+  }, mode);
+  expect(result.isError).toBe(true);
+  expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+});
+
+it('review 7 rejects overflow of the merged hardware collection', async () => {
+  const assets = Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, href: '/hardwares/' + (i + 1) }));
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, hardware_ids: [1001] },
+    () => json({ ...incident, assets }), 'dry-run');
+  expect(result.isError).toBe(true);
+  expect(requests.map(({ method }) => method)).toEqual(['GET']);
+});
+
+it.each([24, 25])('review 7 preflights the merged verification budget with %s requested changes', async count => {
+  const change_numbers = Array.from({ length: count }, (_, i) => i + 2);
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers }, (url, init) => {
+    if (url.pathname.startsWith('/changes/')) {
+      const childId = Number(url.pathname.match(/\d+/)?.[0]);
+      return json({ change: { id: childId, number: childId - 190000000 } });
+    }
+    return json({ ...incident, changes: init?.method === 'PUT'
+      ? [1, ...change_numbers].map(number => ({ id: 190000000 + number }))
+      : [{ id: 190000001, number: 1 }] });
+  });
+  if (count === 24) {
+    expect(result.isError).not.toBe(true);
+    expect(requests.filter(({ method }) => method === 'PUT')).toHaveLength(1);
+    expect(requests.filter(({ url }) => url.pathname.startsWith('/changes/'))).toHaveLength(25);
+  } else {
+    expect(result.isError).toBe(true);
+    expect(requests.map(({ method }) => method)).toEqual(['GET']);
+  }
+});
+
+it.each(['release_numbers', 'configuration_item_ids'])('review 8 rejects %s before a partial link write', async key => {
+  const { result, requests } = await call('swsd_link_records_to_incident', { incident_id: id, change_numbers: [5], [key]: [2] },
+    (_url, init) => json({ ...incident, changes: init?.method === 'PUT' ? [{ number: 5 }] : [] }));
+  expect(result.isError).toBe(true);
+  expect(requests).toEqual([]);
+});
+
+it.each([false, true])('review 9 checks assignee-only PUT and attempts one readback (verified=%s)', async verified => {
+  const { result, requests } = await call('swsd_assign_incident', { id, assignee_email: email },
+    (_url, init) => json({ ...incident, assignee: { email: verified && init?.method === 'GET' ? email : 'other@example.test' } }));
+  expect(requests.map(({ method }) => method)).toEqual(['PUT', 'GET']);
+  expect(result.isError ?? false).toBe(!verified);
+  if (!verified) expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/outcome unverified/i) })]);
+});
+
+it.each(['swsd_list_incidents', 'swsd_update_incident'])('review 11 blocks redirects from authenticated %s requests', async name => {
+  const { result, requests } = await call(name, name === 'swsd_update_incident' ? { id, name: 'Edited' } : {}, () =>
+    new Response(null, { status: 307, headers: { location: 'https://redirect.example.test/' } }));
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.redirect).toBe('manual');
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/redirect.*not followed/i) })]);
+});
+
+it.each(['X-Total-Pages', 'Link'])('review 12 retains directory page bounds after %s disappears', async header => {
+  const first = header === 'Link' ? { Link: '<?page=2>; rel="next", <?page=3>; rel="last"' } : { 'X-Total-Pages': '3' };
+  const { data, requests } = await call('swsd_list_roles', { query: 'desk' }, url => {
+    const page = Number(url.searchParams.get('page'));
+    return json([{ id: page, name: 'Desk ' + page }], page === 1 ? first as HeadersInit : undefined);
+  });
+  expect(requests.map(({ url }) => url.searchParams.get('page'))).toEqual(['1', '2', '3']);
+  expect(data?.pagination).toMatchObject({ total: 3 });
+});
+
+it.each([true, false])('review 12 does not claim an exact SLA match count after a repeated page (no due=%s)', async include_no_due_date => {
+  const { data, requests } = await call('swsd_sla_risk', { max_results: 5, include_no_due_date }, url =>
+    json([incident], url.searchParams.get('page') === '1' ? { 'X-Total-Count': '2', 'X-Per-Page': '1' } : {}));
+  expect(requests).toHaveLength(2);
+  expect(data?.pagination).toMatchObject({ total: undefined, matched_total: null });
+  expect(data?.scan).toMatchObject({ truncated: true, matches_scanned: 1 });
+});
+
+it.each([['password', '<p>pass<strong>word</strong></p>'], ['café', '<p>Caf&eacute;</p>']])(
+  'review 14 finds visible HTML text for %s', async (query, description) => {
+    const { data, requests } = await call('swsd_list_incidents', { query, states: ['Assigned'] }, () => json([
+      { ...incident, description },
+      { ...incident, id: id + 1, description: '<p>pass</p><p>word</p><style>café</style><script>password</script>' },
+    ]));
+    expect(requests[0]?.url.searchParams.get('query')).toBeNull();
+    expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+  });
+
+it('review 15 preserves submillisecond cutoff precision and refuses invalid row timestamps', async () => {
+  const { data, requests } = await call('swsd_list_incidents', {
+    updated_from: '2026-02-28T01:00:00.0009+01:00', created_to: '2026-03-01T00:00:00.0009Z',
+  }, () => json([
+    { ...incident, id: id + 1, updated_at: '2026-02-28T00:00:00.0000Z' },
+    { ...incident, id: id + 2, updated_at: '2026-02-30T00:00:00Z' },
+    { ...incident, updated_at: '2026-02-27T23:00:00.0009000-01:00' },
+  ]));
+  expect(requests[0]?.url.searchParams.get('updated_from')).toBe('2026-02-27');
+  expect(requests[0]?.url.searchParams.get('created_to')).toBe('2026-03-01T00:00:00.0009Z');
+  expect(data?.applied_filters).toMatchObject({ updated_from: '2026-02-28T00:00:00.0009Z' });
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it('review 15 rejects a reversed range even when fractions use different widths', async () => {
+  const { result, requests } = await call('swsd_list_incidents', {
+    created_from: '2026-02-28T00:00:00.0009Z', created_to: '2026-02-28T00:00:00.000Z',
+  }, () => json([]));
+  expect(result.isError).toBe(true);
+  expect(requests).toEqual([]);
+});
+
+it('review 15 retains exact stats window bounds and membership', async () => {
+  const { data, requests } = await call('swsd_ticket_stats', {
+    from: '2026-11-03T00:00:00.0009Z', to: '2026-11-03T00:00:00.0012Z',
+  }, url => json(url.searchParams.has('updated_to') ? [] : [
+    { ...incident, id: id + 1, created_at: '2026-11-03T00:00:00.0000Z' },
+    { ...incident, id: id + 2, created_at: '2026-11-03T00:00:00.0012Z' },
+    { ...incident, created_at: '2026-11-03T00:00:00.0011Z' },
+  ]));
+  expect(requests[0]?.url.searchParams.get('created_from')).toBe('2026-11-03T00:00:00.0009Z');
+  expect(requests[1]?.url.searchParams.get('updated_to')).toBe('2026-11-03T00:00:00.0012Z');
+  expect(data?.totals).toMatchObject({ total: 1, created_in_window: 1 });
+});
+
+it('review 16 preserves apostrophes in single-term native and scoped all-word searches', async () => {
+  const args = { query: "'tis", query_match: 'all' };
+  const native = await call('swsd_list_incidents', args, () => json([]));
+  const scoped = await call('swsd_list_incidents', { ...args, states: ['Assigned'] },
+    () => json([{ ...incident, name: "'tis" }, { ...incident, id: id + 1, name: 'This is a tissue' }]));
+  expect(native.requests[0]?.url.searchParams.get('query')).toBe("'tis");
+  expect(scoped.requests[0]?.url.searchParams.get('query')).toBeNull();
+  expect(scoped.data?.incidents).toEqual([expect.objectContaining({ id })]);
+});
+
+it.each(['unpaged', 'unpaged with count', 'paged'])('review 17 finds all 21 custom fields (%s)', async mode => {
+  const fields = Array.from({ length: 21 }, (_, i) => ({ id: i + 1, name: 'Field ' + (i + 1), type: 'Text', active: true }));
+  const { data, requests } = await call('swsd_describe_custom_fields', {}, url => {
+    if (mode !== 'paged') return json(fields, mode === 'unpaged with count' ? { 'X-Total-Count': '21' } : {});
+    const size = Number(url.searchParams.get('per_page'));
+    const page = Number(url.searchParams.get('page'));
+    return json(fields.slice((page - 1) * size, page * size),
+      { 'X-Total-Count': '21', 'X-Total-Pages': String(Math.ceil(21 / size)), 'X-Per-Page': String(size) });
+  });
+  expect(requests.map(({ url }) => url.searchParams.toString())).toEqual(
+    mode === 'paged' ? ['per_page=1&page=1', 'page=1&per_page=100'] : ['per_page=1&page=1']);
+  expect(data?.pagination).toMatchObject({ total: 21 });
+});
+
+it.each([undefined, '1'])('review 18 counts wrapped warranties while honoring explicit page counts (%s)', async pages => {
+  const respond: Responder = url => json({ warranties: url.searchParams.get('page') === '1'
+    ? Array.from({ length: 25 }, (_, i) => ({ id: i + 1, service: 'Covered asset' }))
+    : [{ id: 34, service: 'Target warranty' }] }, pages ? { 'X-Total-Pages': pages } : undefined);
+  const listing = await call('swsd_list_hardware_warranties', { hardware_id: id }, respond);
+  expect(listing.data?.pagination).toMatchObject({ has_more: !pages });
+  const preview = await call('swsd_delete_hardware_warranty', { hardware_id: id, warranty_id: 34 }, respond);
+  expect(preview.requests.map(({ url }) => url.searchParams.get('page'))).toEqual(pages ? ['1'] : ['1', '2']);
+  if (pages) expect(preview.result.isError).toBe(true);
+  else expect(preview.data?.would_delete).toMatchObject({ id: 34 });
+});
+
+it('review 19 preserves caller spelling for the legacy exact-email request', async () => {
+  const { requests, data } = await call('swsd_list_users', { email: 'Operator@example.test' },
+    () => json([{ id: 54, name: 'Operator', email }]));
+  expect(requests[0]?.url.searchParams.get('email')).toBe('Operator@example.test');
+  expect(data?.users).toEqual([expect.objectContaining({ id: 54 })]);
+});
+
+it('review 21 returns the known incident ID for an unverified create without another POST', async () => {
+  const { result, requests } = await call('swsd_create_incident', { name: 'New', requester_email: email }, () =>
+    json({ ...incident, requester: { email: 'other@example.test' } }));
+  expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/swsd_get_incident.*180000007/) })]);
+});
+
+it.each([false, true])('review 24 keeps native search with page-local-only filters (server scope=%s)', async scoped => {
+  const { data, requests } = await call('swsd_list_incidents', {
+    query: 'Adobe China', query_match: 'all', subcategories: ['Applications'], ...(scoped ? { states: ['Assigned'] } : {}),
+  }, url => {
+    if (url.searchParams.get('query') === 'Adobe AND China') return json([
+      { ...incident, name: 'Search matched indexed fields', description: '' },
+      { ...incident, id: id + 1, sub_category: { name: 'Other' } },
+    ], { 'X-Total-Count': '2' });
+    if (url.searchParams.getAll('state[]').includes('Assigned')) return json([
+      incident, { ...incident, id: id + 1, description: 'Another location' },
+    ], { 'X-Total-Count': '2' });
+    return json([]);
+  });
+  expect(requests[0]?.url.searchParams.get('query')).toBe(scoped ? null : 'Adobe AND China');
+  expect(data?.incidents).toEqual([expect.objectContaining({ id })]);
+  expect(data?.pagination).toMatchObject({ total: 2, total_scope: 'upstream', matched_total: 1 });
+  expect(data?.scan).toMatchObject({ client_filter_applied: true, candidates_scanned: 2, matches_in_page: 1 });
+});

@@ -4,6 +4,7 @@ import {
   IsoDateOrDateTimeInput,
   MAX_FILTER_ITEMS,
   MAX_LABEL_CHARS,
+  MAX_PAGE,
   RelativeTimeAliasInput,
   RELATIVE_TIME_DESCRIPTION,
 } from './limits.js';
@@ -13,14 +14,14 @@ export const MyQueueInput = z.object({
     .optional()
     .describe(
       'Override the default (authenticated user) with a specific assignee email. ' +
-        'Applied client-side because SWSD ignores it server-side.',
+        'Filters server-side through the email’s verified personal group.',
     ),
   assigned_to_group: z
     .number()
     .int()
     .positive()
     .optional()
-    .describe('Filter to incidents assigned to this group ID (server-side). When set without assignee_email, defaults to group mode instead of "my" mode.'),
+    .describe('Filter by the Group Assignment queue ID. When set without assignee_email, defaults to group mode instead of "my" mode.'),
   states: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
@@ -52,12 +53,12 @@ export const MyQueueInput = z.object({
     .min(1)
     .max(100)
     .default(25)
-    .describe('Results per page (1-100). SWSD caps at 100.'),
+    .describe('Requested results per page (1-100).'),
   page: z
     .number()
     .int()
     .min(1)
-    .max(10_000)
+    .max(MAX_PAGE)
     .default(1)
     .describe('Page number (1-indexed).'),
 });

@@ -24,6 +24,10 @@ export function toIncidentSummary(raw: unknown): IncidentSummary | null {
     assignee_email: nestedString(raw.assignee, 'email'),
     requester_email: nestedString(raw.requester, 'email'),
     category: nestedString(raw.category, 'name'),
+    group: nestedString(raw.group_assignee, 'name'),
+    subcategory: nestedString(raw.subcategory, 'name') ?? nestedString(raw.sub_category, 'name'),
+    origin: stringOrUndefined(raw.origin),
+    created_by_email: nestedString(raw.created_by, 'email'),
     updated_at: stringOrUndefined(raw.updated_at),
     url: stringOrUndefined(raw.href_account_domain),
     due_at: stringOrUndefined(raw.due_at),
@@ -86,6 +90,9 @@ export interface IncidentWriteFields {
   assignee_email?: string;
   requester_email?: string;
   category_name?: string;
+  subcategory_name?: string;
+  group_name?: string;
+  cc?: string[];
   site_name?: string;
   department_name?: string;
   /**
@@ -122,6 +129,9 @@ export function buildIncidentWritePayload(
   if (fields.assignee_email !== undefined) incident.assignee = { email: fields.assignee_email };
   if (fields.requester_email !== undefined) incident.requester = { email: fields.requester_email };
   if (fields.category_name !== undefined) incident.category = { name: fields.category_name };
+  if (fields.subcategory_name !== undefined) incident.subcategory = { name: fields.subcategory_name };
+  if (fields.group_name !== undefined) incident.group_assignee = { name: fields.group_name };
+  if (fields.cc !== undefined) incident.cc = fields.cc;
   if (fields.site_name !== undefined) incident.site = { name: fields.site_name };
   if (fields.department_name !== undefined) incident.department = { name: fields.department_name };
   if (fields.solution_ids !== undefined) incident.solution_ids = fields.solution_ids;

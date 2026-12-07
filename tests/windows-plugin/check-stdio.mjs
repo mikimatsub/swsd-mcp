@@ -1,7 +1,8 @@
 // Real launcher/STDIO startup with an in-process credential reader fixture.
 // No Credential Manager writes, desktop installation, or SolarWinds API calls.
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +10,7 @@ import assert from 'node:assert/strict';
 
 const root = fileURLToPath(new URL('../../plugins/swsd/', import.meta.url));
 const temporary = await mkdtemp(join(tmpdir(), 'swsd-stdio-'));
-const fakeToken = 'test-only-not-a-real-token';
+const fakeToken = randomBytes(32).toString('hex');
 const runtimeVersion = JSON.parse(await readFile(join(root, 'runtime/package.json'), 'utf8')).dependencies['swsd-mcp'];
 const runtime = resolve(process.argv[2] ?? join(root, 'runtime/node_modules/swsd-mcp/dist'));
 const { PROFILE_TOOLS } = await import(pathToFileURL(join(runtime, 'config/profiles.js')).href);
@@ -40,7 +41,7 @@ try {
   const readerFixture = `Add-Type -TypeDefinition @'
 namespace SwsdDesktop {
   public static class Credentials {
-    public static string Read(string target) { return "test-only-not-a-real-token"; }
+    public static string Read(string target) { return System.Environment.GetEnvironmentVariable("SWSD_TEST_TOKEN"); }
     public static void Save(string target, string secret) { throw new System.InvalidOperationException("Credential writes are forbidden in this test."); }
     public static void Remove(string target) { throw new System.InvalidOperationException("Credential deletes are forbidden in this test."); }
   }
@@ -48,11 +49,21 @@ namespace SwsdDesktop {
 '@\n`;
   await writeFile(join(temporary, 'Common.ps1'), readerFixture + common);
   await writeFile(join(temporary, 'Start-Swsd.ps1'), await readFile(join(root, 'scripts/Start-Swsd.ps1')));
-  for (const profile of ['triage','agent','knowledge','operations','full']) {
+  await mkdir(join(temporary, 'assets'));
+  await copyFile(join(root, 'assets/tool-catalog.json'), join(temporary, 'assets/tool-catalog.json'));
+  const upcoming = ['swsd_list_tasks', 'swsd_link_records_to_incident'];
+  const customTools = ['swsd_get_me', ...upcoming];
+  for (const profile of ['custom','triage','agent','knowledge','operations','full']) {
   // Save through the same function as the dropdown, then launch a separate server process.
-  await writeFile(join(temporary, 'profile.ps1'), `. (Join-Path $PSScriptRoot 'Common.ps1')\nSave-SwsdProfile -Profile '${profile}'`);
-  await ps(join(temporary, 'profile.ps1'));
-  server = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', join(temporary, 'Start-Swsd.ps1')]);
+  const saveProfile = profile === 'custom'
+    ? `$saved = Save-SwsdCustomProfile -Value ([pscustomobject]@{name='Fixture';version=1;tools=@('${customTools.join("','")}')})\nSave-SwsdProfile -Profile custom -ProfileFile $saved.path\nGet-Content -LiteralPath $saved.path -Raw`
+    : `Save-SwsdProfile -Profile '${profile}'`;
+  await writeFile(join(temporary, 'profile.ps1'), `$ErrorActionPreference='Stop'\n. (Join-Path $PSScriptRoot 'Common.ps1')\n${saveProfile}`);
+  const saved = await ps(join(temporary, 'profile.ps1'));
+  const selected = customTools.filter(name => PROFILE_TOOLS.operations.includes(name));
+  if (profile === 'custom') assert.deepEqual(JSON.parse(saved).tools, selected);
+  server = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', join(temporary, 'Start-Swsd.ps1')],
+    { env: { ...process.env, SWSD_TEST_TOKEN: fakeToken } });
   let text = '';
   let errors = '';
   const messages = new Map();
@@ -82,12 +93,11 @@ namespace SwsdDesktop {
   assert.equal(initialized.result.serverInfo.version, runtimeVersion);
   server.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
   const listing = await request(2, 'tools/list', {});
-  assert.ok(listing.result.tools.some(t => t.name === 'swsd_health_check'));
+  if (profile !== 'custom') assert.ok(listing.result.tools.some(t => t.name === 'swsd_health_check'));
   assert.ok(listing.result.tools.some(t => t.name === 'swsd_get_me'));
   const canonical = profile === 'full' ? 'operations' : profile;
-  const counts = {triage:22, agent:52, knowledge:17, operations:146};
-  assert.equal(listing.result.tools.length, counts[canonical]);
-  assert.deepEqual(listing.result.tools.map(t => t.name).sort(), [...PROFILE_TOOLS[canonical]].sort());
+  const expected = profile === 'custom' ? selected : PROFILE_TOOLS[canonical];
+  assert.deepEqual(listing.result.tools.map(t => t.name).sort(), [...expected].sort());
   await request(3, 'tools/list', {});
   assert.equal((errors.match(/SWSD_PROFILE=full is deprecated/g) ?? []).length, profile === 'full' ? 1 : 0);
   assert.ok(!JSON.stringify([...messages.values()]).includes(fakeToken));

@@ -75,7 +75,8 @@ describe('swsd_change_calendar', () => {
     const get = client.get;
     vi.spyOn(client, 'get').mockImplementation(async (path, params) => {
       const result = await get(path, params);
-      return { ...result, body: params?.page === 1 ? [{ ...row, name: 'No match' }] : [row], pagination: { ...result.pagination, has_more: true } };
+      return { ...result, body: params?.page === 1 ? [{ ...row, id: 2, name: 'No match' }] : [row],
+        pagination: { ...result.pagination, page: Number(params?.page), has_more: true } };
     });
     const result = await call({ ...window, kinds: ['change', 'change'], max_pages: 2, per_page: 1, query: 'PATCH' });
     expect(client.calls.map(c => c.type === 'get' ? c.params : null)).toEqual([{ page: 1, per_page: 1 }, { page: 2, per_page: 1 }]);
@@ -87,25 +88,28 @@ describe('swsd_change_calendar', () => {
     const get = client.get;
     vi.spyOn(client, 'get').mockImplementation(async (path, params) => {
       const result = await get(path, params);
-      return { ...result, body: [row], pagination: { ...result.pagination, has_more: params?.page === 1 } };
+      return { ...result, body: [{ ...row, id: Number(params?.page) }],
+        pagination: { ...result.pagination, page: Number(params?.page), has_more: params?.page === 1 } };
     });
     const result = await call({ ...window, kinds: ['release'], max_pages: 2 });
     expect(client.calls).toHaveLength(2);
-    expect(result.structuredContent).toMatchObject({ items: [{ kind: 'release' }], scan: { pages_fetched: { change: 0, release: 2 }, truncated: false } });
+    expect(result.structuredContent).toMatchObject({ items: [{ kind: 'release', id: 1 }, { kind: 'release', id: 2 }],
+      scan: { pages_fetched: { change: 0, release: 2 }, truncated: false } });
   });
   it('keeps per-kind page limits independent and preserves truncation across kinds', async () => {
     const { client, call } = setup();
     const get = client.get;
     vi.spyOn(client, 'get').mockImplementation(async (path, params) => {
       const result = await get(path, params);
-      return { ...result, body: [row], pagination: { ...result.pagination, has_more: path === '/changes.json' } };
+      return { ...result, body: [{ ...row, id: Number(params?.page) }],
+        pagination: { ...result.pagination, page: Number(params?.page), has_more: path === '/changes.json' } };
     });
     const data = ChangeCalendarOutput.parse((await call({ ...window, max_pages: 2 })).structuredContent);
     expect(client.calls.map(c => c.type === 'get' ? [c.path, c.params.page] : null))
       .toEqual([['/changes.json', 1], ['/changes.json', 2], ['/releases.json', 1]]);
     expect(data.scan).toEqual({ pages_fetched: { change: 2, release: 1 }, rows_scanned: 3, unscheduled: 0, truncated: true });
-    expect(data.items).toHaveLength(2);
-    expect(data.conflicts).toHaveLength(1);
+    expect(data.items).toHaveLength(3);
+    expect(data.conflicts).toHaveLength(3);
   });
   it('applies every client filter together without forwarding undocumented parameters', async () => {
     const { client, call } = setup();

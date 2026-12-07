@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_PAGE } from './limits.js';
 
 /**
  * Pagination block emitted on every list-shaped tool response.
@@ -6,18 +7,21 @@ import { z } from 'zod';
  */
 export const PaginationOutput = z.object({
   page: z.number().int().describe('Current page (1-indexed).'),
-  per_page: z.number().int().describe('Items per page used in the request.'),
+  per_page: z.number().int().describe('Effective items per page when supplied by SWSD, otherwise the requested size.'),
   total: z
     .number()
     .int()
     .optional()
     .describe('Total record count when SWSD returns X-Total-Count.'),
-  has_more: z.boolean().describe('True when more pages exist beyond this one.'),
+  has_more: z.boolean().describe('True when another page can be requested.'),
   next_page: z
     .number()
     .int()
+    .min(1)
+    .max(MAX_PAGE)
     .optional()
     .describe('The next page number to request, when has_more is true.'),
+  page_limit_reached: z.literal(true).optional().describe('Further pagination was cut off by the maximum requestable page.'),
 });
 
 /**
