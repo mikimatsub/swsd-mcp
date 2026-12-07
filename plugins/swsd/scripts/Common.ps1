@@ -830,11 +830,22 @@ function Get-SwsdReleaseNotes([string]$AssetRoot = (Get-SwsdAssetRoot)) {
     $path = Join-Path $AssetRoot 'CHANGELOG.md'
     if (-not (Test-Path -LiteralPath $path)) { return @(@{kind='text'; text='Release notes are unavailable. Repair SWSD tools to restore them.'}) }
     $result = @()
+    $version = $section = $item = $null
     foreach ($line in (Get-Content -LiteralPath $path -Encoding UTF8)) {
-        if ($line -match '^## \[([^\]]+)\](.*)$') { $result += @{kind='version'; text=($Matches[1] + $Matches[2])} }
-        elseif ($line -match '^### (Added|Changed|Deprecated|Removed|Fixed|Security)$') { $result += @{kind='section'; text=$Matches[1]} }
-        elseif ($line -match '^\s*[-*+] (.+)$') { $result += @{kind='item'; text=$Matches[1]} }
-        elseif ($result.Count -gt 0 -and $line -match '^\s{2,}(\S.*)$') { $result[-1].text += ' ' + $Matches[1] }
+        if ($line -match '^## \[([^\]]+)\](.*)$') {
+            $version = @{kind='version'; text=($Matches[1] + $Matches[2])}
+            $section = $item = $null
+        } elseif ($line -match '^### (Added|Changed|Deprecated|Removed|Fixed|Security)$') {
+            $section = @{kind='section'; text=$Matches[1]}
+            $item = $null
+        } elseif ($line -match '^\s*[-*+] (.+)$') {
+            if ($version) { $result += $version; $version = $null }
+            if ($section) { $result += $section; $section = $null }
+            $item = @{kind='item'; text=$Matches[1]}
+            $result += $item
+        } elseif ($item -and $line -match '^\s{2,}(\S.*)$') {
+            $item.text += ' ' + $Matches[1]
+        }
     }
     return $result
 }

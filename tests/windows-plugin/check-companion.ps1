@@ -18,8 +18,31 @@ try {
     if ((Get-SwsdSettings).theme -ne 'system') {throw 'Unknown stored themes must fall back to Match Windows.'}
     $value.PSObject.Properties.Remove('theme'); $value | ConvertTo-Json | Set-Content $path -Encoding UTF8
     if ((Get-SwsdSettings).theme -ne 'system') {throw 'Older settings must default to Match Windows.'}
+
+    $notesPath=Join-Path $script:SwsdHome 'CHANGELOG.md'
+    @'
+## [Unreleased]
+### Added
+
+## [3.6.0] - 2026-12-07
+### Added
+### Fixed
+- Keep a published entry
+  and its continuation.
+### Security
+
+## [3.5.1] - 2026-12-06
+'@ | Set-Content -LiteralPath $notesPath -Encoding UTF8
+    $notes=(Get-SwsdReleaseNotes -AssetRoot $script:SwsdHome | ForEach-Object {"$($_.kind)=$($_.text)"}) -join '|'
+    if ($notes -cne 'version=3.6.0 - 2026-12-07|section=Fixed|item=Keep a published entry and its continuation.') {throw 'Only release headings with entries and their item text should be returned.'}
 } finally {
-    if (Test-Path -LiteralPath $script:SwsdHome) {Remove-Item -LiteralPath (Join-Path $script:SwsdHome 'settings.json') -Force; Remove-Item -LiteralPath $script:SwsdHome}
+    if (Test-Path -LiteralPath $script:SwsdHome) {
+        foreach ($name in @('settings.json','CHANGELOG.md')) {
+            $path=Join-Path $script:SwsdHome $name
+            if (Test-Path -LiteralPath $path) {Remove-Item -LiteralPath $path -Force}
+        }
+        Remove-Item -LiteralPath $script:SwsdHome
+    }
 }
 Write-Output 'PASS: all 25 Appearance IDs persist across profile/account saves; older and unknown themes use Match Windows.'
 # Explicit parameters make URL generation a pure operation; no credential access.
@@ -47,6 +70,6 @@ foreach ($name in @('Manage-Swsd.ps1','Common.ps1')) {
     if ($source -match ('secu'+'rely')) {throw 'Remove prohibited credential copy.'}
 }
 $notes=@(Get-SwsdReleaseNotes)
-if (-not @($notes | Where-Object {$_.kind -eq 'version' -and $_.text -eq 'Unreleased'}).Count -or -not @($notes | Where-Object {$_.kind -eq 'section' -and $_.text -eq 'Added'}).Count) {throw 'Bundled Keep a Changelog rendering failed.'}
+if (-not @($notes | Where-Object {$_.kind -eq 'version' -and $_.text -match '^\d+\.'}).Count -or -not @($notes | Where-Object {$_.kind -eq 'section' -and $_.text -eq 'Added'}).Count) {throw 'Bundled Keep a Changelog rendering failed.'}
 if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../CHANGELOG.md')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../plugins/swsd/assets/CHANGELOG.md')).Hash) {throw 'Bundled release notes must match CHANGELOG.md byte-for-byte.'}
 Write-Output 'PASS: allowlisted issue prefills exclude secrets and paths; credential copy; bundled offline changelog.'
