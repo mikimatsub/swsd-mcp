@@ -87,10 +87,21 @@ describe('extractPagination', () => {
     expect(p.next_page).toBe(2);
   });
 
-  it('keeps a continuation when earlier pages could have been short', () => {
+  it('stops at a final page proven by the count and effective size', () => {
     const h = makeHeaders({ 'X-Total-Count': '50', 'X-Per-Page': '25' });
-    const p = extractPagination(h, 2, 25, 25);
-    expect(p).toMatchObject({ has_more: true, next_page: 3 });
+    expect(extractPagination(h, 2, 100, 25)).toMatchObject({ has_more: false, next_page: undefined });
+  });
+
+  it('keeps a continuation when the count is unresolved and the effective size is unknown', () => {
+    const h = makeHeaders({ 'X-Total-Count': '50' });
+    expect(extractPagination(h, 2, 100, 25)).toMatchObject({ has_more: true, next_page: 3 });
+  });
+
+  it('flags an explicit continuation beyond the tool page limit', () => {
+    const h = makeHeaders({ Link: '<?page=10001>; rel="next"' });
+    const pagination = extractPagination(h, 9999, 25, 25);
+    expect(pagination).toMatchObject({ has_more: false, page_limit_reached: true });
+    expect(pagination.next_page).toBeUndefined();
   });
 
   it('honors a terminal Link relation even when prior row counts are unknown', () => {
@@ -203,6 +214,15 @@ describe('PageWalk', () => {
   it('does not claim a complete walk when starting after page one', () => {
     expect(observe(new PageWalk(2), 2, [21], { 'X-Total-Pages': '2' }))
       .toMatchObject({ incomplete: false, complete: false });
+  });
+
+  it('uses the retained effective size and actual rows read in a walk from page two', () => {
+    const walk = new PageWalk(2);
+    expect(observe(walk, 2, [24, 25], { 'X-Total-Count': '7', 'X-Per-Page': '3' })).toMatchObject({ nextPage: 3 });
+    expect(observe(walk, 3, [26])).toMatchObject({ nextPage: 4 });
+    expect(observe(walk, 4, [27])).toMatchObject({
+      nextPage: undefined, complete: false, incomplete: false, pagination: { has_more: false, total: 7 },
+    });
   });
 
   it.each(['1', '51'])('withholds a total of %s when it cannot fit in two pages of up to 25', total => {

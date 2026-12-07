@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ListUsersInput } from '../../schemas/lookup.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
-import { PageWalk, withTotalScope } from '../../swsd/pagination.js';
+import { hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { normalizedEmail } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
 import { structuredResult } from '../../mcp/output.js';
@@ -63,7 +63,7 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
             (item.email?.toLowerCase().includes(localQuery) ?? false)));
         const scope = withTotalScope(pagination, local, Boolean(email || query), filtered.length, observed.complete);
         const scan = local ? { candidates_scanned: rows.length, matches_in_page: filtered.length,
-          unscanned_candidates_remain: pagination.has_more, client_filter_applied: true } : undefined;
+          unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: true } : undefined;
         return structuredResult(
           { users: filtered, pagination: scope, ...(scan ? { scan } : {}) },
           `Returned ${String(filtered.length)} users (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}${input.available_for_assignment_only ? ', filtered to assignable' : ''}).`,

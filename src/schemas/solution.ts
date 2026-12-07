@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { RECORD_REFERENCE_DESCRIPTION } from '../utils/idResolver.js';
 import { CustomFieldsArray } from './customFieldWrite.js';
-import { MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS, MAX_QUERY_CHARS } from './limits.js';
+import { MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS, MAX_PAGE, MAX_QUERY_CHARS } from './limits.js';
 
 export const SearchSolutionsInput = z.object({
   page: z
     .number()
     .int()
     .min(1)
-    .max(10_000)
+    .max(MAX_PAGE)
     .default(1)
     .describe('Page number (1-indexed).'),
   per_page: z

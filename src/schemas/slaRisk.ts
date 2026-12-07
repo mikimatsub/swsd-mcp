@@ -4,6 +4,7 @@ import {
   IsoDateOrDateTimeInput,
   MAX_FILTER_ITEMS,
   MAX_LABEL_CHARS,
+  MAX_PAGE,
   RelativeTimeAliasInput,
   RELATIVE_TIME_DESCRIPTION,
 } from './limits.js';
@@ -61,7 +62,7 @@ export const SlaRiskInput = z.object({
     .number()
     .int()
     .min(1)
-    .max(10_000)
+    .max(MAX_PAGE)
     .default(1)
     .describe('Page number (1-indexed).'),
   max_results: z

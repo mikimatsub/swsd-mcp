@@ -1,3 +1,4 @@
+import { MAX_PAGE } from '../schemas/limits.js';
 import { positiveId } from './recordShape.js';
 
 export interface PaginationMeta {
@@ -6,6 +7,18 @@ export interface PaginationMeta {
   total?: number;
   has_more: boolean;
   next_page?: number;
+  page_limit_reached?: true;
+}
+
+export function hasUnscannedCandidates(pagination: Pick<PaginationMeta, 'has_more' | 'page_limit_reached'>): boolean {
+  return pagination.has_more || pagination.page_limit_reached === true;
+}
+
+function pageContinuation(next: number | undefined, limited = false) {
+  if (limited || (next !== undefined && next > MAX_PAGE)) {
+    return { has_more: false, page_limit_reached: true as const };
+  }
+  return { has_more: next !== undefined, next_page: next };
 }
 
 /** Keep upstream counts separate from matches after local filtering. */
@@ -14,7 +27,7 @@ export function withTotalScope(
   clientFilterApplied: boolean,
   hasServerFilter: boolean,
   matches: number,
-  allPagesScanned = pagination.page === 1 && !pagination.has_more,
+  allPagesScanned = pagination.page === 1 && !hasUnscannedCandidates(pagination),
 ): PaginationMeta & { total_scope: 'upstream' | 'filtered' | 'tenant' | 'unknown'; matched_total: number | null } {
   return {
     ...pagination,
@@ -87,18 +100,17 @@ export function extractPagination(
   bodyLength: number,
   collection?: URL,
 ): PaginationMeta & { lastPage?: number } {
-  const { total, size, lastPage, next, terminal } = pageEvidence(responseHeaders, page, collection);
+  const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, collection);
   const effectiveSize = size ?? perPage;
 
-  // Earlier pages may have been capped or short. With only a count, keep
-  // offering a next page until the observed rows account for it or a later page is empty.
-  const has_more = next !== undefined || (lastPage !== undefined ? page < lastPage
-    : !terminal && (total !== undefined ? (page === 1 || bodyLength > 0) && bodyLength < total
+  // Only a confirmed effective size can account for skipped pages.
+  const skippedRows = !conflict && size !== undefined ? (page - 1) * size : 0;
+  const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage
+    : !terminal && (total !== undefined ? (page === 1 || bodyLength > 0) && skippedRows + bodyLength < total
       : bodyLength >= effectiveSize));
 
   return {
-    page, per_page: effectiveSize, total, has_more, lastPage,
-    next_page: has_more ? next ?? page + 1 : undefined,
+    page, per_page: effectiveSize, total, lastPage, ...pageContinuation(hasMore ? next ?? page + 1 : undefined),
   };
 }
 
@@ -152,13 +164,16 @@ export class PageWalk {
     const clientNext = collection === undefined && pagination.has_more ? pagination.next_page ?? page + 1 : undefined;
     const explicitNext = evidence.next ?? clientNext;
     const fullPage = inferFromSize && (this.size !== undefined || collection !== undefined) && rows.length >= size;
+    const skippedRows = !conflict && this.size !== undefined ? (this.startPage - 1) * this.size : 0;
     // A count from this walk can imply continuation. A count from an earlier
     // probe only limits the fallback and constrains the final reconciliation.
     const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
       : !evidence.terminal && (this.total !== undefined
-        ? (fromBeginning || rows.length > 0) && this.rowsRead < this.total
+        ? (fromBeginning || rows.length > 0) && skippedRows + this.rowsRead < this.total
         : fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)));
     const next = hasMore ? explicitNext ?? page + 1 : undefined;
+    const continuation = pageContinuation(next, collection === undefined && pagination.page_limit_reached);
+    const exhausted = !hasUnscannedCandidates(continuation);
     conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
       (this.size !== undefined && rows.length > this.size) ||
       (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
@@ -176,16 +191,16 @@ export class PageWalk {
     }
     const distinct = this.seen.size;
     this.incomplete ||= conflict || (knownTotal !== undefined && (knownTotal < min || knownTotal > max || distinct > knownTotal ||
-      (fromBeginning && !hasMore && distinct !== knownTotal))) ||
-      distinct > max || (fromBeginning && !hasMore && distinct < min);
-    this.expectedPage = conflict || items.length === 0 ? undefined : next;
+      (fromBeginning && exhausted && distinct !== knownTotal))) ||
+      distinct > max || (fromBeginning && exhausted && distinct < min);
+    this.expectedPage = conflict || items.length === 0 ? undefined : continuation.next_page;
     this.promisedPage = evidence.next;
 
     return {
-      items, distinct, incomplete: this.incomplete, complete: fromBeginning && !hasMore && !this.incomplete,
+      items, distinct, incomplete: this.incomplete, complete: fromBeginning && exhausted && !this.incomplete,
       nextPage: this.expectedPage, explicitNext, lastPage, advertisedSize: this.size, advertisedTotal: this.total,
       pagination: {
-        page, per_page: size, total: this.incomplete ? undefined : knownTotal, has_more: hasMore, next_page: next,
+        page, per_page: size, total: this.incomplete ? undefined : knownTotal, ...continuation,
       } satisfies PaginationMeta,
     };
   }

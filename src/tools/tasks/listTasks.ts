@@ -8,7 +8,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { toTask } from '../../swsd/mappers/task.js';
-import { emptyPagination, PageWalk, withTotalScope } from '../../swsd/pagination.js';
+import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { record, wireId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
 import { matchesPersonalGroup, resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
@@ -88,7 +88,7 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
         return structuredResult({
           tasks, pagination, applied_filters,
           scan: { candidates_scanned: rows.length, matches_in_page: tasks.length,
-            unscanned_candidates_remain: pagination.has_more, client_filter_applied: false },
+            unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: false },
         }, `Returned ${tasks.length} assigned tasks on page ${pagination.page}.`);
       } catch (error) {
         return mapSwsdError(error);

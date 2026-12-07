@@ -10,6 +10,7 @@ export const MAX_CUSTOM_FIELDS = 100;
 export const MAX_REQUEST_VARIABLES = 100;
 export const MAX_TIME_ENTRY_NAME_CHARS = 2_000;
 export const MAX_EMAIL_CHARS = 320;
+export const MAX_PAGE = 10_000;
 
 export const RELATIVE_TIME_DESCRIPTION =
   'Convenience alias for updated_from: "Nh" is an exact hours-ago ISO timestamp; ' +

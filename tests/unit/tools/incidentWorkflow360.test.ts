@@ -4,6 +4,7 @@ import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EnvSchema } from '../../../src/config/env.js';
 import { registerTools } from '../../../src/config/toolRegistry.js';
+import { PaginationOutput } from '../../../src/schemas/output.js';
 import { createSwsdClient } from '../../../src/swsd/client.js';
 import { extractPagination } from '../../../src/swsd/pagination.js';
 import { computeSlaRisk } from '../../../src/swsd/mappers/slaRisk.js';
@@ -463,6 +464,48 @@ const statelessLists = [
     args: { query: 'Device*' }, wire: { query: 'Device*' },
     row: (id: number, name: string) => ({ hardware: { id, name } }) },
 ];
+
+it('round 5 stops the bounded SLA walk on a proven final page two', async () => {
+  const { result, data, requests } = await call('swsd_sla_risk', { page: 2, per_page: 1, max_results: 100 }, url =>
+    json(pageNumber(url) === 2 ? [incident] : [], { 'X-Total-Count': '2', 'X-Per-Page': '1' }));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([2]);
+  expect(data?.pagination).toMatchObject({ page: 2, has_more: false });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+  expect(data?.scan).toMatchObject({ pages_scanned: 1, earlier_pages_excluded: true, unscanned_candidates_remain: false });
+});
+
+it('round 5 flags a bounded SLA walk cut off at the input limit', async () => {
+  const { result, data, requests } = await call('swsd_sla_risk', { page: 9999, per_page: 1, max_results: 100 }, url =>
+    json([{ ...incident, id: id + pageNumber(url) }], { 'X-Total-Count': '10001', 'X-Per-Page': '1' }));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([9999, 10_000]);
+  expect(data?.pagination).toMatchObject({ page: 10_000, has_more: false, page_limit_reached: true });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+  expect(data?.scan).toMatchObject({ pages_scanned: 2, unscanned_candidates_remain: true, incomplete: false, truncated: true });
+});
+
+it.each(statelessLists)('round 5 stops $tool on a proven final page', async ({ tool, endpoint, args, row }) => {
+  const { result, data, requests } = await call(tool, { ...args, page: 2, per_page: 100 }, url =>
+    url.pathname === endpoint ? json([row(id, 'Device operator onlyfinal specialterm', true)],
+      { 'X-Total-Count': '2', 'X-Per-Page': '1' }) : party(url));
+  expect(result.isError).not.toBe(true);
+  expect(requests.filter(({ url }) => url.pathname === endpoint).map(({ url }) => pageNumber(url))).toEqual([2]);
+  expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, has_more: false });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+});
+
+it.each([false, true])('round 5 returns valid incident pagination at the input limit (more upstream=%s)', async more => {
+  const { result, data, requests } = await call('swsd_list_incidents', { page: 10_000, per_page: 1 }, () =>
+    json([incident], { 'X-Total-Count': more ? '10001' : '10000', 'X-Per-Page': '1' }));
+  expect(result.isError).not.toBe(true);
+  expect(requests.map(decoded)).toEqual([getPage('/incidents.json', 10_000, 1)]);
+  expect(data?.pagination).toMatchObject({ page: 10_000, has_more: false });
+  expect(PaginationOutput.parse(data?.pagination).next_page).toBeUndefined();
+  if (more) expect(data?.pagination).toHaveProperty('page_limit_reached', true);
+  else expect(data?.pagination).not.toHaveProperty('page_limit_reached');
+  expect(data?.scan).toMatchObject({ unscanned_candidates_remain: more });
+});
 
 it.each(statelessLists.flatMap(list => [false, true].map(capped => ({ ...list, capped }))))(
   'round 4 follows $tool next_page through the page-three match (count only with cap=$capped)',

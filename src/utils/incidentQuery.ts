@@ -1,7 +1,7 @@
 import type { ListIncidentsInput } from '../schemas/incident.js';
 import type { SwsdClient } from '../swsd/client.js';
 import { requireListArray } from '../swsd/list-helper.js';
-import { emptyPagination, PageWalk, withTotalScope } from '../swsd/pagination.js';
+import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../swsd/pagination.js';
 import { normalizedEmail, record } from '../swsd/recordShape.js';
 import { toIncidentSummary } from '../swsd/mappers/incident.js';
 import { passesUpdatedCutoff, planIncidentDates } from './incidentDates.js';
@@ -94,7 +94,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
     applied_filters,
     scan: {
       candidates_scanned: rows.length, matches_in_page: incidents.length,
-      unscanned_candidates_remain: observed.pagination.has_more, client_filter_applied: local,
+      unscanned_candidates_remain: hasUnscannedCandidates(observed.pagination), client_filter_applied: local,
     },
   };
 }

@@ -7,7 +7,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
-import { emptyPagination, PageWalk, withTotalScope } from '../../swsd/pagination.js';
+import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, type SlaRiskLevel } from '../../swsd/mappers/slaRisk.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
@@ -144,7 +144,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
             scan: {
               candidates_scanned: candidates.length,
               matches_in_page: withRisk.length,
-              unscanned_candidates_remain: pagination.has_more,
+              unscanned_candidates_remain: hasUnscannedCandidates(pagination),
               client_filter_applied: clientFilterApplied,
             },
           },

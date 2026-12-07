@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_PAGE } from './limits.js';
 
 export const GetRecordAuditsInput = z.object({
   object_type: z
@@ -26,7 +27,7 @@ export const GetRecordAuditsInput = z.object({
     .number()
     .int()
     .min(1)
-    .max(10_000)
+    .max(MAX_PAGE)
     .default(1)
     .describe('Page number (1-indexed).'),
   per_page: z

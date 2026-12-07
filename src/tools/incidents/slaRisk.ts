@@ -10,7 +10,7 @@ import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
-import { emptyPagination, PageWalk, withTotalScope, type PaginationMeta } from '../../swsd/pagination.js';
+import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope, type PaginationMeta } from '../../swsd/pagination.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, sortByRisk } from '../../swsd/mappers/slaRisk.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
@@ -127,7 +127,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
             if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, ...risk });
           }
           if (observed.nextPage === undefined || input.max_results === undefined || kept.length >= input.max_results ||
-            pagesScanned >= 10 || page >= 10_000) break;
+            pagesScanned >= 10) break;
           page = observed.nextPage;
         }
 
@@ -151,7 +151,8 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         if (assigneeEmail) applied_filters.assignee_email = assigneeEmail;
 
         const hasAnyFilter = Object.keys(applied_filters).length > 0;
-        const truncated = assignee !== null && (incomplete || input.page > 1 || pagination.has_more || capped.length < kept.length);
+        const unscannedCandidates = hasUnscannedCandidates(pagination);
+        const truncated = assignee !== null && (incomplete || input.page > 1 || unscannedCandidates || capped.length < kept.length);
         const scopedPagination = assignee === null ? fallback : withTotalScope(
           pagination, clientFilterApplied, hasAnyFilter, kept.length, complete,
         );
@@ -188,7 +189,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
             scan: {
               candidates_scanned: candidatesScanned,
               matches_in_page: capped.length,
-              unscanned_candidates_remain: pagination.has_more,
+              unscanned_candidates_remain: unscannedCandidates,
               client_filter_applied: clientFilterApplied,
               pages_scanned: pagesScanned,
               matches_scanned: kept.length,

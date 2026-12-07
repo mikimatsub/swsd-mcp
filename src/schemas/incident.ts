@@ -6,6 +6,7 @@ import {
   MAX_FILTER_ITEMS,
   MAX_LABEL_CHARS,
   MAX_LONG_TEXT_CHARS,
+  MAX_PAGE,
   MAX_QUERY_CHARS,
   RelativeTimeAliasInput,
   RELATIVE_TIME_DESCRIPTION,
@@ -16,7 +17,7 @@ export const ListIncidentsInput = z.object({
     .number()
     .int()
     .min(1)
-    .max(10_000)
+    .max(MAX_PAGE)
     .default(1)
     .describe('Page number (1-indexed).'),
   per_page: z
