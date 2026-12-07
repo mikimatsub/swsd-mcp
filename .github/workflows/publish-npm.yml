@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.21
       RELEASE_REF: ${{ inputs.version || github.ref_name }}
     steps:
       - name: Checkout
