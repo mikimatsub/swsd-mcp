@@ -1,16 +1,16 @@
-import { unwrapRecord } from '../recordShape.js';
+import { unwrapRecord, wireId } from '../recordShape.js';
 import type { ProblemSummary, ProblemDetail } from '../types.js';
 
 /** Project the documented problem envelope or an existing bare row. */
 export function toProblemSummary(value: unknown): ProblemSummary | null {
   const raw = unwrapRecord(value, 'problem');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     priority: stringOrUndefined(raw.priority),
@@ -29,9 +29,9 @@ export function toProblemSummary(value: unknown): ProblemSummary | null {
 export function toProblemDetail(value: unknown): ProblemDetail | null {
   const raw = unwrapRecord(value, 'problem');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
-  return { ...raw, id };
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
+  return { ...raw, id, number: wireId(raw.number) };
 }
 
 export interface ProblemWriteFields {

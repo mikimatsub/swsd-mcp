@@ -80,6 +80,11 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
     ] as const;
     for (const [heading, values, key, limit] of groups) {
       const section = el('section', { class: 'breakdown' }, [el('h2', undefined, [heading])]);
+      if (key === 'email' && evidence?.by_assignee === 'lower_bound') {
+        section.appendChild(el('p', { class: 'notice', role: 'status' }, [
+          'Assignee breakdown incomplete. Displayed counts are lower bounds.',
+        ]));
+      }
       const rows = breakdownRows(values, key, limit);
       if (rows.length === 0) {
         section.appendChild(el('p', { class: 'empty' }, ['No data available.']));

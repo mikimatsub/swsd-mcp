@@ -18,7 +18,7 @@ export function toIncidentSummary(raw: unknown): IncidentSummary | null {
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     priority: stringOrUndefined(raw.priority),
@@ -56,6 +56,7 @@ export function toIncidentDetail(raw: unknown): IncidentDetail | null {
   if (id === undefined) return null;
 
   const detail: IncidentDetail = { ...raw, id };
+  detail.number = wireId(raw.number);
 
   // Normalize string fields that SWSD returns as `null` rather than missing.
   // Read defensively — `undefined` lets `if (detail.description)` work as a
@@ -148,20 +149,6 @@ export function buildIncidentWritePayload(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function numberOrNull(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
-function numberOrUndefined(v: unknown): number | undefined {
-  const n = numberOrNull(v);
-  return n === null ? undefined : n;
 }
 
 function stringOrEmpty(v: unknown): string {

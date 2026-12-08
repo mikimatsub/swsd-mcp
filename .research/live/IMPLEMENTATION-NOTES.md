@@ -143,3 +143,31 @@ The shared pagination audit covered directory browse and search, custom fields, 
 - The coverage run also passed all 3,158 tests with 92.11% statements, 88.56% branches, 96.12% functions, and 94.42% lines.
 - The changelog follows Keep a Changelog 1.1.0 and its bundled companion copy is byte-identical. The add-only docs built 12 pages and passed the three prebuild checks. Astro reported its existing warnings for the i18n collection and 404 entry.
 - The isolated Windows candidate passed pinned and packed catalog checks, install and repair, profile and launcher checks, companion controls, update, diagnostics, native DPI layout and awareness, and all STDIO profiles. The optional foreground presentation probe warned. The runtime recipe and companion script matched the workspace files byte for byte after restoration.
+
+## Round 6 (final)
+
+| Review finding | Change and regression evidence |
+| --- | --- |
+| 1 | Directory continuations use caller row offsets. A direct positioned read can skip earlier pages only when the advertised size, row count and remaining capacity establish the offset. Registered MCP replays follow the full 2/2/2/1 sequence with both consistent and mixed headers. A verified short tail still takes one GET. |
+| 2 | Group search and named-team resolution reject unexplained repeated pages. Tests cover both a missing late match and an ambiguous early match, with zero incident GETs while the group scope is uncertain. An advancing third page can establish a matching team or disprove uniqueness. The captured repeats for categories and short unpaged roles remain valid. |
+| 3 | The shared input validator recognizes assignment aliases and their existing typo forms, including on tools where the filter is unsupported. Registered replays reject the reported inputs before any GET and preserve the unrelated extension control. |
+| 4 | The shared Link reader recognizes relations in any parameter order and handles quoted separators and escapes. Both orders of a contradictory next link fail through the registered Problems tool. RFC 8288 section 3 defines the parameter and relation syntax. |
+| 5 | Local text searches consider both plain-text and visible HTML descriptions. Replays cover empty and nonmatching plain text, visible HTML matches, hidden HTML, and genuinely empty descriptions across Problems, Catalog Items, Solutions and scoped Incidents. |
+| 6 | SLA Risk, Queue and Ticket Stats share the deadline and violation evidence rules. Unreadable risk rows qualify the scan and matched total. Named violations, independently overdue deadlines and a verified empty deadline retain their expected results. |
+| 7 | Ticket Stats tracks unreadable or conflicting assignee identity separately from unassigned status. Both stream orders preserve the verified population and unassigned counts. Result text and metadata qualify lower-bound assignee counts, and the widget renders the qualification. |
+| 8 | Record projections apply the number resolver's decimal wire validator to display numbers. The registered list-to-get replay preserves the malformed row's internal ID and resolves the valid decimal string to its own record. Problem, Solution and generic change projections use the same validator. |
+
+The consumer audit covered mapped lists, scoped incidents and users, both stats
+streams, queues and SLA risk, group, requester and personal-group lookups,
+number resolution, custom fields, record search, comments, attachments, audits,
+time tracks, task variants, warranties, calendar and safe-delete previews.
+Local controls preserve SWSD's setup links, empty page-zero sentinels, short
+headerless roles, repeating 153-row categories, the 28-page groups capture, and
+the 150-row Problems capture and its 12/3 filtered split. No live-tenant calls
+were made.
+
+### Round 6 verification
+
+- Build, typecheck, lint and all 3,195 tests across 115 files passed. The published 3.6.0 schema comparison passed for all 148 tools. Registered tool replays also validate default payloads against the published schemas.
+- The 158 release-safety tests and eight transport checks passed. The add-only docs built 12 pages and passed three prebuild tests. The changelog passed Keep a Changelog 1.1.0 validation, and the root and bundled copies are byte-identical.
+- The Windows companion checks passed on the pinned and packed runtimes, including the catalogs, install and repair, WPF controls, update, diagnostics, DPI layout and awareness, and all STDIO profiles. The optional foreground presentation probe warned. The runtime recipe and companion script were restored byte for byte, and the pinned runtime was reinstalled.

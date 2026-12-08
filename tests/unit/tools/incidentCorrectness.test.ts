@@ -26,7 +26,7 @@ const tools = [
 ];
 const row = (id: number, assignee = 'me@example.test', requester = 'wanted@example.test') => ({
   id, name: `Synthetic incident ${String(id)}`, assignee: { email: assignee },
-  requester: { email: requester }, updated_at: '2026-11-04T20:00:00Z', due_at: '2026-11-05T12:00:00Z',
+  requester: { email: requester }, updated_at: '2026-11-04T20:00:00Z', due_at: '2026-11-05T12:00:00Z', sla_violations: [],
 });
 type Result = {
   isError?: boolean;
@@ -157,7 +157,7 @@ describe('incident correctness', () => {
   });
 
   it('collects SLA matches across pages and marks a result cap as truncated', async () => {
-    const { run, get } = setup(tools[3], [[{ ...row(1234567), due_at: undefined }], [row(1234568)], [row(1234569)]], 4);
+    const { run, get } = setup(tools[3], [[{ ...row(1234567), due_at: null }], [row(1234568)], [row(1234569)]], 4);
     const { structuredContent: sc } = await run({ per_page: 1, max_results: 2 });
     expect(get).toHaveBeenCalledTimes(3);
     expect(sc.incidents.map(i => i.id)).toEqual([1234568, 1234569]);
@@ -167,7 +167,7 @@ describe('incident correctness', () => {
 
   it('stops the SLA scan at ten pages even when no rows match', async () => {
     const { run, get } = setup(tools[3], Array.from({ length: 10 }, (_, index) =>
-      [{ ...row(1234567 + index), due_at: undefined }]), 100);
+      [{ ...row(1234567 + index), due_at: null }]), 100);
     const { structuredContent: sc } = await run({ per_page: 1, max_results: 2 });
     expect(get).toHaveBeenCalledTimes(10);
     expect(sc.incidents).toEqual([]);
@@ -201,7 +201,7 @@ describe('incident correctness', () => {
   });
 
   it('reports a complete SLA scan without truncation and excludes no-due rows from matched total', async () => {
-    const { run, get } = setup(tools[3], [[{ id: 1234567, name: 'No due date' }], [row(1234568)]], 2);
+    const { run, get } = setup(tools[3], [[{ ...row(1234567), due_at: null }], [row(1234568)]], 2);
     const { structuredContent: sc } = await run({ per_page: 1, max_results: 10 });
     expect(get).toHaveBeenCalledTimes(2);
     expect(sc.incidents.map(i => i.id)).toEqual([1234568]);

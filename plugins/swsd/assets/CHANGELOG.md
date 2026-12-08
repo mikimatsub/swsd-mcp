@@ -54,6 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Combine readable ticket stats fields from equally recent records. Preserve
   verified SLA evidence when optional violation data is malformed and label
   lower bounds and recorded resolution counts in the widget.
+- Preserve directory row offsets through short or oversized upstream pages.
+  Verify group search exhaustion before certifying a match count or team scope.
+- Read pagination Link relations in any parameter order and reject recognizable
+  assignment aliases and typos that would otherwise broaden a read.
+- Search visible HTML alongside plain-text descriptions and omit unreadable
+  display numbers while retaining record IDs.
+- Qualify queue and SLA risk results when a deadline or violation cannot be
+  verified. Label incomplete assignee breakdowns while preserving verified
+  ticket and unassigned counts.
 - Continue short pages for identity and ticket reads, hydrate missing search
   titles, and reconcile all custom-field probes before restarting pagination.
 - Use verified completion evidence when filtering legacy tasks to Completed.

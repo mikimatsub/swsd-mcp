@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { wireId } from '../../swsd/recordShape.js';
 import { CreateServiceRequestInput } from '../../schemas/serviceRequest.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
@@ -147,10 +148,7 @@ export function registerCreateServiceRequest(
           );
         }
 
-        const number =
-          typeof r.number === 'number' && Number.isFinite(r.number)
-            ? r.number
-            : undefined;
+        const number = wireId(r.number);
         const numberPart = number !== undefined ? String(number) : String(id);
         const varCount = input.request_variables.length;
         const varWord = varCount === 1 ? 'request_variable' : 'request_variables';

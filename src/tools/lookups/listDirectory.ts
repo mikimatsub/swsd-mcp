@@ -3,7 +3,7 @@ import { PaginationOutput } from '../../schemas/output.js';
 import type { SwsdClient } from '../../swsd/client.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { toGroupSummary } from '../../swsd/mappers/lookup.js';
-import { canContainWholeCollection, hasPageBounds, hasPaginationHeaders, pageContinuation, PageWalk, repeatsPage } from '../../swsd/pagination.js';
+import { canContainWholeCollection, canUseRequestedPage, hasPaginationHeaders, pageContinuation, PageWalk, repeatsPage } from '../../swsd/pagination.js';
 import { InputError } from '../../utils/idResolver.js';
 
 const ROW_LIMIT = 10_000;
@@ -31,7 +31,7 @@ export async function resolveTeamByName(client: SwsdClient, name: string) {
 
 export async function listDirectory<T extends { id: number; name: string }>(
   client: SwsdClient, path: string, map: (row: unknown) => T | null, input: ListLookupInput,
-  options: { nativeName?: boolean; shortUnpaged?: boolean; matches?: (item: T) => boolean } = {},
+  options: { nativeName?: boolean; mayIgnorePage?: boolean; shortUnpaged?: boolean; matches?: (item: T) => boolean } = {},
 ) {
   const query = input.query?.trim().toLowerCase();
   const native = options.nativeName && input.query ? { name: input.query } : {};
@@ -47,10 +47,9 @@ export async function listDirectory<T extends { id: number; name: string }>(
   };
   const size = matches ? SCAN_SIZE : input.per_page;
   const requested = !matches ? await read(input.page, size) : undefined;
-  // Without page bounds the same upstream page may straddle two caller pages.
-  // Reconstruct local offsets for every continuation, including a nonempty tail.
-  if (requested && requested.rows.length <= requested.response.pagination.per_page &&
-    (hasPageBounds(requested.response) || (input.page === 1 && requested.response.pagination.total === 0))) {
+  // Every continuation uses caller row offsets. A short upstream tail can
+  // straddle caller pages when earlier upstream pages used another size.
+  if (requested && canUseRequestedPage(requested.response, requested.rows.length, size)) {
     const observed = new PageWalk(input.page).observe(input.page, requested.response, requested.rows);
     if (observed.incomplete) throw new InputError(inconsistent);
     return { items: observed.items, pagination: observed.pagination };
@@ -62,7 +61,6 @@ export async function listDirectory<T extends { id: number; name: string }>(
   let matchCount = 0;
   let firstUnbounded: T[] | undefined;
   let firstComplete = false;
-  let upstreamBrowse = false;
   const end = offset + input.per_page;
   const slice = (complete: boolean) => ({
     items, pagination: { page: input.page, per_page: input.per_page, total: complete ? matchCount : undefined,
@@ -96,7 +94,8 @@ export async function listDirectory<T extends { id: number; name: string }>(
     if (total !== undefined && prefetchedTotal !== undefined && total !== prefetchedTotal) throw new InputError(inconsistent);
     const mayIgnorePage = canContainWholeCollection(response, rows.length);
     if (matches && ((total ?? 0) > ROW_LIMIT || rows.length > ROW_LIMIT)) throw rowLimit();
-    if (page === 2 && firstUnbounded && mayIgnorePage && repeatsPage(firstUnbounded, rows)) {
+    if (page === 2 && firstUnbounded && mayIgnorePage && repeatsPage(firstUnbounded, rows) &&
+      (options.mayIgnorePage || firstComplete || total === rows.length)) {
       verifyPrefetched(page, firstUnbounded.length, firstUnbounded);
       return slice(true);
     }
@@ -115,19 +114,6 @@ export async function listDirectory<T extends { id: number; name: string }>(
     const observed = walk.observe(page, response, rows, { probeToEnd: !shortFirst });
     if (matches && (observed.distinct > ROW_LIMIT || (observed.advertisedTotal ?? 0) > ROW_LIMIT)) throw rowLimit();
     if (observed.incomplete || (page === 1 && rows.length === 0 && laterRows)) throw new InputError(inconsistent);
-    if (page === 1 && requested) {
-      upstreamBrowse = hasPageBounds(response) && rows.length <= observed.pagination.per_page;
-    }
-    if (upstreamBrowse) {
-      // A later response may omit the bounds that established the browse mode.
-      if (page === input.page) return { items: observed.items, pagination: observed.pagination };
-      if (observed.complete) {
-        verifyPrefetched(page, observed.distinct);
-        return { items: [], pagination: { ...observed.pagination, page: input.page } };
-      }
-      if (observed.nextPage === undefined) break;
-      continue;
-    }
     if (page === 1 && mayIgnorePage) firstUnbounded = observed.items;
     collect(observed.items);
     if (observed.complete) {

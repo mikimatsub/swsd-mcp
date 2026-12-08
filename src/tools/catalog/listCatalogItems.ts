@@ -1,3 +1,4 @@
+import { validateListFilters } from '../../schemas/listFilters.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ListCatalogItemsInput } from '../../schemas/catalogItem.js';
@@ -33,7 +34,7 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
         'Onboarding", "Software Request") with a defined set of input variables ' +
         '(form fields). Use swsd_get_catalog_item to inspect a single item\'s ' +
         'variables, then swsd_create_service_request to submit a request.',
-      inputSchema: ListCatalogItemsInput,
+      inputSchema: validateListFilters(ListCatalogItemsInput),
       outputSchema: z.object({
         items: z.array(CatalogItemSummaryOutput),
         pagination: PaginationWithScopeOutput,
@@ -48,7 +49,7 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
     async (input) => {
       try {
         const { page, per_page, ...filters } = input;
-        const applied_filters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value?.trim()));
+        const applied_filters = Object.fromEntries(Object.entries(filters).filter(([, value]) => typeof value === 'string' && value.trim()));
         const state = input.state?.trim() && foldLabel(input.state);
         const department = input.department?.trim() && foldLabel(input.department);
         const site = input.site?.trim() && foldLabel(input.site);

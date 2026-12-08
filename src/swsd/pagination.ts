@@ -38,17 +38,26 @@ export function withTotalScope(
   };
 }
 
-const LINK_PART_RE = /<([^>]+)>\s*;\s*rel=(?:"([^"]+)"|([^;\s,]+))/g;
+// A quoted parameter can contain separators or escaped quotes (RFC 8288 §3).
+const LINK_VALUE = /(?:^|,)\s*<([^>]*)>((?:[^,"<]|"(?:[^"\\]|\\.)*")*)/g;
+const LINK_PARAMETER = /;\s*([^=;,\s]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;,\s]+)))?/g;
 
 /** Parse the pagination relations without using their URLs for requests. */
 export function parseLinkHeader(header: string | null | undefined): Map<string, string> {
   const links = new Map<string, string>();
-  for (const match of (header ?? '').matchAll(LINK_PART_RE)) {
-    for (const relation of (match[2] ?? match[3] ?? '').split(/\s+/)) {
-      if (relation && match[1]) {
-        const prior = links.get(relation);
-        links.set(relation, prior === undefined || prior === match[1] ? match[1] : '');
-      }
+  for (const [, target, parameters] of (header ?? '').matchAll(LINK_VALUE)) {
+    let relations: string | undefined;
+    let anchored = false;
+    for (const [, name, quoted, token] of parameters!.matchAll(LINK_PARAMETER)) {
+      if (name!.toLowerCase() === 'anchor') anchored = true;
+      if (name!.toLowerCase() === 'rel') relations ??= quoted?.replace(/\\(.)/g, '$1') ?? token ?? '';
+    }
+    if (anchored) continue;
+    for (const relation of relations?.trim().split(/\s+/) ?? []) {
+      if (!relation) continue;
+      const key = /^[a-z][a-z0-9.-]*$/i.test(relation) ? relation.toLowerCase() : relation;
+      const prior = links.get(key);
+      links.set(key, prior === undefined || prior === target ? target! : '');
     }
   }
   return links;
@@ -180,6 +189,25 @@ export function hasPageBounds(response: PageResponse): boolean {
   const links = parseLinkHeader(response.headers.get('link'));
   return response.lastPage !== undefined || response.headers.has('x-total-pages') ||
     links.has('last') || links.has('next') || links.has('prev');
+}
+
+/** A stateless caller slice can use an upstream page only when its row offset is known. */
+export function canUseRequestedPage(response: PageResponse, rows: number, requestedSize: number): boolean {
+  const { page } = response.pagination;
+  const { total, size, lastPage, next, terminal } = pageEvidence(response.headers, page, rows, response.collection);
+  if (rows > requestedSize) return false;
+  if (page === 1) {
+    return (rows === 0 && total === 0) || ((size === undefined || size === requestedSize) &&
+      (lastPage === 1 || (rows === requestedSize && hasPageBounds(response))));
+  }
+  if (size !== requestedSize || total === undefined) return false;
+  const offset = (page - 1) * requestedSize;
+  if (rows === 0) return lastPage !== undefined && page > lastPage && offset >= total;
+  const finalPage = lastPage ?? (terminal ? page : undefined);
+  // Earlier pages can be short. Their capacity is an exact offset only if
+  // the current rows and the maximum on later pages leave no spare room.
+  return finalPage !== undefined && total === offset + rows + (finalPage - page) * size &&
+    (rows === size || (finalPage === page && next === undefined));
 }
 
 /** A whole-collection response cannot advertise an advancing page position. */

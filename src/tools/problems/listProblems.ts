@@ -1,3 +1,4 @@
+import { validateListFilters } from '../../schemas/listFilters.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ListProblemsInput } from '../../schemas/problem.js';
@@ -61,7 +62,7 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
         'detail of any one row. Filters apply to each fetched page ' +
         '(multiple values within a filter are OR-ed). Use this when investigating ' +
         'recurring incidents or identifying root causes that span multiple tickets.',
-      inputSchema: ListProblemsInput,
+      inputSchema: validateListFilters(ListProblemsInput),
       outputSchema: z.object({
         problems: z.array(ProblemSummaryOutput),
         pagination: PaginationWithScopeOutput,

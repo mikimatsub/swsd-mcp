@@ -73,4 +73,5 @@ export interface TicketStatsMetricEvidence {
   resolved_in_window?: 'recorded';
   breached?: 'lower_bound';
   unassigned?: 'lower_bound';
+  by_assignee?: 'lower_bound';
 }

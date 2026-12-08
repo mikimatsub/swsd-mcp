@@ -456,7 +456,7 @@ function layoutParams(
 }
 
 function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig): void {
-  const scopeFilters = ['state', 'states', 'state_is_not', 'group', 'group_assignee_id', 'assigned_to_group', 'assignee_email'];
+  const scopeFilters = ['state', 'states', 'state_is_not'];
   server.registerTool(
     cfg.toolList,
     {

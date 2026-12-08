@@ -65,7 +65,7 @@ export function toGenericRecordSummary(raw: unknown): GenericRecordSummary | nul
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     status: stringOrUndefined(raw.status),

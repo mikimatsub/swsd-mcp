@@ -1,3 +1,4 @@
+import { validateListFilters } from '../../schemas/listFilters.js';
 import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -99,7 +100,7 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
     'swsd_list_tasks',
     {
       description: 'List tasks assigned to a specified person across SWSD tickets. Resolves their verified personal group and can filter by task states. Returns a compact parent record when SWSD supplies one.',
-      inputSchema: Input,
+      inputSchema: validateListFilters(Input),
       outputSchema: z.union([Output, Output.extend({ tasks: z.array(TaskOutput.extend({ parent: LinkedParentOutput.nullable() })) })]),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },

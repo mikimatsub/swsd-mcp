@@ -67,6 +67,14 @@ describe('parseLinkHeader', () => {
     const m = parseLinkHeader('<https://example.com/?page=2>; rel=next');
     expect(m.get('next')).toBe('https://example.com/?page=2');
   });
+
+  it('reads later parameters and keeps commas, semicolons and escaped quotes inside their values', () => {
+    const header = String.raw`</incidents.json?page=2>; title="Quoted \"text\", <?page=99>; rel=last"; type="application/json"; REL="Next",
+      <?page=3&tag=a,b>; type="application/json"; rel=last; rel=next, <?page=4>; anchor="/other.json"; rel=next`;
+    expect([...parseLinkHeader(header)]).toEqual([
+      ['next', '/incidents.json?page=2'], ['last', '?page=3&tag=a,b'],
+    ]);
+  });
 });
 
 describe('extractPagination', () => {

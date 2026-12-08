@@ -3,7 +3,7 @@ import { requireListArray } from '../../swsd/list-helper.js';
 import { hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { plainDescription } from '../../utils/incidentText.js';
+import { descriptionText } from '../../utils/incidentText.js';
 
 export function foldLabel(value: string): string {
   return value.trim().toLowerCase();
@@ -11,8 +11,11 @@ export function foldLabel(value: string): string {
 
 export function matchesRecordText(row: Record<string, unknown>, query: string): boolean {
   const text = foldLabel(query);
-  return (typeof row.name === 'string' && foldLabel(row.name).includes(text)) ||
-    foldLabel(plainDescription(row)).includes(text);
+  if (typeof row.name === 'string' && foldLabel(row.name).includes(text)) return true;
+  for (const description of descriptionText(row)) {
+    if (foldLabel(description).includes(text)) return true;
+  }
+  return false;
 }
 
 export function hasRecordSearchFields(row: Record<string, unknown>): boolean {

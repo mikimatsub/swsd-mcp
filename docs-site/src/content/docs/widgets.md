@@ -106,6 +106,9 @@ many scanned tickets lack resolution timestamps or SLA violation data.
 
 Use `result_format: "coverage"` for per-query coverage. The widget also renders saved 3.6.0 results and labels counts from truncated scans as observations.
 
+When assignee identity cannot be verified on some tickets, the assignee table
+labels displayed counts as lower bounds. Verified totals can still be shown.
+
 ### `comment-thread`
 
 ![comment-thread widget rendered with Acme Corp example data, dark theme](/widgets/comment-thread-dark.png)

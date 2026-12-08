@@ -11,6 +11,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { readSlaEvidence } from '../../swsd/mappers/slaRisk.js';
 import { PageWalk, PaginationIntegrityError } from '../../swsd/pagination.js';
 import { normalizedEmail, record, wireId } from '../../swsd/recordShape.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
@@ -52,15 +53,6 @@ function individualAssignment(value: unknown): boolean | undefined {
 
 function earlierThan(left: IncidentTimestamp | undefined, right: IncidentTimestamp | undefined): boolean {
   return right !== undefined && (left === undefined || compareIncidentTimestamps(left, right) < 0);
-}
-
-function slaEvidence(raw: Record<string, unknown>, detail: IncidentDetail, now: IncidentTimestamp) {
-  const deadline = parseIncidentTimestamp(raw.due_at);
-  const overdue = deadline ? compareIncidentTimestamps(deadline, now) < 0
-    : raw.due_at === null || raw.due_at === '' ? false : undefined;
-  const violation = detail.sla_violations?.some(row => Boolean(row.name?.trim() || row.violation_type?.trim()))
-    ? true : Array.isArray(raw.sla_violations) && raw.sla_violations.length === 0 ? false : undefined;
-  return { overdue, violation };
 }
 
 function consensus<T>(values: readonly (T | undefined)[]) {
@@ -120,7 +112,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       const scans = [createdStream, updatedStream];
       let pagesScanned = 0;
       const candidates = new Map<number, { updated: IncidentTimestamp | undefined; created: Set<string>; projections: Array<{
-        detail: IncidentDetail; sla: ReturnType<typeof slaEvidence>;
+        detail: IncidentDetail; sla: Pick<ReturnType<typeof readSlaEvidence>, 'overdue' | 'violation'>;
       }> }>();
       while (scans.length > 0 && pagesScanned < input.max_pages) {
         const current = scans.shift()!;
@@ -144,7 +136,9 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           const raw = record(row);
           const id = wireId(raw?.id);
           const detail = toIncidentDetail(raw);
-          return raw && id && detail ? { id, detail, sla: slaEvidence(raw, detail, scanTime) } : null;
+          if (!raw || !id || !detail) return null;
+          const { overdue, violation } = readSlaEvidence(raw.due_at, raw.sla_violations, scanTime);
+          return { id, detail, sla: { overdue, violation } };
         });
         const observed = current.walk.observe(current.page, response, details);
         coverage.upstream_candidates = observed.pagination.total ?? null;
@@ -186,6 +180,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       let missingDuration = false;
       let missingSlaData = 0;
       let missingAssignee = 0;
+      let unresolvedAssigneeIdentity = 0;
       let unresolvedBreachStatus = false;
       let conflictingMetrics = false;
       let conflictingProjections = 0;
@@ -206,7 +201,8 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           return {
             resolvedAt: resolved && formatIncidentTimestamp(resolved), open, state, assigned, ...sla,
             priority: summary.priority?.trim() || undefined,
-            email: assigned ? summary.assignee_email?.trim().toLowerCase() : undefined,
+            email: assigned ? normalizedEmail(summary.assignee_email) : undefined,
+            assigneeId: assigned ? wireId(record(detail.assignee)?.id) : undefined,
             category: summary.category?.trim() || undefined,
           };
         });
@@ -267,7 +263,11 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         increment(states, state ?? 'Unknown');
         increment(priorities, agreed('priority').value ?? 'Unknown');
         const email = agreed('email').value;
-        if (email && assigned) increment(assignees, email);
+        const assigneeId = agreed('assigneeId');
+        if (assigned) {
+          if (email && !assigneeId.conflict) increment(assignees, email);
+          else unresolvedAssigneeIdentity++;
+        }
         const category = agreed('category');
         increment(categories, category.value ?? (category.conflict ? 'Unknown' : 'Uncategorized'));
         if (projectionConflict) conflictingProjections++;
@@ -311,11 +311,23 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         scan: { pages_scanned: pagesScanned, truncated: !exact, inconsistent_membership: inconsistentMembership,
           created: createdStream.coverage, updated: updatedStream.coverage },
       };
+      const incompleteBreakdown = missingAssignee + unresolvedAssigneeIdentity;
+      const evidence: TicketStatsMetricEvidence = {
+        ...(missingState ? { open: 'lower_bound' } : {}),
+        ...(missingAssignee ? { unassigned: 'lower_bound' } : {}),
+        ...(unresolvedBreachStatus ? { breached: 'lower_bound' } : {}),
+        ...(missingResolvedAt ? { resolved_in_window: 'recorded' } : {}),
+        ...(incompleteBreakdown ? { by_assignee: 'lower_bound' } : {}),
+      };
+      const breakdownNote = incompleteBreakdown
+        ? ` The assignee breakdown is incomplete for ${incompleteBreakdown} tickets with unresolved assignee data. Displayed assignee counts are lower bounds.`
+        : '';
       const summary = `Ticket stats found ${counts.total} qualifying tickets across ${pagesScanned} pages${team ? ` for ${team.name}` : ''}.` +
         (exact ? '' : ' The exact ticket total is unknown.') +
         ` Among scanned tickets, ${counts.open} were open and ${counts.breached} showed an SLA breach.` +
-        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.`;
-      if (input.result_format === 'coverage') return structuredResult(result, summary);
+        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.` + breakdownNote;
+      const metricMeta = Object.keys(evidence).length ? { 'swsd/ticketStatsMetricEvidence': evidence } : undefined;
+      if (input.result_format === 'coverage') return structuredResult(result, summary, metricMeta);
       if (!exact || conflictingMetrics) return toolError(
         'Ticket stats are incomplete for the original result format.',
         'Use result_format=coverage for verified totals and observations, or narrow the time window and retry.',
@@ -328,19 +340,13 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         by_assignee: result.scanned.by_assignee, by_category: result.scanned.by_category,
         median_resolution_hours: missingDuration ? null : median,
       });
-      const evidence: TicketStatsMetricEvidence = {
-        ...(missingState ? { open: 'lower_bound' } : {}),
-        ...(missingAssignee ? { unassigned: 'lower_bound' } : {}),
-        ...(unresolvedBreachStatus ? { breached: 'lower_bound' } : {}),
-        ...(missingResolvedAt ? { resolved_in_window: 'recorded' } : {}),
-      };
       return structuredResult(legacy, summary +
         (missingState ? ' The open count is a lower bound because some states were unreadable or absent.' : '') +
         (missingAssignee ? ' The unassigned count is a lower bound because some assignee data was unreadable or absent.' : '') +
         (unresolvedBreachStatus ? ' The breach count is a lower bound because some SLA data was unreadable or absent.' : '') +
         (missingResolvedAt ? ' The resolution count and median use recorded resolution timestamps only.' : '') +
         (missingDuration ? ' The median is unavailable because a recorded resolution has no verified duration.' : ''),
-      Object.keys(evidence).length > 0 ? { 'swsd/ticketStatsMetricEvidence': evidence } : undefined);
+      metricMeta);
     } catch (err) {
       return mapSwsdError(err);
     }

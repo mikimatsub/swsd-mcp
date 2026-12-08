@@ -53,8 +53,8 @@ describe('computeSlaRisk', () => {
     expect(result.minutes_to_breach).toBe(2880);
   });
 
-  it('returns "no_due_date" when due_at is undefined and no violations', () => {
-    const result = computeSlaRisk(undefined, [], 24, NOW);
+  it('returns "no_due_date" with a null deadline and a verified empty violation array', () => {
+    const result = computeSlaRisk(null, [], 24, NOW);
     expect(result.risk).toBe('no_due_date');
     expect(result.minutes_to_breach).toBeUndefined();
     expect(result.due_at).toBeUndefined();
@@ -72,9 +72,11 @@ describe('computeSlaRisk', () => {
     expect(result.risk).toBe('no_due_date');
   });
 
-  it('returns "no_due_date" for unparseable due_at without violations', () => {
-    const result = computeSlaRisk('not-a-date', [], 24, NOW);
-    expect(result.risk).toBe('no_due_date');
+  it.each([
+    ['not-a-date', []], ['2026-02-30', []], [undefined, []], [null, [{}]], [null, undefined],
+    ['2026-06-02T12:00:00Z', {}],
+  ])('leaves unreadable SLA evidence unclassified (%j, %j)', (due, violations) => {
+    expect(computeSlaRisk(due, violations, 24, NOW)).toBeUndefined();
   });
 
   it('returns "breached" for unparseable due_at with violations', () => {

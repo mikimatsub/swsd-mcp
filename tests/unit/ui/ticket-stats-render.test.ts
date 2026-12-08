@@ -51,7 +51,7 @@ describe('ticket stats widget rendering', () => {
       expect(tiles.map(tile => tile.querySelector('small')?.textContent)).toEqual([
         undefined, 'Lower bound', undefined, 'Recorded', 'Lower bound', 'Lower bound',
       ]);
-      expect(root.querySelector('.notice')).toBeNull();
+      expect(root.querySelector('[role="status"]')?.textContent).toContain('Assignee breakdown incomplete');
       options.onResult(legacyFixture);
       expect(root.querySelector('.kpi small')?.textContent).toBe('120 observed');
       expect(root.textContent).not.toContain('Lower bound');

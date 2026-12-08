@@ -85,11 +85,11 @@ describe('swsd_sla_risk - risk computation and sorting', () => {
 
   it('computes risk buckets correctly and sorts breached first', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'ok', due_at: '2026-06-03T12:00:00Z' },
-      { id: 2, name: 'breached', due_at: '2026-06-01T10:00:00Z' },
-      { id: 3, name: 'critical', due_at: '2026-06-01T14:00:00Z' },
-      { id: 4, name: 'warning', due_at: '2026-06-02T08:00:00Z' },
-      { id: 5, name: 'no-due' },
+      { id: 1, name: 'ok', due_at: '2026-06-03T12:00:00Z', sla_violations: [] },
+      { id: 2, name: 'breached', due_at: '2026-06-01T10:00:00Z', sla_violations: [] },
+      { id: 3, name: 'critical', due_at: '2026-06-01T14:00:00Z', sla_violations: [] },
+      { id: 4, name: 'warning', due_at: '2026-06-02T08:00:00Z', sla_violations: [] },
+      { id: 5, name: 'no-due', due_at: null, sla_violations: [] },
     ]);
 
     const result = (await tool.handler(
@@ -129,8 +129,8 @@ describe('swsd_sla_risk - risk computation and sorting', () => {
 
   it('excludes no_due_date by default', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'has-due', due_at: '2026-06-03T12:00:00Z' },
-      { id: 2, name: 'no-due' },
+      { id: 1, name: 'has-due', due_at: '2026-06-03T12:00:00Z', sla_violations: [] },
+      { id: 2, name: 'no-due', due_at: null, sla_violations: [] },
     ]);
 
     const result = (await tool.handler({ page: 1, per_page: 25 }, {})) as StructuredToolResult;
@@ -142,10 +142,10 @@ describe('swsd_sla_risk - risk computation and sorting', () => {
 
   it('returns correct counts per risk level', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'b1', due_at: '2026-06-01T10:00:00Z' },
-      { id: 2, name: 'b2', due_at: '2026-06-01T09:00:00Z' },
-      { id: 3, name: 'c1', due_at: '2026-06-01T14:00:00Z' },
-      { id: 4, name: 'ok1', due_at: '2026-06-05T12:00:00Z' },
+      { id: 1, name: 'b1', due_at: '2026-06-01T10:00:00Z', sla_violations: [] },
+      { id: 2, name: 'b2', due_at: '2026-06-01T09:00:00Z', sla_violations: [] },
+      { id: 3, name: 'c1', due_at: '2026-06-01T14:00:00Z', sla_violations: [] },
+      { id: 4, name: 'ok1', due_at: '2026-06-05T12:00:00Z', sla_violations: [] },
     ]);
 
     const result = (await tool.handler({ page: 1, per_page: 25 }, {})) as StructuredToolResult;
@@ -178,7 +178,7 @@ describe('swsd_sla_risk - server-side assignee filter', () => {
   it('verifies the assignee case-insensitively after server filtering', async () => {
     seedPersonalGroup(client, 'me@example.com');
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'mine', assignee: { email: 'Me@Example.com' }, due_at: '2026-06-03T12:00:00Z' },
+      { id: 1, name: 'mine', assignee: { email: 'Me@Example.com' }, due_at: '2026-06-03T12:00:00Z', sla_violations: [] },
     ]);
 
     const result = (await tool.handler(

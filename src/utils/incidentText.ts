@@ -1,6 +1,6 @@
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { MAX_QUERY_CHARS } from '../schemas/limits.js';
-import { record } from '../swsd/recordShape.js';
+import { record, wireId } from '../swsd/recordShape.js';
 import { InputError } from './idResolver.js';
 
 const TEXT_BOUNDARIES = new Set([
@@ -10,9 +10,9 @@ const TEXT_BOUNDARIES = new Set([
 ]);
 const HIDDEN_ELEMENTS = new Set(['script', 'style', 'template', 'noscript', 'title']);
 
-export function plainDescription(row: Record<string, unknown>): string {
-  if (typeof row.description_no_html === 'string') return row.description_no_html;
-  if (typeof row.description !== 'string') return '';
+export function* descriptionText(row: Record<string, unknown>): Generator<string> {
+  if (typeof row.description_no_html === 'string') yield row.description_no_html;
+  if (typeof row.description !== 'string') return;
   const stack: Array<DefaultTreeAdapterTypes.ChildNode | ' '> = parseFragment(row.description).childNodes.slice().reverse();
   const text: string[] = [];
   while (stack.length) {
@@ -27,7 +27,7 @@ export function plainDescription(row: Record<string, unknown>): string {
       for (let child = node.childNodes.length - 1; child >= 0; child--) stack.push(node.childNodes[child]!);
     }
   }
-  return text.join('');
+  yield text.join('');
 }
 
 export function planIncidentText(query: string | undefined, mode: 'any' | 'all' = 'any', scoped: boolean) {
@@ -46,10 +46,16 @@ export function planIncidentText(query: string | undefined, mode: 'any' | 'all' 
   const match = (value: unknown) => {
     const row = record(value);
     if (!row) return false;
-    const fields = [row.name, plainDescription(row), String(row.number ?? '')]
-      .map(field => typeof field === 'string' ? field.toLowerCase() : '');
-    const includes = (word: string) => fields.some(field => field.includes(word));
-    return mode === 'all' ? words.every(includes) : words.some(includes);
+    const fields = [typeof row.name === 'string' ? row.name.toLowerCase() : '', String(wireId(row.number) ?? '')];
+    let remaining = words.filter(word => !fields.some(field => field.includes(word)));
+    const matched = () => mode === 'all' ? remaining.length === 0 : remaining.length < words.length;
+    if (matched()) return true;
+    for (const description of descriptionText(row)) {
+      const text = description.toLowerCase();
+      remaining = remaining.filter(word => !text.includes(word));
+      if (matched()) return true;
+    }
+    return false;
   };
   return { echo: { query: text, query_match: mode }, query: scoped ? undefined : expression, match: scoped ? match : undefined };
 }

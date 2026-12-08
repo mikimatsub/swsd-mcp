@@ -10,8 +10,9 @@ import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
-import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
-import { computeSlaRisk, type SlaRiskLevel } from '../../swsd/mappers/slaRisk.js';
+import { toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { computeSlaRisk } from '../../swsd/mappers/slaRisk.js';
+import { record } from '../../swsd/recordShape.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
 import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
 import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
@@ -98,25 +99,33 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         const fallback = emptyPagination(input.page, input.per_page);
         const response = assignee === null ? undefined : await ctx.client.get<unknown>('/incidents.json', params);
         const candidates = response ? requireListArray(response.body) : [];
-        const clientFilterApplied = assignee !== null && updated.cutoff !== undefined;
         const observed = response && new PageWalk(input.page).observe(input.page, response, candidates.map(row => {
           requireAssignmentScope(row, input.assigned_to_group, assignee);
           const incident = toIncidentSummary(row);
           return incident ? { id: incident.id, incident, row } : null;
         }));
+        let unreadableRisk = 0;
         const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
           if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
-          const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);
-          return [{ ...incident, minutes_to_breach: risk.minutes_to_breach, risk: risk.risk }];
+          const raw = record(row)!;
+          const risk = computeSlaRisk(raw.due_at, raw.sla_violations, 24, now);
+          if (!risk) {
+            unreadableRisk++;
+            return [];
+          }
+          return [{ ...incident, ...risk }];
         });
 
+        const clientFilterApplied = assignee !== null && (updated.cutoff !== undefined || unreadableRisk > 0);
+        const incomplete = observed?.incomplete || unreadableRisk > 0;
         const pagination = observed?.pagination ?? fallback;
         const summary =
           `Queue: ${String(withRisk.length)} incident${withRisk.length === 1 ? '' : 's'} ` +
           `${resolvedEmail ? `for ${resolvedEmail} ` : ''}` +
           `from ${String(candidates.length)} candidate${candidates.length === 1 ? '' : 's'} ` +
           `on page ${String(pagination.page)}.` +
-          (observed?.incomplete ? ' SWSD returned incomplete results.' : '');
+          (observed?.incomplete ? ' SWSD returned incomplete results.' : '') +
+          (unreadableRisk ? ` SLA risk could not be verified for ${unreadableRisk} incidents. Use swsd_get_incident with detail_level=long for SLA details.` : '');
 
         return structuredResult(
           {
@@ -133,10 +142,10 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
               url: i.url,
               due_at: i.due_at,
               minutes_to_breach: i.minutes_to_breach,
-              risk: i.risk as SlaRiskLevel,
+              risk: i.risk,
             })),
             pagination: observed ? withTotalScope(pagination, clientFilterApplied,
-              Object.keys(applied_filters).length > 0, withRisk.length, observed.complete) : fallback,
+              Object.keys(applied_filters).length > 0, withRisk.length, observed.complete && !incomplete) : fallback,
             applied_filters,
             assignee_email: resolvedEmail,
             scan: {
@@ -147,7 +156,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
             },
           },
           summary,
-          observed?.incomplete ? { 'swsd/incomplete': true } : undefined,
+          incomplete ? { 'swsd/incomplete': true } : undefined,
         );
       } catch (err) {
         return mapSwsdError(err);

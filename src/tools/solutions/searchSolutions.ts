@@ -1,3 +1,4 @@
+import { validateListFilters } from '../../schemas/listFilters.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { SearchSolutionsInput } from '../../schemas/solution.js';
@@ -34,7 +35,7 @@ export function registerSearchSolutions(server: McpServer, ctx: ToolContext): vo
         'search across titles and descriptions; pass `category` to filter to a ' +
         'category name. Returns compact summaries with truncated excerpts (240 chars). ' +
         'Filters are applied on each fetched page. Use swsd_get_solution for the full HTML body.',
-      inputSchema: SearchSolutionsInput,
+      inputSchema: validateListFilters(SearchSolutionsInput),
       outputSchema: z.object({
         solutions: z.array(SolutionSummaryOutput),
         pagination: PaginationOutput,

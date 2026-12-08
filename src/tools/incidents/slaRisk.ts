@@ -12,8 +12,9 @@ import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope, type PaginationMeta } from '../../swsd/pagination.js';
-import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
-import { computeSlaRisk, sortByRisk } from '../../swsd/mappers/slaRisk.js';
+import { toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { computeSlaRisk, sortByRisk, type SlaRiskResult } from '../../swsd/mappers/slaRisk.js';
+import { record } from '../../swsd/recordShape.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
 import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
@@ -98,8 +99,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         if (input.state_is_not?.length) params.state_is_not = input.state_is_not;
         const atRiskHours = input.at_risk_within_hours ?? 24;
         const includeNoDue = input.include_no_due_date ?? false;
-        const clientFilterApplied = assignee !== null && (!includeNoDue || updatedPlan.cutoff !== undefined);
-        const kept: Array<NonNullable<ReturnType<typeof toIncidentSummary>> & ReturnType<typeof computeSlaRisk>> = [];
+        const kept: Array<NonNullable<ReturnType<typeof toIncidentSummary>> & SlaRiskResult> = [];
         const walk = new PageWalk(input.page);
         const fallback = emptyPagination(input.page, input.per_page);
         let pagination: PaginationMeta = fallback;
@@ -108,6 +108,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         let page = input.page;
         let pagesScanned = 0;
         let candidatesScanned = 0;
+        let unreadableRisk = 0;
         while (assignee !== null) {
           const response = await ctx.client.get<unknown>('/incidents.json', { ...params, page });
           const raw = requireListArray(response.body);
@@ -123,9 +124,10 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           candidatesScanned += raw.length;
           for (const { incident: inc, row } of observed.items) {
             if (!passesUpdatedCutoff(inc.updated_at, updatedPlan.cutoff)) continue;
-            const detail = toIncidentDetail(row);
-            const risk = computeSlaRisk(inc.due_at, detail?.sla_violations ?? [], atRiskHours, now);
-            if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, ...risk });
+            const raw = record(row)!;
+            const risk = computeSlaRisk(raw.due_at, raw.sla_violations, atRiskHours, now);
+            if (!risk) unreadableRisk++;
+            else if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, ...risk });
           }
           if (observed.nextPage === undefined || input.max_results === undefined || kept.length >= input.max_results ||
             pagesScanned >= 10) break;
@@ -153,9 +155,11 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
 
         const hasAnyFilter = Object.keys(applied_filters).length > 0;
         const unscannedCandidates = hasUnscannedCandidates(pagination);
+        const clientFilterApplied = assignee !== null && (!includeNoDue || updatedPlan.cutoff !== undefined || unreadableRisk > 0);
+        incomplete ||= unreadableRisk > 0;
         const truncated = assignee !== null && (incomplete || input.page > 1 || unscannedCandidates || capped.length < kept.length);
         const scopedPagination = assignee === null ? fallback : withTotalScope(
-          pagination, clientFilterApplied, hasAnyFilter, kept.length, complete,
+          pagination, clientFilterApplied, hasAnyFilter, kept.length, complete && !incomplete,
         );
 
         const breachedCount = String(counts['breached'] ?? 0);
@@ -165,7 +169,8 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           `${String(counts['critical'] ?? 0)} critical, ${String(counts['warning'] ?? 0)} warning, ` +
           `${String(counts['ok'] ?? 0)} ok, ${String(counts['no_due_date'] ?? 0)} no due date) ` +
           `from ${String(candidatesScanned)} candidates across ${String(pagesScanned)} page(s)` +
-          `${truncated ? ' (truncated)' : ''}.`;
+          `${truncated ? ' (truncated)' : ''}.` +
+          (unreadableRisk ? ` SLA risk could not be verified for ${unreadableRisk} incidents. Use swsd_get_incident with detail_level=long for SLA details.` : '');
 
         return structuredResult(
           {
