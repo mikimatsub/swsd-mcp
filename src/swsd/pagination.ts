@@ -118,6 +118,7 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
       (terminal && page < lastPage) || (bodyLength > 0 && page > lastPage)));
   return {
     total: count ?? alternateCount, size, lastPage,
+    current, pages, prev,
     next: next !== undefined && next > page ? next : undefined,
     positioned: current === page && page > 1 || lastPage !== undefined || next !== undefined || terminal,
     terminal,
@@ -194,7 +195,7 @@ export function hasPageBounds(response: PageResponse): boolean {
 /** A stateless caller slice can use an upstream page only when its row offset is known. */
 export function canUseRequestedPage(response: PageResponse, rows: number, requestedSize: number): boolean {
   const { page } = response.pagination;
-  const { total, size, lastPage, next, terminal } = pageEvidence(response.headers, page, rows, response.collection);
+  const { total, size, lastPage, next, terminal, current, pages, prev } = pageEvidence(response.headers, page, rows, response.collection);
   if (rows > requestedSize) return false;
   if (page === 1) {
     return (rows === 0 && total === 0) || ((size === undefined || size === requestedSize) &&
@@ -204,8 +205,12 @@ export function canUseRequestedPage(response: PageResponse, rows: number, reques
   const offset = (page - 1) * requestedSize;
   if (rows === 0) return lastPage !== undefined && page > lastPage && offset >= total;
   const finalPage = lastPage ?? (terminal ? page : undefined);
-  // Earlier pages can be short. Their capacity is an exact offset only if
-  // the current rows and the maximum on later pages leave no spare room.
+  // SWSD's documented per_page contract applies when the count, page count,
+  // reported position and body all agree. https://apidoc.samanage.com/#section/Pagination
+  const positioned = current === page || (prev === page - 1 && (next === page + 1 || terminal));
+  if (positioned && pages === Math.ceil(total / size) && rows === Math.min(size, total - offset)) return true;
+  // With partial metadata, capacity proves the offset only when there is
+  // no room for an earlier page to be short.
   return finalPage !== undefined && total === offset + rows + (finalPage - page) * size &&
     (rows === size || (finalPage === page && next === undefined));
 }

@@ -51,6 +51,13 @@ function individualAssignment(value: unknown): boolean | undefined {
   return undefined;
 }
 
+function categoryLabel(value: unknown): string | null | undefined {
+  if (value === null || (typeof value === 'string' && !value.trim())) return null;
+  const category = record(value);
+  if (typeof category?.name !== 'string') return undefined;
+  return category.name.trim() || (wireId(category.id) === undefined ? null : undefined);
+}
+
 function earlierThan(left: IncidentTimestamp | undefined, right: IncidentTimestamp | undefined): boolean {
   return right !== undefined && (left === undefined || compareIncidentTimestamps(left, right) < 0);
 }
@@ -184,6 +191,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       let unresolvedBreachStatus = false;
       let conflictingMetrics = false;
       let conflictingProjections = 0;
+      let conflictingCategories = 0;
       const states = new Map<string, number>();
       const priorities = new Map<string, number>();
       const assignees = new Map<string, number>();
@@ -203,7 +211,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
             priority: summary.priority?.trim() || undefined,
             email: assigned ? normalizedEmail(summary.assignee_email) : undefined,
             assigneeId: assigned ? wireId(record(detail.assignee)?.id) : undefined,
-            category: summary.category?.trim() || undefined,
+            category: categoryLabel(detail.category),
           };
         });
         for (const stream of [createdStream, updatedStream]) {
@@ -269,6 +277,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           else unresolvedAssigneeIdentity++;
         }
         const category = agreed('category');
+        if (category.conflict) conflictingCategories++;
         increment(categories, category.value ?? (category.conflict ? 'Unknown' : 'Uncategorized'));
         if (projectionConflict) conflictingProjections++;
       }
@@ -322,10 +331,12 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       const breakdownNote = incompleteBreakdown
         ? ` The assignee breakdown is incomplete for ${incompleteBreakdown} tickets with unresolved assignee data. Displayed assignee counts are lower bounds.`
         : '';
+      const categoryNote = conflictingCategories
+        ? ` Tickets with conflicting category projections (${conflictingCategories}) were counted under Unknown.` : '';
       const summary = `Ticket stats found ${counts.total} qualifying tickets across ${pagesScanned} pages${team ? ` for ${team.name}` : ''}.` +
         (exact ? '' : ' The exact ticket total is unknown.') +
         ` Among scanned tickets, ${counts.open} were open and ${counts.breached} showed an SLA breach.` +
-        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.` + breakdownNote;
+        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.` + breakdownNote + categoryNote;
       const metricMeta = Object.keys(evidence).length ? { 'swsd/ticketStatsMetricEvidence': evidence } : undefined;
       if (input.result_format === 'coverage') return structuredResult(result, summary, metricMeta);
       if (!exact || conflictingMetrics) return toolError(

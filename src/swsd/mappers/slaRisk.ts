@@ -1,5 +1,5 @@
 import { compareIncidentTimestamps, parseIncidentTimestamp, type IncidentTimestamp } from '../../utils/incidentTimestamp.js';
-import { record } from '../recordShape.js';
+import { record, wireId } from '../recordShape.js';
 import type { IncidentSlaViolation } from '../types.js';
 
 export type SlaRiskLevel = 'breached' | 'critical' | 'warning' | 'ok' | 'no_due_date';
@@ -11,13 +11,15 @@ export interface SlaRiskResult {
   sla_violations: IncidentSlaViolation[];
 }
 
-function readSlaViolations(value: unknown): IncidentSlaViolation[] {
+export function readSlaViolations(value: unknown): IncidentSlaViolation[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap(row => {
     const entry = record(row);
     const name = typeof entry?.name === 'string' && entry.name.trim() ? entry.name : undefined;
-    const violation_type = typeof entry?.violation_type === 'string' && entry.violation_type.trim() ? entry.violation_type : undefined;
-    return name || violation_type ? [{ name, violation_type }] : [];
+    const violation_type = [entry?.violation_type, entry?.sla_type].find(
+      (type): type is string => typeof type === 'string' && Boolean(type.trim()),
+    );
+    return name || violation_type || wireId(entry?.id) ? [{ name, violation_type }] : [];
   });
 }
 

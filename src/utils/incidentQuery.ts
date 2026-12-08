@@ -5,7 +5,8 @@ import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } fro
 import { IncidentSummaryOutput } from '../schemas/incidentOutput.js';
 import { normalizedEmail, record } from '../swsd/recordShape.js';
 import { toIncidentSummary } from '../swsd/mappers/incident.js';
-import { passesUpdatedCutoff, planIncidentDates } from './incidentDates.js';
+import { planIncidentDates } from './incidentDates.js';
+import { verifyIncidentPredicates } from './incidentPredicates.js';
 import { assignmentParams, requireAssignmentScope, requireRequesterScope } from './incidentScope.js';
 import { planIncidentText } from './incidentText.js';
 import { resolvePersonalGroup } from './personalGroupResolver.js';
@@ -79,20 +80,22 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
     return summary && raw ? { id: summary.id, summary, raw } : null;
   }));
   const incidents = [];
+  let incomplete = observed.incomplete;
   for (const { summary, raw } of observed.items) {
-    if (!passesUpdatedCutoff(summary.updated_at, cutoff) ||
-      (input.unassigned && raw.assignee !== null) ||
+    if ((input.unassigned && raw.assignee !== null) ||
       (subcategories.size && (!summary.subcategory || !subcategories.has(fold(summary.subcategory)))) ||
       (origins.size && (!summary.origin || !origins.has(fold(summary.origin)))) ||
-      (input.custom_field && !customFieldMatches(raw.custom_fields_values, input.custom_field)) ||
-      (text.match && !text.match(raw))) continue;
-    incidents.push(IncidentSummaryOutput.parse(summary));
+      (input.custom_field && !customFieldMatches(raw.custom_fields_values, input.custom_field))) continue;
+    const { match, updatedAt } = await verifyIncidentPredicates(client, summary.id, raw, cutoff, text.match);
+    if (match === undefined) incomplete = true;
+    else if (match) incidents.push(IncidentSummaryOutput.parse({ ...summary, updated_at: updatedAt }));
   }
   const local = Boolean(text.match || input.unassigned || input.custom_field || subcategories.size || origins.size || cutoff);
   return {
-    incomplete: observed.incomplete,
+    incomplete,
     incidents,
-    pagination: withTotalScope(observed.pagination, local, Object.keys(constraints).length > 0, incidents.length, observed.complete),
+    pagination: withTotalScope(observed.pagination, local, Object.keys(constraints).length > 0, incidents.length,
+      observed.complete && !incomplete),
     applied_filters,
     scan: {
       candidates_scanned: rows.length, matches_in_page: incidents.length,

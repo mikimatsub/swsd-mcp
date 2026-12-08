@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 
 const teamKeys = ['assigned_to_group', 'group', 'group_name', 'group_assignee_id', 'group_assignee', 'group_id'];
-const assigneeKeys = ['assignee_email', 'assigned_to', 'assignee'];
+const assigneeKeys = ['assignee_email', 'assigned_to', 'assignee', 'assignee_id'];
 const normalizeKey = (key: string) => key.toLowerCase().replace(/\[\]$/, '').replace(/[_-]/g, '');
 
 function nearMatch(key: string, expected: string): boolean {

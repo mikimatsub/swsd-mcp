@@ -1,10 +1,10 @@
 import type {
   IncidentSummary,
   IncidentDetail,
-  IncidentSlaViolation,
 } from '../types.js';
 import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
 import { wireId } from '../recordShape.js';
+import { readSlaViolations } from './slaRisk.js';
 
 /**
  * Project a raw SWSD incident into a compact summary.
@@ -46,8 +46,8 @@ export function toIncidentSummary(raw: unknown): IncidentSummary | null {
  * - `description` / `resolution` arrive as either a string (HTML body) or
  *   `null` when empty — we collapse `null` to `undefined` so callers can use
  *   `if (description)` checks without an explicit null guard.
- * - `sla_violations` arrives as an array of `{name, violation_type}` rows;
- *   non-array shapes (defensive) collapse to undefined.
+ * - `sla_violations` is projected into the existing name/type fields;
+ *   non-array shapes collapse to undefined.
  * - All other fields are untouched.
  */
 export function toIncidentDetail(raw: unknown): IncidentDetail | null {
@@ -68,17 +68,8 @@ export function toIncidentDetail(raw: unknown): IncidentDetail | null {
   detail.resolution = stringOrUndefined(raw.resolution);
   detail.resolution_type = stringOrUndefined(raw.resolution_type);
 
-  // sla_violations[] is an array on the wire; map to the typed row shape.
-  // Reads are defensive — non-array values collapse to undefined.
   detail.sla_violations = Array.isArray(raw.sla_violations)
-    ? raw.sla_violations
-      .filter((row): row is Record<string, unknown> => isPlainObject(row))
-      .map(
-        (row): IncidentSlaViolation => ({
-          name: stringOrUndefined(row.name),
-          violation_type: stringOrUndefined(row.violation_type),
-        }),
-      ) : undefined;
+    ? readSlaViolations(raw.sla_violations) : undefined;
 
   return detail;
 }

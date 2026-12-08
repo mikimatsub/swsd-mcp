@@ -171,3 +171,35 @@ were made.
 - Build, typecheck, lint and all 3,195 tests across 115 files passed. The published 3.6.0 schema comparison passed for all 148 tools. Registered tool replays also validate default payloads against the published schemas.
 - The 158 release-safety tests and eight transport checks passed. The add-only docs built 12 pages and passed three prebuild tests. The changelog passed Keep a Changelog 1.1.0 validation, and the root and bundled copies are byte-identical.
 - The Windows companion checks passed on the pinned and packed runtimes, including the catalogs, install and repair, WPF controls, update, diagnostics, DPI layout and awareness, and all STDIO profiles. The optional foreground presentation probe warned. The runtime recipe and companion script were restored byte for byte, and the pinned runtime was reinstalled.
+
+## Round 7 (final)
+
+| Finding | Change and regression evidence |
+| --- | --- |
+| 1 | Directory browse uses the documented fixed page size when count, page count, body length and explicit position agree. The registered replays use one GET each for group pages 100, 101 and 110 with the 2,744 total, including setup links without a current-page header. Page two of the 10,001 distinct categories retains its total in one GET. Short middle pages and irregular tails still reconcile caller offsets. |
+| 2 | The shared validator reserves `assignee_id` including normalized bracket forms and identifies `assignee_email` on tools that accept it. Registration tests cover each guard consumer and assert zero GETs. The unrelated `client_reference` extension still passes. |
+| 3 | Scoped incident text and exact update cutoffs verify missing evidence with one long-layout detail GET by internal ID. List Incidents, List My Incidents, My Queue and SLA Risk tests cover matching, nonmatching, unavailable, wrong-ID and still-sparse detail. Undecidable matches retain the partial-result signal and an unknown matched total. |
+| 4 | SLA evidence accepts a valid violation ID or documented `sla_type`. Named, ID-only and type-only records count as breaches in Queue, SLA Risk and both Ticket Stats formats. SLA Risk and Get Incident project the documented type into `violation_type`. An empty object remains indeterminate. The violation fields come from `getIncidents` in the pinned `.research/360/swsd-openapi.json`. |
+| 5 | Ticket Stats distinguishes explicit empty categories from omitted projections. The default and coverage formats qualify conflicting categories under Unknown without changing the verified ticket total. Coverage records one conflicting projection. Replays exercise both stream orders with null, empty string, blank category name and omission. |
+| 6 | The shared description reader excludes descendants of effective inline `display: none` declarations. Registered tests cover visible and hidden HTML in Incidents, Problems, Catalog Items and Solutions, including mixed case, spacing, `!important`, comments and overridden declarations. |
+| 7 | The Windows guide qualifies the candidate catalog command before its first use and directs maintainers to the no-argument command while the published runtime remains pinned. The guide change is add-only and the catalog verification covers pinned and candidate metadata. |
+
+The local workflow suite replays the supplied B1–B6 and L1–L5 wire evidence
+with redacted fixtures. No live-tenant calls were made.
+
+### Round 7 verification
+
+- Build, typecheck, lint and all 3,263 tests across 115 files passed, including
+  widgets and the published 3.6.0 input and default output contract checks.
+- All 158 release-safety tests and eight STDIO and HTTP protocol checks passed.
+  The docs build passed its three prebuild tests and generated 12 pages.
+  Both changelog copies are byte-identical and pass Keep a Changelog 1.1.0
+  validation.
+- The Windows companion suite passed pinned and candidate catalog checks,
+  isolated install and repair, update, diagnostics, WPF, DPI presentation and
+  STDIO profiles. It restored the recipe byte for byte. The published runtime
+  was reinstalled and passed its catalog and six STDIO profile checks.
+- In a scratch directory, the no-argument catalog command reproduced the
+  active catalog byte for byte. The command with `dist` produced seven
+  candidate description changes. The tracked catalog and version files were
+  unchanged.

@@ -16,7 +16,8 @@ import { toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk, sortByRisk, type SlaRiskResult } from '../../swsd/mappers/slaRisk.js';
 import { record } from '../../swsd/recordShape.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
-import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
+import { planIncidentDates } from '../../utils/incidentDates.js';
+import { verifyIncidentPredicates } from '../../utils/incidentPredicates.js';
 import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
 import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -109,6 +110,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         let pagesScanned = 0;
         let candidatesScanned = 0;
         let unreadableRisk = 0;
+        let unreadableUpdate = false;
         while (assignee !== null) {
           const response = await ctx.client.get<unknown>('/incidents.json', { ...params, page });
           const raw = requireListArray(response.body);
@@ -123,11 +125,13 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           pagesScanned++;
           candidatesScanned += raw.length;
           for (const { incident: inc, row } of observed.items) {
-            if (!passesUpdatedCutoff(inc.updated_at, updatedPlan.cutoff)) continue;
             const raw = record(row)!;
+            const { match, updatedAt } = await verifyIncidentPredicates(ctx.client, inc.id, raw, updatedPlan.cutoff);
+            unreadableUpdate ||= match === undefined;
+            if (!match) continue;
             const risk = computeSlaRisk(raw.due_at, raw.sla_violations, atRiskHours, now);
             if (!risk) unreadableRisk++;
-            else if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, ...risk });
+            else if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, updated_at: updatedAt, ...risk });
           }
           if (observed.nextPage === undefined || input.max_results === undefined || kept.length >= input.max_results ||
             pagesScanned >= 10) break;
@@ -156,7 +160,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         const hasAnyFilter = Object.keys(applied_filters).length > 0;
         const unscannedCandidates = hasUnscannedCandidates(pagination);
         const clientFilterApplied = assignee !== null && (!includeNoDue || updatedPlan.cutoff !== undefined || unreadableRisk > 0);
-        incomplete ||= unreadableRisk > 0;
+        incomplete ||= unreadableUpdate || unreadableRisk > 0;
         const truncated = assignee !== null && (incomplete || input.page > 1 || unscannedCandidates || capped.length < kept.length);
         const scopedPagination = assignee === null ? fallback : withTotalScope(
           pagination, clientFilterApplied, hasAnyFilter, kept.length, complete && !incomplete,
@@ -170,6 +174,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           `${String(counts['ok'] ?? 0)} ok, ${String(counts['no_due_date'] ?? 0)} no due date) ` +
           `from ${String(candidatesScanned)} candidates across ${String(pagesScanned)} page(s)` +
           `${truncated ? ' (truncated)' : ''}.` +
+          (unreadableUpdate ? ' Some incident update times could not be verified.' : '') +
           (unreadableRisk ? ` SLA risk could not be verified for ${unreadableRisk} incidents. Use swsd_get_incident with detail_level=long for SLA details.` : '');
 
         return structuredResult(

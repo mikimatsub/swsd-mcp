@@ -7,7 +7,8 @@ import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { normalizedEmail, record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordSearchFields, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
+import { hydrateFilterRecord } from '../../utils/verifiedFilterRecord.js';
+import { foldLabel, hasRecordSearchFields, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import { toProblemSummary } from '../../swsd/mappers/problem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 

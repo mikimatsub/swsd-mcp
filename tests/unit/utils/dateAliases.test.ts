@@ -80,7 +80,8 @@ describe('planIncidentDates', () => {
     expect(plan.params).toEqual({ updated_from: '2026-11-03' });
     expect(passesUpdatedCutoff('2026-11-04T00:30:00Z', plan.cutoff)).toBe(true);
     expect(passesUpdatedCutoff('2026-11-03T20:29:00-04:00', plan.cutoff)).toBe(false);
-    expect(passesUpdatedCutoff(undefined, plan.cutoff)).toBe(false);
+    expect(passesUpdatedCutoff(undefined, plan.cutoff)).toBeUndefined();
+    expect(passesUpdatedCutoff('2026-11-03', plan.cutoff)).toBeUndefined();
     expect(passesUpdatedCutoff(undefined)).toBe(true);
   });
 });

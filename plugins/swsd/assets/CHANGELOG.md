@@ -74,6 +74,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   incident and group membership IDs before reporting results or counts.
 - Restore the published open tool inputs and validate assignment filter
   spelling. Include the identity-format read in group write recovery hints.
+- Browse deep pages of regularly paginated directories in one request per
+  page while preserving the verified collection count.
+- Reject unsupported assignee ID filters before fetching records and point to
+  `assignee_email` where supported.
+- Verify missing incident search text and update times by record ID. Report an
+  unknown matched total when the detail cannot establish a match.
+- Count identifiable SLA violations without names and display the documented
+  SLA type in the existing violation field.
+- Put conflicting ticket categories in the Unknown bucket while retaining the
+  verified ticket total.
+- Exclude HTML hidden by inline `display: none` when searching descriptions.
 
 ## [3.6.0] - 2026-12-07
 

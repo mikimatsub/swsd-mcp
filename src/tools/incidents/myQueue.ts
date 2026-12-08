@@ -14,7 +14,8 @@ import { toIncidentSummary } from '../../swsd/mappers/incident.js';
 import { computeSlaRisk } from '../../swsd/mappers/slaRisk.js';
 import { record } from '../../swsd/recordShape.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
-import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
+import { planIncidentDates } from '../../utils/incidentDates.js';
+import { verifyIncidentPredicates } from '../../utils/incidentPredicates.js';
 import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
 import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -105,19 +106,20 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
           return incident ? { id: incident.id, incident, row } : null;
         }));
         let unreadableRisk = 0;
-        const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
-          if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
+        let unreadableUpdate = false;
+        const withRisk = [];
+        for (const { incident, row } of observed?.items ?? []) {
           const raw = record(row)!;
+          const { match, updatedAt } = await verifyIncidentPredicates(ctx.client, incident.id, raw, updated.cutoff);
+          unreadableUpdate ||= match === undefined;
+          if (!match) continue;
           const risk = computeSlaRisk(raw.due_at, raw.sla_violations, 24, now);
-          if (!risk) {
-            unreadableRisk++;
-            return [];
-          }
-          return [{ ...incident, ...risk }];
-        });
+          if (!risk) unreadableRisk++;
+          else withRisk.push({ ...incident, updated_at: updatedAt, ...risk });
+        }
 
         const clientFilterApplied = assignee !== null && (updated.cutoff !== undefined || unreadableRisk > 0);
-        const incomplete = observed?.incomplete || unreadableRisk > 0;
+        const incomplete = observed?.incomplete || unreadableUpdate || unreadableRisk > 0;
         const pagination = observed?.pagination ?? fallback;
         const summary =
           `Queue: ${String(withRisk.length)} incident${withRisk.length === 1 ? '' : 's'} ` +
@@ -125,6 +127,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
           `from ${String(candidates.length)} candidate${candidates.length === 1 ? '' : 's'} ` +
           `on page ${String(pagination.page)}.` +
           (observed?.incomplete ? ' SWSD returned incomplete results.' : '') +
+          (unreadableUpdate ? ' Some incident update times could not be verified.' : '') +
           (unreadableRisk ? ` SLA risk could not be verified for ${unreadableRisk} incidents. Use swsd_get_incident with detail_level=long for SLA details.` : '');
 
         return structuredResult(

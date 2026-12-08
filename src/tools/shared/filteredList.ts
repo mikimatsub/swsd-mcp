@@ -3,7 +3,7 @@ import { requireListArray } from '../../swsd/list-helper.js';
 import { hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { descriptionText } from '../../utils/incidentText.js';
+import { descriptionText, hasDescriptionText } from '../../utils/incidentText.js';
 
 export function foldLabel(value: string): string {
   return value.trim().toLowerCase();
@@ -19,30 +19,13 @@ export function matchesRecordText(row: Record<string, unknown>, query: string): 
 }
 
 export function hasRecordSearchFields(row: Record<string, unknown>): boolean {
-  return typeof row.name === 'string' &&
-    (typeof row.description_no_html === 'string' || typeof row.description === 'string' || row.description === null);
+  return typeof row.name === 'string' && hasDescriptionText(row);
 }
 
 export function verifyRecordText(row: Record<string, unknown>, query: string): boolean {
   if (matchesRecordText(row, query)) return true;
   if (!hasRecordSearchFields(row)) throw new InputError('SWSD omitted a readable title or description needed to verify the search.');
   return false;
-}
-
-export async function hydrateFilterRecord(
-  client: SwsdClient, row: Record<string, unknown>, id: number,
-  resource: { collection: string; key: string }, params?: Record<string, unknown>,
-) {
-  const { body } = await client.get(`/${resource.collection}/${id}.json`, params, undefined, { detail: true });
-  const detail = unwrapRecord(body, resource.key);
-  if (!detail || wireId(detail.id) !== id) throw new InputError(`Could not verify ${resource.key} filter fields by ID.`);
-  // The two description fields represent the same body in a single projection.
-  // A new body supersedes both representations from the collection row.
-  if (Object.hasOwn(detail, 'description') || Object.hasOwn(detail, 'description_no_html')) {
-    delete row.description;
-    delete row.description_no_html;
-  }
-  Object.assign(row, detail);
 }
 
 export async function readFilteredPage<T>(

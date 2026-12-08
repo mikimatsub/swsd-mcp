@@ -80,6 +80,10 @@ This writes `review-shots/app-{ready,firstrun,jwt-help,error,tools,tool-detail}-
 and matching JSON probes. PNGs render the actual WPF visual tree at 96 DPI with
 an opaque fallback canvas; they do not capture the wallpaper-dependent DWM effect.
 `SWSD_THEME=light|dark` overrides the saved Appearance without changing it.
+Run the command with `dist` only when promoting that exact runtime to the
+companion pin. While the published pin is active, use the no-argument command
+below.
+
 Regenerate friendly catalog metadata with `node scripts/build-a3-catalog.mjs dist`
 after compiling the server. CI diffs the catalog against both the pinned runtime
 and the current source build, including all annotations and profile memberships.
