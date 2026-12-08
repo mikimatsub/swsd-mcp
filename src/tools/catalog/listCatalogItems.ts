@@ -4,10 +4,9 @@ import { ListCatalogItemsInput } from '../../schemas/catalogItem.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
+import { foldLabel, hasRecordSearchFields, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import { toCatalogItemSummary } from '../../swsd/mappers/catalogItem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -38,7 +37,6 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
       outputSchema: z.object({
         items: z.array(CatalogItemSummaryOutput),
         pagination: PaginationWithScopeOutput,
-        scan: CandidateScanOutput,
         applied_filters: z
           .record(z.string(), z.unknown())
           .describe(
@@ -57,7 +55,7 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
         const query = input.query?.trim();
         const match = !Object.keys(applied_filters).length ? undefined : async (row: Record<string, unknown>, id: number) => {
           const matchesText = !query || matchesRecordText(row, query);
-          const needsText = !matchesText && !hasRecordDescription(row);
+          const needsText = !matchesText && !hasRecordSearchFields(row);
           if (!needsText && !matchesText) return false;
           const scopeLabel = (field: 'site' | 'department') => {
             const value = row[field];
@@ -75,12 +73,11 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
             (!department || Boolean(scopeLabel('department')?.includes(department))) &&
             (!site || scopeLabel('site') === site);
         };
-        const result = await readFilteredPage(ctx.client,
+        const { items, pagination, coverage } = await readFilteredPage(ctx.client,
           { path: '/catalog_items.json', key: 'catalog_item', map: toCatalogItemSummary }, { page, per_page }, match);
         return structuredResult(
-          { ...result, applied_filters },
-          `Returned ${result.items.length} ${match ? 'matching ' : ''}catalog items on candidate page ${result.pagination.page}.` +
-          (result.scan.unscanned_candidates_remain ? ' More candidate pages remain.' : ''),
+          { items, pagination, applied_filters },
+          `Returned ${items.length} ${match ? 'matching ' : ''}catalog items on candidate page ${pagination.page}.` + coverage,
         );
       } catch (err) {
         return mapSwsdError(err);

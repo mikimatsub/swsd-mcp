@@ -33,7 +33,8 @@ export function withTotalScope(
     ...pagination,
     total_scope: pagination.total === undefined ? 'unknown'
       : clientFilterApplied ? 'upstream' : hasServerFilter ? 'filtered' : 'tenant',
-    matched_total: clientFilterApplied ? (allPagesScanned ? matches : null) : pagination.total ?? (allPagesScanned ? matches : null),
+    matched_total: pagination.total === 0 ? 0
+      : clientFilterApplied ? (allPagesScanned ? matches : null) : pagination.total ?? (allPagesScanned ? matches : null),
   };
 }
 
@@ -98,7 +99,9 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
     (pages !== undefined && last !== undefined && pages !== last) ||
     (headers.has('x-total-count') && count === undefined) || (headers.has('x-total') && alternateCount === undefined) ||
     (headers.has('x-per-page') && size === undefined) || (headers.has('x-total-pages') && pages === undefined) ||
-    (links.has('last') && !last) || (links.has('next') && next !== page + 1) ||
+    (pages === 0 && !emptySentinel && !(page > 1 && bodyLength === 0 && (count ?? alternateCount) === 0)) ||
+    (links.has('last') && (last === undefined || (last === 0 && !emptySentinel))) ||
+    (links.has('next') && next !== page + 1) ||
     (links.has('first') && first !== 1 && !(first === 0 && emptySentinel)) ||
     (links.has('prev') && (prev !== page - 1 || (prev === 0 && !emptySentinel))) ||
     (lastPage !== undefined && ((next !== undefined && next > lastPage) ||
@@ -109,6 +112,20 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
     terminal,
     conflict,
   };
+}
+
+function contradictsCount({ total, size, lastPage, startPage, rowsOnPage, rowsRead, exhausted }: {
+  total?: number; size?: number; lastPage?: number; startPage: number;
+  rowsOnPage: number; rowsRead: number; exhausted: boolean;
+}): boolean {
+  if (size !== undefined && rowsOnPage > size) return true;
+  if (total === undefined) return false;
+  if (rowsRead > total) return true;
+  if (lastPage !== undefined && (lastPage > Math.max(1, total) || (size !== undefined && total > lastPage * size))) return true;
+  if (!exhausted) return false;
+  if (startPage === 1) return rowsRead !== total;
+  // Earlier pages can be short. Only the effective size bounds their maximum.
+  return size !== undefined && total > (startPage - 1) * size + rowsRead;
 }
 
 export class PaginationIntegrityError extends Error {
@@ -139,6 +156,8 @@ export function extractPagination(
     : page === 1 ? bodyLength < total
       : partialWalkHasMore(bodyLength, bodyLength, page - 1, size, total);
   const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage : !terminal && inferredMore);
+  if (contradictsCount({ total, size, lastPage, startPage: page, rowsOnPage: bodyLength,
+    rowsRead: bodyLength, exhausted: !hasMore })) throw new PaginationIntegrityError();
 
   return {
     page, per_page: effectiveSize, total, lastPage, ...pageContinuation(hasMore ? next ?? page + 1 : undefined),
@@ -228,10 +247,9 @@ export class PageWalk {
     const continuation = pageContinuation(next, clientPagination?.page_limit_reached);
     const exhausted = !hasUnscannedCandidates(continuation);
     conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
-      (this.size !== undefined && rows.length > this.size) ||
       (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
-      (lastPage !== undefined && knownTotal !== undefined && (lastPage > Math.max(1, knownTotal) ||
-        (this.size !== undefined && knownTotal > lastPage * this.size))) ||
+      contradictsCount({ total: knownTotal, size: this.size, lastPage, startPage: this.startPage,
+        rowsOnPage: rows.length, rowsRead: this.rowsRead, exhausted }) ||
       (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage)));
 
     this.incomplete ||= conflict || (knownTotal !== undefined && (knownTotal < min || knownTotal > max || distinct > knownTotal ||

@@ -40,13 +40,13 @@ export function registerListIncidents(server: McpServer, ctx: ToolContext): void
     },
     async (rawInput) => {
       try {
-        const result = await queryIncidents(ctx.client, rawInput);
+        const { incomplete, ...result } = await queryIncidents(ctx.client, rawInput);
         const scope = result.pagination.total_scope;
         return structuredResult(result,
           `Returned ${result.incidents.length} incidents on page ${result.pagination.page}. ` +
           `Total: ${result.pagination.total ?? 'unknown'} (${scope}); ` +
           `matched total: ${result.pagination.matched_total ?? 'unknown'}.` +
-          (result.scan.incomplete ? ' SWSD returned incomplete results.' : ''));
+          (incomplete ? ' SWSD returned incomplete results.' : ''), incomplete ? { 'swsd/incomplete': true } : undefined);
       } catch (err) {
         return mapSwsdError(err);
       }

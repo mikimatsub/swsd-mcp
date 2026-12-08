@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/client';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
+import { McpUiToolResultNotificationSchema } from '@modelcontextprotocol/ext-apps';
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { EnvSchema } from '../../../src/config/env.js';
@@ -9,6 +11,7 @@ import { createSwsdClient } from '../../../src/swsd/client.js';
 import { extractPagination } from '../../../src/swsd/pagination.js';
 import { computeSlaRisk } from '../../../src/swsd/mappers/slaRisk.js';
 import { makeCtx } from './_helpers/mockClient.js';
+import { expectPublishedOutput } from './_helpers/publishedOutputs.js';
 
 const email = 'operator@example.test';
 const queue = 31;
@@ -30,11 +33,12 @@ const party = (url: URL) => {
     case '/users.json': return json([{ id: 54, email, group_ids: [queue, personalGroup] }], capturedPaging(url, 1));
     case '/groups/31.json': return json({ id: queue, email, is_user: false });
     case '/groups/82.json': return json({ group: { id: personalGroup, email, is_user: true } });
-    case '/requesters.json': return json([{ id: 52, description: email }]);
+    case '/requesters.json': return json([{ id: 52, description: email }], capturedPaging(url, 1));
   }
 };
 
 type Responder = (url: URL, init?: RequestInit) => Response | undefined;
+const jsonSchemaValidator = new AjvJsonSchemaValidator();
 async function call(
   name: string, args: Record<string, unknown>, respond: Responder, mode?: 'disabled' | 'dry-run',
   concurrentArgs?: Record<string, unknown>, nextArgs?: Record<string, unknown>,
@@ -52,16 +56,20 @@ async function call(
   const swsd = createSwsdClient({ env, token });
   const server = new McpServer({ name: 'fixture', version: '0.0.0' });
   registerTools(server, { ...makeCtx(swsd), env, token, profile: 'operations' });
-  const client = new Client({ name: 'fixture-client', version: '0.0.0' });
+  const client = new Client({ name: 'fixture-client', version: '0.0.0' }, { jsonSchemaValidator });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {
+    await client.listTools();
     const [result, concurrent] = await Promise.all([
       client.callTool({ name, arguments: args }),
       concurrentArgs && client.callTool({ name, arguments: concurrentArgs }),
     ]);
     const followUp = nextArgs && await client.callTool({ name, arguments: nextArgs });
+    expectPublishedOutput(name, result, args);
+    if (concurrent) expectPublishedOutput(name, concurrent, concurrentArgs);
+    if (followUp) expectPublishedOutput(name, followUp, nextArgs);
     return { result, concurrent, followUp, requests, data: result.structuredContent };
   } finally {
     await client.close();
@@ -83,7 +91,7 @@ function capturedPaging(url: URL, total: number, linkPath = url.pathname): Heade
   return {
     'x-total-count': String(total), 'x-total-pages': String(pages),
     'x-per-page': String(size), 'x-current-page': String(page),
-    link: pages === 0 ? [link('first', 0), link('prev', 0)].join(', ') : [
+    link: pages === 0 ? [link('first', 1), ...(page === 1 && linkPath.includes('/users') ? [link('prev', 0)] : []), link('last', 0)].join(', ') : [
       link('first', 1), ...(page > 1 ? [link('prev', page - 1)] : []),
       ...(page < pages ? [link('next', page + 1)] : []), link('last', pages),
     ].join(', '),
@@ -204,8 +212,11 @@ it.each(['swsd_list_incidents', 'swsd_list_tasks'])('R2-7 rejects the wrong embe
 
 it.each(['swsd_list_incidents', 'swsd_list_my_incidents', 'swsd_my_queue'])('R2-15 passes terminal partial-page evidence to the shared widget from %s', async name => {
   const args = name === 'swsd_list_my_incidents' ? { role: 'assignee' } : { assignee_email: liveEmail };
-  const { data } = await call(name, args, url => liveParty(url) ?? json([liveIncident, liveIncident]));
-  expect(data?.scan).toMatchObject({ incomplete: true, unscanned_candidates_remain: false });
+  const { result, data } = await call(name, args, url => liveParty(url) ?? json([liveIncident, liveIncident], capturedPaging(url, 2)));
+  const notification = McpUiToolResultNotificationSchema.parse({ method: 'ui/notifications/tool-result', params: result });
+  expect(notification.params._meta).toMatchObject({ 'swsd/incomplete': true });
+  expect(data?.scan).toMatchObject({ unscanned_candidates_remain: false });
+  expect(data?.scan).not.toHaveProperty('incomplete');
   expect(data?.incidents).toHaveLength(1);
 });
 
@@ -232,9 +243,33 @@ it.each([
     const { result, data, requests } = await call(name, { query: 'needle' }, url => url.pathname === `/${collection}.json`
       ? json([row], capturedPaging(url, 1)) : json({ [key]: { ...row, description } }));
     expect(requests.map(({ url }) => url.pathname)).toEqual([`/${collection}.json`, `/${collection}/1.json`]);
-    if (expected === null) expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('readable description') }] });
-    else expect(data?.pagination).toMatchObject({ matched_total: expected });
+    if (expected === null) expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('readable title or description') }] });
+    else expect(data?.pagination).toMatchObject(name === 'swsd_search_solutions' ? { total: expected } : { matched_total: expected });
   }
+});
+
+it.each([
+  ['swsd_list_problems', 'problems', 'problem', 'problems'],
+  ['swsd_list_catalog_items', 'catalog_items', 'catalog_item', 'items'],
+  ['swsd_search_solutions', 'solutions', 'solution', 'solutions'],
+])('hydrates an absent title before excluding a search result from %s', async (name, collection, key, keyOut) => {
+  for (const title of ['Needle', undefined]) {
+    const { data, result, requests } = await call(name, { query: 'needle' }, url => url.pathname === `/${collection}.json`
+      ? json([{ id: 1, description: '' }], capturedPaging(url, 1)) : json({ [key]: { id: 1, description: '', name: title } }));
+    expect(requests.map(({ url }) => url.pathname)).toEqual([`/${collection}.json`, `/${collection}/1.json`]);
+    if (title) expect(data?.[keyOut]).toEqual([expect.objectContaining({ id: 1, name: title })]);
+    else expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('readable title') }] });
+  }
+});
+
+it('keeps the second custom-field probe’s advertised count and continuation when restarting', async () => {
+  const { result, requests } = await call('swsd_describe_custom_fields', {}, url => {
+    const fields = [1, 2].map(id => ({ id, name: 'Example field', active: true }));
+    if (url.searchParams.get('per_page') === '100') return json(fields, capturedPaging(url, 2));
+    return pageNumber(url) === 1 ? json(fields.slice(0, 1)) : json(fields.slice(1), capturedPaging(url, 8));
+  });
+  expect(requests.map(({ url }) => [pageNumber(url), url.searchParams.get('per_page')])).toEqual([[1, '1'], [2, '1'], [1, '100']]);
+  expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('Could not verify a complete custom field list') }] });
 });
 
 it.each(['created', 'updated'])('R2-10 downgrades the exhausted %s stream when another stream supplies a missing member', async missing => {
@@ -291,7 +326,7 @@ it.each(['100', '1e2', '0x64', 0, -1, '9007199254740992'])('R2-14 validates wire
     else {
       expect(data?.users).toEqual([]);
       expect(data?.pagination).toMatchObject({ matched_total: null });
-      expect(data?.scan).toMatchObject({ incomplete: true });
+      expect(result._meta).toMatchObject({ 'swsd/incomplete': true });
     }
   }
 });
@@ -323,7 +358,7 @@ it('R2-L3 replays the cached 404 fallback with verified task scope, pagination a
       parent: { class: 'Incident', id: 170000001, href },
     }));
     return json(rows, capturedPaging(url, 123));
-  }, undefined, undefined, { ...args, page: 2 });
+  }, undefined, undefined, { ...args, page: 2, result_format: 'parent_link' });
   const tasks = requests.filter(({ url }) => url.pathname.includes('/tasks'));
   expect(tasks.map(({ url }) => url.pathname)).toEqual(['/tasksv2.json', '/tasks.json', '/tasks.json']);
   for (const { url } of tasks.slice(1)) {
@@ -334,7 +369,8 @@ it('R2-L3 replays the cached 404 fallback with verified task scope, pagination a
   expect(data?.pagination).toMatchObject({ total: 123, has_more: true, next_page: 2 });
   expect(followUp?.structuredContent?.tasks).toHaveLength(23);
   expect(followUp?.structuredContent?.pagination).toMatchObject({ total: 123, has_more: false });
-  expect(data?.tasks).toContainEqual({ id: 1, name: 'Example task', state: '', completed: false, parent: { type: 'incident', id: 170000001, href } });
+  expect(data?.tasks).toContainEqual({ id: 1, name: 'Example task', state: '', completed: false, parent: { type: 'incident', id: 170000001 } });
+  expect(followUp?.structuredContent?.tasks).toContainEqual(expect.objectContaining({ parent: { type: 'incident', id: 170000001, href } }));
 });
 
 it('R2-L3 checks fallback states locally and rejects an unreconcilable task scope', async () => {
@@ -348,6 +384,23 @@ it('R2-L3 checks fallback states locally and rejects an unreconcilable task scop
   expect(pending.result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('without the states filter') })]);
   const wrongUser = await run(['Completed'], { ...task, assignee: { ...livePersonalGroup, id: 55 } });
   expect(wrongUser.result.isError).toBe(true);
+});
+
+it.each([false, true])('filters state-less legacy tasks by verified completion in either row order (%s)', async reverse => {
+  const task = { name: 'Example task', assignee: livePersonalGroup };
+  const rows = [{ ...task, id: 1, completed_at: null }, { ...task, id: 2, completed_at: '2026-11-04T00:00:00Z' }];
+  if (reverse) rows.reverse();
+  const { data } = await call('swsd_list_tasks', { assignee_email: liveEmail, states: ['Completed'] }, url =>
+    liveParty(url) ?? (url.pathname === '/tasks.json' ? json(rows, capturedPaging(url, rows.length)) : json({}, undefined, 404)));
+  expect(data?.tasks).toEqual([expect.objectContaining({ id: 2, state: 'Completed', completed: true })]);
+  expect(data?.pagination).toMatchObject({ matched_total: 1 });
+});
+
+it('rejects a legacy task with a completion timestamp and an Assigned state', async () => {
+  const row = { id: 1, name: 'Example task', assignee: livePersonalGroup, state: 'Assigned', completed_at: '2026-11-04T00:00:00Z' };
+  const { result } = await call('swsd_list_tasks', { assignee_email: liveEmail, states: ['Assigned'] }, url =>
+    liveParty(url) ?? (url.pathname === '/tasks.json' ? json([row], capturedPaging(url, 1)) : json({}, undefined, 404)));
+  expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('contradictory task state') }] });
 });
 
 it.each(['swsd_list_incidents', 'swsd_list_my_incidents', 'swsd_my_queue', 'swsd_sla_risk', 'swsd_list_tasks'])(
@@ -418,12 +471,16 @@ it('rejects two personal groups for the same user and reads a personal group by 
   });
   expect(ambiguous.result.isError).toBe(true);
   expect(ambiguous.requests.map(({ url }) => url.pathname)).toEqual(['/users/54.json', '/groups/82.json', '/groups/83.json']);
-  const detail = await call('swsd_get_group', { id: 82 }, () => json({ group: { ...livePersonalGroup, id: '54', group_id: '82' } }));
+  const group = { ...livePersonalGroup, id: '54', group_id: '82' };
+  const detail = await call('swsd_get_group', { id: 82, result_format: 'identity' }, () => json({ group }));
   expect(detail.data?.group).toMatchObject({ id: 82, is_user: true, user_id: 54 });
   expect(detail.data?.group).not.toHaveProperty('member_count');
+  const legacy = await call('swsd_get_group', { id: 82 }, () => json({ group }));
+  expect(legacy.data?.group).not.toHaveProperty('is_user');
   const groups = await call('swsd_list_groups', { query: 'example' }, url => json(
-    [livePersonalGroup, { ...liveTeam, id: 54 }], capturedPaging(url, 2)));
+    [livePersonalGroup, { ...liveTeam, id: 54 }], capturedPaging(url, 2)), undefined, undefined, { result_format: 'identity' });
   expect(groups.data?.groups).toEqual([expect.objectContaining({ id: 82 }), expect.objectContaining({ id: 54 })]);
+  expect(groups.followUp?.structuredContent?.groups).toContainEqual(expect.objectContaining({ id: 82, is_user: true, user_id: 54 }));
 });
 
 it('refuses group updates and delete confirmations for a user-backed group', async () => {
@@ -448,10 +505,10 @@ const wireCategories = flatCategories.map(row => ({
   ...row, children: flatCategories.filter(child => child.parent_id === row.id).map(({ id, name }) => ({ id, name })),
 }));
 
-it('locally paginates the repeated 153-row category collection and preserves child metadata', async () => {
+it.each([undefined, { 'x-total-count': '153' }])('locally paginates all 153 repeated categories with preserved children (%j)', async headers => {
   const seen: number[] = [];
   for (const [page, expected] of [[1, 100], [2, 53], [3, 0]]) {
-    const { data, requests } = await call('swsd_list_categories', { page, per_page: 100 }, () => json(wireCategories));
+    const { data, requests } = await call('swsd_list_categories', { page, per_page: 100 }, () => json(wireCategories, headers));
     const rows = data?.categories as typeof wireCategories;
     expect(rows).toHaveLength(expected);
     seen.push(...rows.map(row => row.id));
@@ -466,6 +523,77 @@ it('locally paginates the repeated 153-row category collection and preserves chi
   const late = await call('swsd_list_categories', { query: 'late subcategory' }, () => json(wireCategories));
   expect(late.data?.categories).toEqual([expect.objectContaining({ id: 153 })]);
   expect(late.data?.pagination).toMatchObject({ total: 1 });
+});
+
+it('rejects a repeat that conflicts with the prefetched later directory page', async () => {
+  const { result, requests } = await call('swsd_list_roles', { page: 3, per_page: 2 }, url =>
+    json((pageNumber(url) === 3 ? [5, 6] : [1, 2]).map(id => ({ id, name: 'Example role' }))));
+  expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/inconsistent directory pagination/) }] });
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([3, 1, 2]);
+});
+
+it('rejects a directory repeat whose prefetched count disagrees even when its IDs match', async () => {
+  const { result, requests } = await call('swsd_list_categories', { page: 3, per_page: 100 }, url =>
+    json(wireCategories, pageNumber(url) === 3 ? { 'x-total-count': '154' } : undefined));
+  expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/inconsistent directory pagination/) }] });
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([3, 1, 2]);
+});
+
+it.each(['swsd_list_hardware_assets', 'swsd_list_categories', 'swsd_list_users', 'swsd_list_problems'])(
+  'rejects impossible terminal row counts from %s', async name => {
+    for (const [page, per_page] of [[1, 4], [2, 2]]) {
+      const { result } = await call(name, { page, per_page }, url => json([{ id: 1, name: 'Example' }], capturedPaging(url, 4)));
+      expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/contradictory pagination/) }] });
+    }
+  });
+
+it.each(['requester_email', 'created_by_email'] as const)('walks later short requester pages for %s', async filter => {
+  const { result, data, requests } = await call('swsd_list_incidents', { [filter]: email }, url => {
+    if (url.pathname === '/requesters.json') {
+      const page = pageNumber(url);
+      return json(page === 1 ? [{ id: 51, description: 'someone@example.test' }] : page === 2 ? [{ id: 52, description: email }] : []);
+    }
+    expect(url.searchParams.get(filter === 'requester_email' ? 'requested_by[]' : 'created_by[]')).toBe('52');
+    return json([incident], capturedPaging(url, 1));
+  });
+  expect(result.isError).toBeUndefined();
+  expect(requests.map(({ url }) => [url.pathname, pageNumber(url)])).toEqual([
+    ['/requesters.json', 1], ['/requesters.json', 2], ['/requesters.json', 3], ['/incidents.json', 1],
+  ]);
+  expect(data?.pagination).toMatchObject({ matched_total: 1 });
+});
+
+it.each(['swsd_list_incidents', 'swsd_list_my_incidents'])(
+  'serializes a populated incident deadline using the published %s shape', async name => {
+    const args = name === 'swsd_list_incidents' ? { assignee_email: liveEmail } : {};
+    const { data } = await call(name, args, url => liveParty(url) ?? json([liveIncident], capturedPaging(url, 1)));
+    expect(data?.incidents).toEqual([expect.objectContaining({ id: liveIncident.id })]);
+    expect((data?.incidents as object[])[0]).not.toHaveProperty('due_at');
+  });
+
+it.each([
+  ['swsd_list_incidents', { assigned_to_group: queue }],
+  ['swsd_list_my_incidents', {}],
+  ['swsd_my_queue', { assigned_to_group: queue }],
+  ['swsd_list_users', {}],
+  ['swsd_list_tasks', { assignee_email: liveEmail }],
+] as const)('offers a continuation with an unknown total for short headerless %s pages', async (name, args) => {
+  const { data, followUp } = await call(name, { ...args, per_page: 100 }, url => {
+    if (url.pathname === '/users.json' && name === 'swsd_list_users') {
+      return json([{ ...liveUser, id: pageNumber(url) }]);
+    }
+    return liveParty(url) ?? json([{ ...liveIncident, id: pageNumber(url) }]);
+  }, undefined, undefined, { ...args, per_page: 100, page: 2 });
+  expect(data?.pagination).toMatchObject({ next_page: 2, has_more: true, matched_total: null });
+  expect(followUp?.structuredContent?.pagination).toMatchObject({ next_page: 3, has_more: true, matched_total: null });
+});
+
+it('keeps probing an SLA walk with two advancing short headerless pages', async () => {
+  const { data, requests } = await call('swsd_sla_risk', { max_results: 5, per_page: 100 }, url =>
+    json(pageNumber(url) < 3 ? [{ ...incident, id: pageNumber(url) }] : []));
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([1, 2, 3]);
+  expect(data?.pagination).toMatchObject({ matched_total: 2, has_more: false });
+  expect(data?.scan).toMatchObject({ truncated: false, matches_scanned: 2 });
 });
 
 it.each([1, 100])('only probes a complete headerless category set of %s rows when necessary', async total => {
@@ -504,7 +632,7 @@ it('finds both ends of the 2,744-group directory and paginates the exact substri
     const start = (pageNumber(url) - 1) * 100;
     return json(groups.slice(start, start + 100), capturedPaging(url, groups.length, '/setup/groups.json'));
   });
-  expect(data?.groups).toEqual([expect.objectContaining({ id: 2744, is_user: false })]);
+  expect(data?.groups).toEqual([expect.objectContaining({ id: 2744 })]);
   expect(data?.pagination).toMatchObject({ total: 2, has_more: false });
   expect(requests.map(({ url }) => pageNumber(url))).toEqual(Array.from({ length: 28 }, (_, i) => i + 1));
   expect(requests.every(({ url }) => !url.searchParams.has('query') && !url.searchParams.has('name'))).toBe(true);
@@ -575,7 +703,7 @@ it.each([
   const first = await call('swsd_list_problems', { ...filters, per_page: 100 }, wireProblems);
   expect(first.data?.problems).toEqual([]);
   expect(first.data?.pagination).toMatchObject({ total: 150, total_scope: 'upstream', matched_total: null, next_page: 2 });
-  expect(first.data?.scan).toMatchObject({ candidates_scanned: 100, client_filter_applied: true, unscanned_candidates_remain: true });
+  expect(first.result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/Examined 100 candidates.*More candidate pages remain/) })]);
   const last = await call('swsd_list_problems', { ...filters, page: 2, per_page: 100 }, wireProblems);
   expect(last.data?.problems).toHaveLength(expected);
   expect(last.data?.pagination).toMatchObject({ total: 150, total_scope: 'upstream', matched_total: null, has_more: false });
@@ -606,7 +734,7 @@ it('applies solution category and full visible text without relying on native qu
     { solution: { id: 2, name: 'Example solution', category: { name: 'Example' }, description_no_html: 'x'.repeat(250) + ' late term' } },
   ], { 'x-total-count': '2' }));
   expect(data?.solutions).toEqual([expect.objectContaining({ id: 2 })]);
-  expect(data?.pagination).toMatchObject({ total: 2, total_scope: 'upstream', matched_total: 1 });
+  expect(data?.pagination).toMatchObject({ total: 1, has_more: false });
   expect(requests[0]?.url.search).toBe('?page=1&per_page=25');
 });
 
@@ -661,6 +789,85 @@ it('replays the 191/527 date streams and counts the 598-ticket union at the defa
     created: { rows_scanned: 191, upstream_candidates: 191, pages_scanned: 2, complete: true },
     updated: { rows_scanned: 527, upstream_candidates: 527, pages_scanned: 6, complete: true },
   });
+});
+
+it('L5 returns the legacy totals after the complete 191/527 scan with sparse resolution and SLA fields', async () => {
+  const wire: Responder = url => {
+    const rows = url.searchParams.has('created_from') ? createdTickets : updatedTickets;
+    const offset = (pageNumber(url) - 1) * 100;
+    return json(rows.slice(offset, offset + 100).map(row => ({
+      ...row, due_at: row.id === 3 ? undefined : null,
+      sla_violations: row.id === 1 ? [{ name: 'Response', violation_type: 'response' }] : [],
+      ...(row.id === 2 ? { state: 'Resolved', resolved_at: '2026-11-04T00:00:00Z' } : {}),
+    })), capturedPaging(url, rows.length));
+  };
+  const { result, data, followUp, requests } = await call('swsd_ticket_stats', statsWindow, wire, undefined, undefined,
+    { ...statsWindow, result_format: 'coverage' });
+  expect(requests).toHaveLength(16);
+  expect(data).toMatchObject({
+    totals: { total: 598, open: 597, created_in_window: 191, breached: 1, resolved_in_window: 1, unassigned: 0 },
+    median_resolution_hours: 24, scan: { truncated: false, pages_scanned: 8 },
+  });
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/breach count is a lower bound.*recorded resolution timestamps/) })]);
+  expect(followUp?.structuredContent).toMatchObject({ totals: { total: 598, breached: null, resolved_in_window: null },
+    scan: { truncated: false, inconsistent_membership: false,
+      created: { complete: true, stop_reason: 'exhausted', rows_scanned: 191, unreadable_timestamps: 0 },
+      updated: { complete: true, stop_reason: 'exhausted', rows_scanned: 527, unreadable_timestamps: 0 } } });
+});
+
+it('L5 keeps verified ticket totals when a complete scan lacks some state or assignment evidence', async () => {
+  const row = { ...liveIncident, assignee: undefined, state: undefined, due_at: null, sla_violations: [] };
+  const { data, result, followUp } = await call('swsd_ticket_stats', statsWindow, url => json([row], capturedPaging(url, 1)),
+    undefined, undefined, { ...statsWindow, result_format: 'coverage' });
+  expect(data).toMatchObject({ totals: { total: 1, open: 0, unassigned: 0 }, scan: { truncated: false } });
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringMatching(/open count is a lower bound.*unassigned count is a lower bound/) })]);
+  expect(followUp?.structuredContent).toMatchObject({ totals: { total: 1, open: null, unassigned: null } });
+});
+
+it.each([{ group: 'Example team' }, { assigned_to_group: queue }])('L4/L5 returns zero legacy stats for an empty team (%j)', async scope => {
+  const { data, requests } = await call('swsd_ticket_stats', { ...statsWindow, ...scope }, url =>
+    url.pathname === '/groups.json' ? json([liveTeam]) : json([], capturedPaging(url, 0)));
+  expect(data).toMatchObject({ totals: { total: 0, open: 0, created_in_window: 0, breached: 0, resolved_in_window: 0, unassigned: 0 },
+    scan: { truncated: false, pages_scanned: 2 }, median_resolution_hours: null });
+  expect(requests.filter(({ url }) => url.pathname === '/incidents.json').map(({ url }) => url.searchParams.get('assigned_to_group[]')))
+    .toEqual([String(queue), String(queue)]);
+});
+
+it.each([
+  ['swsd_list_incidents', { assigned_to_group: queue }, 'incidents'],
+  ['swsd_list_my_incidents', { assigned_to_group: queue }, 'incidents'],
+  ['swsd_my_queue', { assigned_to_group: queue }, 'incidents'],
+  ['swsd_sla_risk', { assigned_to_group: queue }, 'incidents'],
+  ['swsd_list_problems', { state: ['Open'] }, 'problems'],
+  ['swsd_list_catalog_items', {}, 'items'],
+  ['swsd_search_solutions', {}, 'solutions'],
+  ['swsd_list_tasks', { assignee_email: liveEmail }, 'tasks'],
+  ['swsd_list_users', { query: 'missing' }, 'users'],
+  ['swsd_list_groups', {}, 'groups'],
+  ['swsd_list_roles', {}, 'roles'],
+  ['swsd_list_categories', {}, 'categories'],
+  ['swsd_list_sites', {}, 'sites'],
+  ['swsd_list_departments', {}, 'departments'],
+  ['swsd_list_hardware_assets', {}, 'hardware_assets'],
+  ['swsd_list_mobile_devices', {}, 'mobile_devices'],
+  ['swsd_list_printers', {}, 'printers'],
+  ['swsd_list_software_assets', {}, 'software_assets'],
+  ['swsd_list_other_assets', {}, 'other_assets'],
+  ['swsd_list_configuration_items', {}, 'configuration_items'],
+  ['swsd_list_contracts', {}, 'contracts'],
+  ['swsd_list_change_catalogs', {}, 'change_catalogs'],
+  ['swsd_list_purchase_orders', {}, 'purchase_orders'],
+  ['swsd_list_risks', {}, 'risks'],
+  ['swsd_list_vendors', {}, 'vendors'],
+  ['swsd_list_changes', {}, 'changes'],
+  ['swsd_list_releases', {}, 'releases'],
+  ['swsd_describe_custom_fields', {}, 'custom_fields'],
+] as const)('L4 accepts the canonical empty collection in %s', async (name, args, key) => {
+  const { data, result } = await call(name, args, url =>
+    (url.pathname !== '/users.json' || name !== 'swsd_list_users' ? liveParty(url) : undefined) ?? json([], capturedPaging(url, 0)));
+  expect(result.isError).toBeUndefined();
+  expect(data?.[key]).toEqual([]);
+  expect(data?.pagination).toMatchObject({ page: 1, total: 0, has_more: false });
 });
 
 it('keeps the observed 75 separate from exact totals at the captured 25-by-5 budget', async () => {
@@ -733,8 +940,9 @@ it.each([
 });
 
 it('exposes a duplicate on a terminal queue page and counts SLA display rows separately from matches', async () => {
-  const queueResult = await call('swsd_my_queue', { assigned_to_group: queue }, () => json([incident, incident]));
-  expect(queueResult.data?.scan).toMatchObject({ incomplete: true, matches_in_page: 1, unscanned_candidates_remain: false });
+  const queueResult = await call('swsd_my_queue', { assigned_to_group: queue }, url => json([incident, incident], capturedPaging(url, 2)));
+  expect(queueResult.result._meta).toMatchObject({ 'swsd/incomplete': true });
+  expect(queueResult.data?.scan).toMatchObject({ matches_in_page: 1, unscanned_candidates_remain: false });
   const risk = await call('swsd_sla_risk', { max_results: 1, include_no_due_date: true }, url =>
     json([incident, { ...incident, id: id + 1 }], capturedPaging(url, 2)));
   expect(risk.data?.incidents).toHaveLength(1);

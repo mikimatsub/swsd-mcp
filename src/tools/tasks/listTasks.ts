@@ -23,23 +23,34 @@ const Input = PaginationParams.extend({
   assignee_email: EmailInput.describe('Email of the person whose assigned tasks to list.'),
   states: z.array(z.string().trim().min(1).max(MAX_LABEL_CHARS)).max(MAX_FILTER_ITEMS).optional()
     .describe('Task state labels to include, for example Assigned.'),
+  result_format: z.enum(['parent_link']).optional().describe('Opt in to parent.href when SWSD supplies it.'),
 });
 const ParentOutput = z.object({
   type: z.enum(parentTypes),
   id: z.number().int(),
   number: z.number().int().optional(),
   name: z.string().optional(),
-  href: ParentHref.optional(),
+});
+const LinkedParentOutput = ParentOutput.extend({ href: ParentHref.optional() });
+const TaskOutput = z.object({
+  id: z.number().int(), name: z.string(), state: z.string(), completed: z.boolean(),
+  due_at: z.string().optional(), parent: ParentOutput.nullable(),
+});
+const Output = z.object({
+  tasks: z.array(TaskOutput),
+  pagination: PaginationWithScopeOutput,
+  applied_filters: z.object({ assignee_email: z.string(), states: z.array(z.string()).optional() }),
+  scan: CandidateScanOutput,
 });
 
-function projectParent(value: unknown) {
+function projectParent(value: unknown, includeHref: boolean) {
   const parent = record(value);
   if (!parent) return null;
   if (typeof parent.class === 'string') {
     const type = parentTypes.find(type => type === String(parent.class).toLowerCase());
     const id = wireId(parent.id);
     const href = ParentHref.safeParse(parent.href);
-    return type && id ? { type, id, ...(href.success ? { href: href.data } : {}) } : null;
+    return type && id ? { type, id, ...(includeHref && href.success ? { href: href.data } : {}) } : null;
   }
   const keys = parentTypes.filter(type => Object.hasOwn(parent, type));
   const type = keys[0];
@@ -49,6 +60,19 @@ function projectParent(value: unknown) {
   if (!id) return null;
   return { type, id, number: wireId(detail?.number),
     name: typeof detail?.name === 'string' ? detail.name.slice(0, MAX_LABEL_CHARS) : undefined };
+}
+
+function legacyTaskState(raw: Record<string, unknown>) {
+  const state = typeof raw.state === 'string' ? raw.state.trim() : '';
+  const completedByState = state ? state.toLowerCase() === 'completed' : undefined;
+  const completedByDate = parseIncidentTimestamp(raw.completed_at) ? true : raw.completed_at === null ? false : undefined;
+  const completedByFlag = typeof raw.is_complete === 'boolean' ? raw.is_complete : undefined;
+  const completed = completedByDate ?? completedByFlag ?? completedByState;
+  if (completed === undefined) throw new InputError('SWSD returned a task without verifiable completion data.');
+  if ([completedByState, completedByDate, completedByFlag].some(value => value !== undefined && value !== completed)) {
+    throw new InputError('SWSD returned contradictory task state and completion evidence.');
+  }
+  return { state: state || (completed ? 'Completed' : ''), completed };
 }
 
 async function readAssignedTasks(ctx: ToolContext, assignedTo: number, page: number, per_page: number, nativeState: boolean) {
@@ -76,15 +100,7 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
     {
       description: 'List tasks assigned to a specified person across SWSD tickets. Resolves their verified personal group and can filter by task states. Returns a compact parent record when SWSD supplies one.',
       inputSchema: Input,
-      outputSchema: z.object({
-        tasks: z.array(z.object({
-          id: z.number().int(), name: z.string(), state: z.string(), completed: z.boolean(),
-          due_at: z.string().optional(), parent: ParentOutput.nullable(),
-        })),
-        pagination: PaginationWithScopeOutput,
-        applied_filters: z.object({ assignee_email: z.string(), states: z.array(z.string()).optional() }),
-        scan: CandidateScanOutput,
-      }),
+      outputSchema: z.union([Output, Output.extend({ tasks: z.array(TaskOutput.extend({ parent: LinkedParentOutput.nullable() })) })]),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async input => {
@@ -108,33 +124,29 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
           if (!raw || !id || !task || !assignee || !matchesPersonalGroup(raw.assignee, assignee)) {
             throw new InputError('SWSD returned an unreadable task or a task outside the requested assignee or state scope.');
           }
-          const completedAt = page?.legacy && parseIncidentTimestamp(raw.completed_at);
-          if (page?.legacy && raw.completed_at !== null && !completedAt && typeof raw.is_complete !== 'boolean' && !task.state.trim()) {
-            throw new InputError('SWSD returned a task without verifiable completion data.');
-          }
-          if (completedAt) {
-            task.completed = true;
-            if (!task.state.trim()) task.state = 'Completed';
-          }
-          if ((states.size && !task.state.trim()) ||
-            (nativeState && !localState && !states.has(task.state.trim().toLowerCase()))) {
+          const { state, completed } = page?.legacy ? legacyTaskState(raw) : task;
+          const label = state.trim().toLowerCase();
+          const completionOnly = page?.legacy && states.size === 1 && states.has('completed');
+          const matchesState = (states.has('completed') && completed && page?.legacy === true) || states.has(label);
+          if ((states.size && !label && !completionOnly) || (nativeState && !localState && !matchesState)) {
             throw new InputError('SWSD returned a task without a verifiable requested state. Retry without the states filter or check parent tasks.');
           }
-          return { id, name: task.name.slice(0, MAX_LABEL_CHARS), state: task.state.slice(0, MAX_LABEL_CHARS),
-            completed: task.completed, due_at: task.due_at, parent: projectParent(raw.parent) };
+          return { id, matchesState, task: { id, name: task.name.slice(0, MAX_LABEL_CHARS),
+            state: state.slice(0, MAX_LABEL_CHARS), completed, due_at: task.due_at,
+            parent: projectParent(raw.parent, input.result_format === 'parent_link') } };
         });
         const observed = response && new PageWalk(input.page).observe(input.page, response, mapped,
-          { probeToEnd: page?.legacy === true });
-        const tasks = (observed?.items ?? []).filter(task => !localState || states.has(task.state.trim().toLowerCase()));
+          { probeToEnd: Boolean(response.collection) || page?.legacy === true });
+        const tasks = (observed?.items ?? []).flatMap(row => !localState || row.matchesState ? [row.task] : []);
         const pagination = observed ? withTotalScope(observed.pagination, localState, true, tasks.length, observed.complete)
           : emptyPagination(input.page, input.per_page);
         return structuredResult({
           tasks, pagination, applied_filters,
           scan: { candidates_scanned: rows.length, matches_in_page: tasks.length,
-            unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: localState,
-            ...(observed?.incomplete ? { incomplete: true as const } : {}) },
+            unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: localState },
         }, `Returned ${tasks.length} assigned tasks on page ${pagination.page}.` +
-          (observed?.incomplete ? ' SWSD returned incomplete results.' : ''));
+          (observed?.incomplete ? ' SWSD returned incomplete results.' : ''),
+        observed?.incomplete ? { 'swsd/incomplete': true } : undefined);
       } catch (error) {
         return mapSwsdError(error);
       }

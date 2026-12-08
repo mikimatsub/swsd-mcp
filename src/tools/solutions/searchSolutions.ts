@@ -1,14 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { SearchSolutionsInput } from '../../schemas/solution.js';
-import { PaginationWithScopeOutput } from '../../schemas/output.js';
+import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toSolutionSummary } from '../../swsd/mappers/solution.js';
-import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
+import { foldLabel, hasRecordSearchFields, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const SolutionSummaryOutput = z.object({
@@ -38,8 +37,7 @@ export function registerSearchSolutions(server: McpServer, ctx: ToolContext): vo
       inputSchema: SearchSolutionsInput,
       outputSchema: z.object({
         solutions: z.array(SolutionSummaryOutput),
-        pagination: PaginationWithScopeOutput,
-        scan: CandidateScanOutput,
+        pagination: PaginationOutput,
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
@@ -48,9 +46,9 @@ export function registerSearchSolutions(server: McpServer, ctx: ToolContext): vo
         const query = input.query?.trim();
         const category = input.category?.trim() && foldLabel(input.category);
         const match = !query && !category ? undefined : async (row: Record<string, unknown>, id: number) => {
-          const matchesText = () => !query || matchesRecordText(row, query);
-          const needsText = !matchesText() && !hasRecordDescription(row);
-          if (!needsText && !matchesText()) return false;
+          const matchesText = !query || matchesRecordText(row, query);
+          const needsText = !matchesText && !hasRecordSearchFields(row);
+          if (!needsText && !matchesText) return false;
           const categoryName = () => typeof row.category === 'string' ? row.category : record(row.category)?.name;
           if (needsText || (category && row.category !== null && typeof categoryName() !== 'string')) {
             await hydrateFilterRecord(ctx.client, row, id, { collection: 'solutions', key: 'solution' }, { layout: 'long' });
@@ -62,12 +60,11 @@ export function registerSearchSolutions(server: McpServer, ctx: ToolContext): vo
           if (typeof name !== 'string') throw new InputError('SWSD omitted the category needed to verify the solution filter.');
           return foldLabel(name) === category;
         };
-        const { items: solutions, pagination, scan } = await readFilteredPage(ctx.client,
+        const { items: solutions, pagination, coverage } = await readFilteredPage(ctx.client,
           { path: '/solutions.json', key: 'solution', map: toSolutionSummary }, input, match);
         return structuredResult(
-          { solutions, pagination, scan },
-          `Returned ${solutions.length} ${match ? 'matching ' : ''}solutions on candidate page ${pagination.page}.` +
-          (scan.unscanned_candidates_remain ? ' More candidate pages remain.' : ''),
+          { solutions, pagination: PaginationOutput.parse({ ...pagination, total: pagination.matched_total ?? undefined }) },
+          `Returned ${solutions.length} ${match ? 'matching ' : ''}solutions on candidate page ${pagination.page}.` + coverage,
         );
       } catch (err) {
         return mapSwsdError(err);

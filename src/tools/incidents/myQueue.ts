@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { MyQueueInput } from '../../schemas/myQueue.js';
+import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
@@ -52,12 +53,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         applied_filters: z.record(z.string(), z.unknown()),
         assignee_email: z.string().optional()
           .describe('The email used as the assignee filter (resolved from JWT when not overridden).'),
-        scan: z.object({
-          candidates_scanned: z.number().int(),
-          matches_in_page: z.number().int(),
-          unscanned_candidates_remain: z.boolean(),
-          client_filter_applied: z.boolean(),
-        }),
+        scan: CandidateScanOutput,
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
       _meta: { ui: { resourceUri: UI_RESOURCE_URI } },
@@ -106,7 +102,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
           requireAssignmentScope(row, input.assigned_to_group, assignee);
           const incident = toIncidentSummary(row);
           return incident ? { id: incident.id, incident, row } : null;
-        }));
+        }), { probeToEnd: Boolean(response.collection) });
         const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
           if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
           const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);
@@ -147,10 +143,10 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
               matches_in_page: withRisk.length,
               unscanned_candidates_remain: hasUnscannedCandidates(pagination),
               client_filter_applied: clientFilterApplied,
-              ...(observed?.incomplete ? { incomplete: true as const } : {}),
             },
           },
           summary,
+          observed?.incomplete ? { 'swsd/incomplete': true } : undefined,
         );
       } catch (err) {
         return mapSwsdError(err);

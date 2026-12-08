@@ -96,13 +96,13 @@ document.querySelectorAll<HTMLTableCellElement>('th[data-sort]').forEach((th) =>
 mountApp<Payload>({
   name: 'swsd-mcp/incident-list',
   version: '2.0.1',
-  onResult: (data) => {
+  onResult: (data, meta) => {
     clearError(rootEl);
     if (Array.isArray(data?.incidents)) {
       all = data.incidents;
     }
     pagination = data?.pagination;
-    notice.hidden = data?.scan?.incomplete !== true;
+    notice.hidden = meta?.['swsd/incomplete'] !== true && data?.scan?.incomplete !== true;
     render();
   },
   onError: ({ message }) => {

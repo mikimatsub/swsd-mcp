@@ -75,7 +75,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       'Alternates created and updated incident-list queries, deduplicates IDs, and shares max_pages across both scans. ' +
       'Pass group for an exact team name or assigned_to_group for its queue ID. ' +
       'Use result_format=coverage for per-stream coverage and null exact totals when evidence is incomplete. ' +
-      'The default returns the 3.6.0 shape when all required counts can be verified, or an incomplete-result error. ' +
+      'The default returns the 3.6.0 shape after a verified ticket scan. Resolution and SLA counts use recorded evidence. ' +
       'The scanned block describes the observed tickets and their current states. ' +
       'Open excludes Resolved/Closed; unassigned means no individual assignee. Breached counts open tickets past a readable deadline ' +
       'or with a recorded SLA violation. List rows may omit SLA fields. ' +
@@ -183,6 +183,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       let missingSlaData = 0;
       let missingAssignee = 0;
       let unresolvedBreachStatus = false;
+      let conflictingMetrics = false;
       let conflictingProjections = 0;
       const states = new Map<string, number>();
       const priorities = new Map<string, number>();
@@ -225,6 +226,8 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         const first = observations[0]!;
         if (observations.some(row => Object.keys(first).some(key =>
           row[key as keyof typeof first] !== first[key as keyof typeof first]))) conflictingProjections++;
+        conflictingMetrics ||= (['state', 'assigned', 'resolved', 'breached', 'duration'] as const).some(key =>
+          new Set(observations.map(row => row[key]).filter(value => value !== undefined && value !== null)).size > 1);
         counts.total++;
         const open = agreed('open');
         if (open === undefined) missingState++;
@@ -297,17 +300,24 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         ` Among scanned tickets, ${counts.open} were open and ${counts.breached} showed an SLA breach.` +
         ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.`;
       if (input.result_format === 'coverage') return structuredResult(result, summary);
-      const legacy = LegacyTicketStatsOutput.safeParse({
-        window, totals: result.totals, scan: { pages_scanned: pagesScanned, truncated: false },
-        by_state: result.scanned.by_state, by_priority: result.scanned.by_priority,
-        by_assignee: result.scanned.by_assignee, by_category: result.scanned.by_category,
-        median_resolution_hours: median,
-      });
-      if (!legacy.success || conflictingProjections || missingDuration) return toolError(
+      if (!exact || conflictingMetrics) return toolError(
         'Ticket stats are incomplete for the original result format.',
         'Use result_format=coverage for verified totals and observations, or narrow the time window and retry.',
       );
-      return structuredResult(legacy.data, summary);
+      // The released counts refer to qualifying evidence on tickets in the date scans.
+      // Optional fields can limit those metrics even when the ticket population is exact.
+      const legacy = LegacyTicketStatsOutput.parse({
+        window, totals: counts, scan: { pages_scanned: pagesScanned, truncated: false },
+        by_state: result.scanned.by_state, by_priority: result.scanned.by_priority,
+        by_assignee: result.scanned.by_assignee, by_category: result.scanned.by_category,
+        median_resolution_hours: missingDuration ? null : median,
+      });
+      return structuredResult(legacy, summary +
+        (missingState ? ' The open count is a lower bound because some states were unreadable or absent.' : '') +
+        (missingAssignee ? ' The unassigned count is a lower bound because some assignee data was unreadable or absent.' : '') +
+        (unresolvedBreachStatus ? ' The breach count is a lower bound because some SLA data was unreadable or absent.' : '') +
+        (missingResolvedAt ? ' The resolution count and median use recorded resolution timestamps only.' : '') +
+        (missingDuration ? ' The median is unavailable because a recorded resolution has no verified duration.' : ''));
     } catch (err) {
       return mapSwsdError(err);
     }

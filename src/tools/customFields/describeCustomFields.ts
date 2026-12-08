@@ -80,6 +80,7 @@ export function registerDescribeCustomFields(
         if (probeRows.length > FIELD_LIMIT) throw new InputError('The custom field list exceeds the 2,000-field scan limit.');
         const probeWalk = new PageWalk();
         const first = probeWalk.observe(1, probe, probeRows.map(toCustomFieldSummary), { probeToEnd: true });
+        let probeEvidence = { page: 1, ...first };
         let allFields = first.items;
         let complete = first.complete;
         let probeItems = first.items;
@@ -93,6 +94,7 @@ export function registerDescribeCustomFields(
           } else {
             const second = probeWalk.observe(2, next, rows, { probeToEnd: true });
             if (second.incomplete) throw new InputError('Could not verify consistent custom field pages.');
+            probeEvidence = { page: 2, ...second };
             probeItems = [...probeItems, ...second.items];
             allFields = probeItems;
             complete = second.complete;
@@ -101,13 +103,12 @@ export function registerDescribeCustomFields(
         if (!complete && !first.incomplete && first.nextPage !== undefined) {
           // Page numbers from the size-one probe cannot be reused at size 100.
           // Convert that evidence to row bounds before restarting at page one.
-          const min = Math.max(probeItems.length, first.distinct +
-            Math.max(first.explicitNext === undefined ? 0 : 1, (first.lastPage ?? 1) - 1));
-          const max = first.lastPage === undefined || first.advertisedSize === undefined
-            ? undefined : first.lastPage * first.advertisedSize;
-          const walk = new PageWalk(1, { min, max, total: first.advertisedTotal });
+          const { advertisedSize, advertisedTotal, distinct, explicitNext, lastPage, page: lastProbePage } = probeEvidence;
+          const min = distinct + Math.max(explicitNext === undefined ? 0 : 1, (lastPage ?? lastProbePage) - lastProbePage);
+          const max = lastPage === undefined || advertisedSize === undefined ? undefined : lastPage * advertisedSize;
+          const walk = new PageWalk(1, { min, max, total: advertisedTotal });
           allFields = [];
-          for (let page = 1; min <= FIELD_LIMIT && (first.advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 21; page++) {
+          for (let page = 1; min <= FIELD_LIMIT && (advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 21; page++) {
             const response = await ctx.client.get<unknown>(path, { page, per_page: 100 });
             const rows = requireListArray(response.body).map(toCustomFieldSummary);
             if (rows.length > FIELD_LIMIT) break;

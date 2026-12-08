@@ -114,7 +114,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
             requireAssignmentScope(row, input.assigned_to_group, assignee);
             const incident = toIncidentSummary(row);
             return incident ? { id: incident.id, incident, row } : null;
-          }));
+          }), { probeToEnd: Boolean(response.collection) });
           pagination = observed.pagination;
           incomplete = observed.incomplete;
           complete = observed.complete;

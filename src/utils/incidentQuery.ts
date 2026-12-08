@@ -2,6 +2,7 @@ import type { ListIncidentsInput } from '../schemas/incident.js';
 import type { SwsdClient } from '../swsd/client.js';
 import { requireListArray } from '../swsd/list-helper.js';
 import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../swsd/pagination.js';
+import { IncidentSummaryOutput } from '../schemas/incidentOutput.js';
 import { normalizedEmail, record } from '../swsd/recordShape.js';
 import { toIncidentSummary } from '../swsd/mappers/incident.js';
 import { passesUpdatedCutoff, planIncidentDates } from './incidentDates.js';
@@ -76,7 +77,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
     const summary = toIncidentSummary(row);
     const raw = record(row);
     return summary && raw ? { id: summary.id, summary, raw } : null;
-  }));
+  }), { probeToEnd: Boolean(response.collection) });
   const incidents = [];
   for (const { summary, raw } of observed.items) {
     if (!passesUpdatedCutoff(summary.updated_at, cutoff) ||
@@ -85,17 +86,17 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
       (origins.size && (!summary.origin || !origins.has(fold(summary.origin)))) ||
       (input.custom_field && !customFieldMatches(raw.custom_fields_values, input.custom_field)) ||
       (text.match && !text.match(raw))) continue;
-    incidents.push(summary);
+    incidents.push(IncidentSummaryOutput.parse(summary));
   }
   const local = Boolean(text.match || input.unassigned || input.custom_field || subcategories.size || origins.size || cutoff);
   return {
+    incomplete: observed.incomplete,
     incidents,
     pagination: withTotalScope(observed.pagination, local, Object.keys(constraints).length > 0, incidents.length, observed.complete),
     applied_filters,
     scan: {
       candidates_scanned: rows.length, matches_in_page: incidents.length,
       unscanned_candidates_remain: hasUnscannedCandidates(observed.pagination), client_filter_applied: local,
-      ...(observed.incomplete ? { incomplete: true as const } : {}),
     },
   };
 }

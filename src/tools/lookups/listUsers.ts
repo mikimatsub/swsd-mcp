@@ -50,7 +50,8 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
         else if (query) params.query = query;
         const response = await ctx.client.get<unknown>('/users.json', params);
         const rows = requireListArray(response.body);
-        const observed = new PageWalk(input.page).observe(input.page, response, rows.map(toUserSummary));
+        const observed = new PageWalk(input.page).observe(input.page, response, rows.map(toUserSummary),
+          { probeToEnd: Boolean(response.collection) });
         const { items, pagination } = observed;
         if (email && (observed.incomplete || items.some(item => normalizedEmail(item.email) !== email))) {
           throw new InputError('SWSD did not honor the exact user email filter.');
@@ -64,11 +65,12 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
         const scope = withTotalScope(pagination, local, Boolean(email || query), filtered.length, observed.complete);
         const scan = local || observed.incomplete ? { candidates_scanned: rows.length, matches_in_page: filtered.length,
           unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: local,
-          ...(observed.incomplete ? { incomplete: true as const } : {}) } : undefined;
+        } : undefined;
         return structuredResult(
           { users: filtered, pagination: scope, ...(scan ? { scan } : {}) },
           `Returned ${String(filtered.length)} users (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}${input.available_for_assignment_only ? ', filtered to assignable' : ''}).` +
           (observed.incomplete ? ' SWSD returned incomplete results.' : ''),
+          observed.incomplete ? { 'swsd/incomplete': true } : undefined,
         );
       } catch (err) {
         return mapSwsdError(err);

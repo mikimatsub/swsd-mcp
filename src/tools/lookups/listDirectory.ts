@@ -11,6 +11,10 @@ const REQUEST_LIMIT = 101;
 const SCAN_SIZE = 100;
 const inconsistent = 'SWSD returned inconsistent directory pagination or unreadable records. Retry the request.';
 
+function hasPageBounds(headers: Headers): boolean {
+  return ['x-total-pages', 'x-per-page', 'link'].some(header => headers.has(header));
+}
+
 export const DirectorySearchPagination = PaginationOutput.extend({
   total: PaginationOutput.shape.total.describe('Exact number of name matches when searching, otherwise a verified collection count when available.'),
 });
@@ -47,7 +51,8 @@ export async function listDirectory<T extends { id: number; name: string }>(
   };
   const size = matches ? SCAN_SIZE : input.per_page;
   const requested = !matches ? await read(input.page, size) : undefined;
-  if (requested && hasPaginationHeaders(requested.response.headers)) {
+  if (requested && hasPaginationHeaders(requested.response.headers) && requested.rows.length <= requested.response.pagination.per_page &&
+    (hasPageBounds(requested.response.headers) || requested.rows.length !== requested.response.pagination.total)) {
     const observed = new PageWalk(input.page).observe(input.page, requested.response, requested.rows, { probeToEnd: true });
     if (observed.incomplete) throw new InputError(inconsistent);
     return { items: observed.items, pagination: observed.pagination };
@@ -57,7 +62,8 @@ export async function listDirectory<T extends { id: number; name: string }>(
   const items: T[] = [];
   const offset = (input.page - 1) * input.per_page;
   let matchCount = 0;
-  let firstHeaderless: T[] | undefined;
+  let firstUnbounded: T[] | undefined;
+  let firstComplete = false;
   const end = offset + input.per_page;
   const slice = (complete: boolean) => ({
     items, pagination: { page: input.page, per_page: input.per_page, total: complete ? matchCount : undefined,
@@ -70,6 +76,14 @@ export async function listDirectory<T extends { id: number; name: string }>(
       matchCount++;
     }
   };
+  const verifyPrefetched = (page: number, total: number, repeatable?: T[]) => {
+    if (!requested || input.page <= page) return;
+    const advertised = requested.response.pagination.total;
+    if ((advertised !== undefined && advertised !== total) || (requested.rows.length &&
+      (!repeatable || hasPageBounds(requested.response.headers) || !repeatsPage(repeatable, requested.rows)))) {
+      throw new InputError(inconsistent);
+    }
+  };
   const rowLimit = () => new InputError('Directory search exceeded its 10,000-row limit. Browse with page and per_page.');
   let requests = requested ? 1 : 0;
   for (let page = 1; ; page++) {
@@ -77,19 +91,39 @@ export async function listDirectory<T extends { id: number; name: string }>(
     if (!cached && requests++ >= REQUEST_LIMIT) break;
     const { response, rows } = cached ?? await read(page, size);
     const headerless = !hasPaginationHeaders(response.headers);
-    if (matches && ((response.pagination.total ?? 0) > ROW_LIMIT || rows.length > ROW_LIMIT)) throw rowLimit();
-    if (page === 2 && firstHeaderless && headerless && repeatsPage(firstHeaderless, rows)) return slice(true);
+    const total = response.pagination.total;
+    const mayIgnorePage = !hasPageBounds(response.headers) && (total === undefined || total === rows.length);
+    if (matches && ((total ?? 0) > ROW_LIMIT || rows.length > ROW_LIMIT)) throw rowLimit();
+    if (page === 2 && firstUnbounded && mayIgnorePage && repeatsPage(firstUnbounded, rows)) {
+      verifyPrefetched(page, firstUnbounded.length, firstUnbounded);
+      return slice(true);
+    }
+    if (firstComplete && firstUnbounded) {
+      if (rows.length || (total !== undefined && total !== firstUnbounded.length)) {
+        throw new InputError(inconsistent);
+      }
+      verifyPrefetched(page, firstUnbounded.length);
+      return slice(true);
+    }
     // The first short headerless directory page is the complete collection.
     // Once paging is observed, a short tail still uses the same upstream size.
     const laterRows = input.page > 1 && requested?.rows.length;
     const shortFirst = page === 1 && headerless && rows.length < size &&
-      (!laterRows || (rows.every(row => row !== null) && repeatsPage(rows, requested.rows)));
+      (!requested || input.page === 1 || (rows.every(row => row !== null) && repeatsPage(rows, requested.rows)));
     const observed = walk.observe(page, response, rows, { probeToEnd: !shortFirst });
     if (matches && (observed.distinct > ROW_LIMIT || (observed.advertisedTotal ?? 0) > ROW_LIMIT)) throw rowLimit();
     if (observed.incomplete || (page === 1 && rows.length === 0 && laterRows)) throw new InputError(inconsistent);
-    if (page === 1 && headerless) firstHeaderless = observed.items;
+    if (page === 1 && mayIgnorePage) firstUnbounded = observed.items;
     collect(observed.items);
-    if (observed.complete) return slice(true);
+    if (observed.complete) {
+      if (page === 1 && firstUnbounded && rows.length > size) {
+        // A count can describe the entire body without confirming the requested size or offset.
+        firstComplete = true;
+        continue;
+      }
+      verifyPrefetched(page, observed.distinct, firstUnbounded);
+      return slice(true);
+    }
     if (!matches && page > 1 && matchCount > end) return slice(false);
     if (observed.nextPage === undefined) break;
   }

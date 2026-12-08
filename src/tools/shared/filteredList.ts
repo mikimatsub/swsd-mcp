@@ -15,13 +15,14 @@ export function matchesRecordText(row: Record<string, unknown>, query: string): 
     foldLabel(plainDescription(row)).includes(text);
 }
 
-export function hasRecordDescription(row: Record<string, unknown>): boolean {
-  return typeof row.description_no_html === 'string' || typeof row.description === 'string' || row.description === null;
+export function hasRecordSearchFields(row: Record<string, unknown>): boolean {
+  return typeof row.name === 'string' &&
+    (typeof row.description_no_html === 'string' || typeof row.description === 'string' || row.description === null);
 }
 
 export function verifyRecordText(row: Record<string, unknown>, query: string): boolean {
   if (matchesRecordText(row, query)) return true;
-  if (!hasRecordDescription(row)) throw new InputError('SWSD omitted readable description text needed to verify the search.');
+  if (!hasRecordSearchFields(row)) throw new InputError('SWSD omitted a readable title or description needed to verify the search.');
   return false;
 }
 
@@ -57,12 +58,8 @@ export async function readFilteredPage<T>(
     if (!item) throw new InputError('SWSD returned an unreadable record. Retry the request.');
     items.push(item);
   }
-  return {
-    items,
-    pagination: withTotalScope(observed.pagination, Boolean(match), false, items.length, observed.complete),
-    scan: {
-      candidates_scanned: rows.length, matches_in_page: items.length,
-      unscanned_candidates_remain: hasUnscannedCandidates(observed.pagination), client_filter_applied: Boolean(match),
-    },
-  };
+  const pagination = withTotalScope(observed.pagination, Boolean(match), false, items.length, observed.complete);
+  const coverage = ` Examined ${rows.length} candidates. Matched total: ${pagination.matched_total ?? 'unknown'}.` +
+    (hasUnscannedCandidates(pagination) ? ' More candidate pages remain.' : '');
+  return { items, pagination, coverage };
 }

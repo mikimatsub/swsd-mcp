@@ -47,13 +47,14 @@ export function registerListMyIncidents(server: McpServer, ctx: ToolContext): vo
           return toolError('role=requester always means the authenticated user. Use swsd_list_incidents for another requester.');
         }
         const identity = role === 'requester' ? { requester_email: me.email } : { assignee_email: me.email };
-        const result = await queryIncidents(ctx.client, { ...input, ...identity }, role === 'assignee' ? resolved.raw : undefined);
+        const { incomplete, ...result } = await queryIncidents(ctx.client, { ...input, ...identity },
+          role === 'assignee' ? resolved.raw : undefined);
         const caveat = role === 'assignee' && me.available_for_assignment === false
           ? ' This user has available_for_assignment=false; existing assignments may still appear. For group scope, use swsd_list_incidents with assigned_to_group=<group_id>.' : '';
         return structuredResult({ ...result, role, ...identity },
           `Found ${result.incidents.length} tickets ${role === 'requester' ? 'requested by' : 'assigned to'} you (${me.email}) ` +
           `on page ${result.pagination.page}. Total: ${result.pagination.total ?? 'unknown'} (${result.pagination.total_scope}).${caveat}` +
-          (result.scan.incomplete ? ' SWSD returned incomplete results.' : ''));
+          (incomplete ? ' SWSD returned incomplete results.' : ''), incomplete ? { 'swsd/incomplete': true } : undefined);
       } catch (err) {
         return mapSwsdError(err);
       }

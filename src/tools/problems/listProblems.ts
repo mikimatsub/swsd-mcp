@@ -4,10 +4,9 @@ import { ListProblemsInput } from '../../schemas/problem.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { normalizedEmail, record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
+import { foldLabel, hasRecordSearchFields, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import { toProblemSummary } from '../../swsd/mappers/problem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -66,7 +65,6 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
       outputSchema: z.object({
         problems: z.array(ProblemSummaryOutput),
         pagination: PaginationWithScopeOutput,
-        scan: CandidateScanOutput,
         applied_filters: z
           .record(z.string(), z.unknown())
           .describe(
@@ -107,16 +105,15 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
           if (missingScope) await hydrate();
           if (!matchesScope()) return false;
           if (!query || matchesRecordText(row, query)) return true;
-          if (!missingScope && !hasRecordDescription(row)) await hydrate();
+          if (!missingScope && !hasRecordSearchFields(row)) await hydrate();
           return matchesScope() && verifyRecordText(row, query);
         };
-        const { items: problems, pagination, scan } = await readFilteredPage(
+        const { items: problems, pagination, coverage } = await readFilteredPage(
           ctx.client, { path: '/problems.json', key: 'problem', map: toProblemSummary }, { page, per_page }, match,
         );
         return structuredResult(
-          { problems, pagination, applied_filters, scan },
-          `Returned ${problems.length} ${match ? 'matching ' : ''}problems on candidate page ${pagination.page}.` +
-          (scan.unscanned_candidates_remain ? ' More candidate pages remain.' : ''),
+          { problems, pagination, applied_filters },
+          `Returned ${problems.length} ${match ? 'matching ' : ''}problems on candidate page ${pagination.page}.` + coverage,
         );
       } catch (err) {
         return mapSwsdError(err);

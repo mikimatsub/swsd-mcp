@@ -20,7 +20,7 @@ export async function resolveRequesterIds(client: SwsdClient, email: string): Pr
       const address = normalizedEmail(row?.email) ?? normalizedEmail(row?.description);
       const id = wireId(row?.id);
       return address && id ? { id, address } : null;
-    }));
+    }), { probeToEnd: Boolean(response.collection) });
     for (const { id, address } of observed.items) {
       if (address === wanted) ids.push(id);
     }

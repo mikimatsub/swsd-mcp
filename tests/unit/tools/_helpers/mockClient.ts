@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/server';
+import { expectPublishedOutput } from './publishedOutputs.js';
 import type { ToolContext } from '../../../../src/config/toolRegistry.js';
 import type {
   Env,
@@ -244,7 +245,11 @@ export function getRegisteredTool(server: McpServer, name: string): RegisteredTo
   const internals = server as unknown as McpServerInternals;
   const t = internals._registeredTools[name];
   if (!t) throw new Error(`Tool ${name} not registered`);
-  return t;
+  return { ...t, handler: async (input, extra) => {
+    const result = await t.handler(input, extra);
+    expectPublishedOutput(name, result, input as Record<string, unknown> | undefined);
+    return result;
+  } };
 }
 
 /** Recorded #257 user and personal-group projections, for tests with an explicit assignee. */

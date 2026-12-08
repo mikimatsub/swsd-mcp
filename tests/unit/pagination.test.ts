@@ -182,6 +182,23 @@ describe('PageWalk', () => {
     expect(observe(new PageWalk(), 1, [], { link, 'x-total-count': '1' }, 100, '/users.json')).toMatchObject({ incomplete: true });
   });
 
+  it('accepts the canonical empty last link and rejects it with records or a positive count', () => {
+    const link = '<?page=1>; rel="first", <?page=0>; rel="last"';
+    const headers = new Headers({ 'x-total-count': '0', 'x-total-pages': '0', 'x-current-page': '1', 'x-per-page': '25', link });
+    expect(extractPagination(headers, 1, 25, 0)).toMatchObject({ page: 1, total: 0, has_more: false });
+    expect(() => extractPagination(headers, 1, 25, 1)).toThrow(PaginationIntegrityError);
+    headers.set('x-total-count', '1');
+    headers.delete('x-per-page');
+    expect(() => extractPagination(headers, 1, 25, 0)).toThrow(PaginationIntegrityError);
+  });
+
+  it('rejects a terminal deficit using the effective size and total retained by a partial-start walk', () => {
+    const walk = new PageWalk(2);
+    expect(observe(walk, 2, [3], { 'x-total-count': '6', 'x-total-pages': '3', 'x-per-page': '2' }))
+      .toMatchObject({ nextPage: 3, incomplete: false });
+    expect(observe(walk, 3, [5, 6])).toMatchObject({ incomplete: true, pagination: { total: undefined } });
+  });
+
   it.each([
     { target: 'https://foreign.example.com/setup/users.json?page=1', rel: 'last' },
     { target: '/users/active.json?page=1', rel: 'last' },

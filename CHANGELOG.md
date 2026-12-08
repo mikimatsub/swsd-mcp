@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Opt in to ticket stats coverage with `result_format: "coverage"` for
   per-query scan details, observed breakdowns and nullable exact totals.
+- Opt in to group identity details with `result_format: "identity"` on group
+  reads, or a supplied task parent URL with `result_format: "parent_link"`.
 
 ### Changed
 
@@ -18,10 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   published 3.6.0 runtime, matching launcher path and bundled release notes.
 - Ticket stats accepts an assignment team name or queue ID and defaults to
   ten pages of 100 tickets. Successful default responses retain the 3.6.0
-  integer totals, top-level breakdowns, median, and scan fields. When required
-  counts are unknown, the default response explains how to request coverage.
-- Cross-ticket task results can include a parent `href`. The tool falls back to
-  the legacy task collection when the newer collection returns HTTP 404.
+  integer totals, top-level breakdowns, median, and scan fields. A complete
+  ticket scan still succeeds with sparse resolution or SLA data and explains
+  the limits of those counts. Incomplete ticket scans direct callers to coverage.
+- Cross-ticket task reads fall back to the legacy task collection when the newer
+  collection returns HTTP 404.
 
 ### Fixed
 
@@ -41,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and render saved 3.6.0 stats counts from truncated scans as observations.
 - Report an acknowledged group write and its ID when the verification read fails.
 - Keep Windows tool descriptions aligned with the pinned 3.6.0 runtime.
+- Preserve the published list response shapes and deliver partial incident
+  notices to widgets in MCP result metadata.
+- Accept SWSD's zero-page empty collections, reject impossible final-page
+  counts, and verify directory repeats against pages already fetched.
+- Continue short pages for identity and ticket reads, hydrate missing search
+  titles, and reconcile all custom-field probes before restarting pagination.
+- Use verified completion evidence when filtering legacy tasks to Completed.
 
 ## [3.6.0] - 2026-12-07
 
