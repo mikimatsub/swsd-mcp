@@ -12,7 +12,7 @@ import {
   RELATIVE_TIME_DESCRIPTION,
 } from './limits.js';
 
-export const ListIncidentsInput = z.strictObject({
+export const ListIncidentsInput = z.object({
   page: z
     .number()
     .int()

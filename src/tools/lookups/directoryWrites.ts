@@ -124,7 +124,7 @@ function registerDirectoryWrite(
           const verificationError = (reason: string) => toolError(
             `SWSD acknowledged the group ${update ? 'update' : 'creation'}${id === undefined ? '' : ` for group ID ${id}`}. ${reason}`,
             id === undefined ? 'Find the group in the directory before repeating the write.'
-              : `Retry verification only with swsd_get_group using id ${id}.`,
+              : `Retry verification only with swsd_get_group {"id":${id},"result_format":"identity"}. Verify that group.id is ${id} and group.is_user is false.`,
           );
           if (group && group.isUser === undefined && (!update || group.id === input.id)) {
             try {

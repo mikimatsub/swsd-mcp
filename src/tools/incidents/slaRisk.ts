@@ -6,6 +6,7 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { SlaRiskInput } from '../../schemas/slaRisk.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
@@ -53,7 +54,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         'no_due_date last. Defaults to excluding Resolved and Closed states. ' +
         'Group Assignment and verified personal assignee filters apply server-side. Use swsd_get_incident with ' +
         'detail_level long for full per-incident SLA detail.',
-      inputSchema: SlaRiskInput,
+      inputSchema: validateListFilters(SlaRiskInput),
       outputSchema: z.object({
         incidents: z.array(SlaRiskIncidentOutput),
         counts: z.record(z.string(), z.number().int()).describe('Count of returned incidents per risk level.'),

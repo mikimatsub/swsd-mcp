@@ -121,3 +121,25 @@ The consumer audit covered incident lists, queues, SLA risk, both stats streams,
 - Build, typecheck, lint, and all 3,120 tests in 115 files passed. `publishedOutputs.test.ts` compared the default output contracts with the published 3.6.0 snapshot. Registered default results were also validated against the published schemas in the wire replays.
 - All 158 release-safety tests, all eight HTTP and STDIO compatibility checks, and the docs build with three prebuild tests passed. The tools guide is add-only relative to the released baseline. Both changelogs are byte-identical and pass Keep a Changelog 1.1.0 validation.
 - The packed Windows companion suite passed the pinned and candidate catalogs, install and repair, profiles and launchers, WPF controls, update, diagnostics, DPI layout and awareness, and STDIO. The optional foreground presentation probe warned on this desktop. The original runtime recipe was restored and its pinned runtime reinstalled.
+
+## Round 5
+
+| Review finding | Change and regression evidence |
+| --- | --- |
+| 1 | Count-only directories use consistent caller offsets across nonempty and empty tails. The five directory readers return all seven IDs exactly once at a caller size of two. Explicit page bounds retain the one-GET browse path, and later responses that omit those bounds reuse the first page's upstream boundaries. A later count-only zero is reconciled with the first page. |
+| 2–3 | Repeats cannot establish directory completeness when the second response confirms an advancing position. Group search and named stats scope reject the overlap. Direct pagination and the shared walk enforce the minimum occupancy of earlier explicitly numbered pages. Empty pages past the collection and advancing short pages still pass. |
+| 4, 6 | Stats reconciles overdue deadlines and recorded violations independently before assigning breach status. Both projection orders return an unknown exact breach count if the deadline conflict is material. An independent violation verifies a breach. Creation times from both streams remain available for the median even when the newest row omits the field. Unresolved creation-time disagreement excludes the duration and triggers the default conflict error. |
+| 5 | Problem, catalog, and solution searches evaluate the two description fields from the same projection after ID-checked hydration. Replays match a fresh HTML body and verify empty and null bodies as empty. |
+| 7–8 | Incident summaries and details validate the primary wire ID before projection. Unscoped incident and SLA reads reject exponential IDs as incomplete and accept decimal strings. Group detail validates distinct membership IDs and preserves the separate user IDs. Group browse omits the optional count when memberships are unreadable. |
+| 9 | All 148 tool inputs are compared against STDIO discovery from the built `v3.6.0` tag. On 2026-12-08 the input snapshot from tag commit `dbc62a53` exactly matched discovery from the installed npm release. The test allows the existing optional inputs and stats defaults and still verifies every published default output. Registered-tool replays distinguish unrelated extensions from unsupported or misspelled scope filters. |
+| 10 | The acknowledged-write hint gives the full identity-format read call and the team discriminator to verify. The replay follows the exact call and verifies the canonical group ID with one additional GET. |
+
+The shared pagination audit covered directory browse and search, custom fields, incident and requester lookups, SLA risk, queues, both stats streams, local record filters, tasks, calendar, comments, audits, attachments, time tracks, warranties, and safe-delete previews. The captured setup aliases, zero-page sentinel, repeated 153-row categories, eight headerless roles, 2,744-group search, and 150-problem 12/3 split remain local regression controls. Round 5 used the supplied wire captures and made no live-tenant calls.
+
+### Round 5 verification
+
+- The selected regression set run on `5c2cd78` yielded 34 failures and five passing controls, including the published input comparison and the registered reproductions.
+- Build, typecheck, lint, and all 3,158 tests across 115 files passed. Candidate STDIO discovery confirmed all 147 published open input schemas remain open. Eight transport checks and 158 release-safety tests passed.
+- The coverage run also passed all 3,158 tests with 92.11% statements, 88.56% branches, 96.12% functions, and 94.42% lines.
+- The changelog follows Keep a Changelog 1.1.0 and its bundled companion copy is byte-identical. The add-only docs built 12 pages and passed the three prebuild checks. Astro reported its existing warnings for the i18n collection and 404 entry.
+- The isolated Windows candidate passed pinned and packed catalog checks, install and repair, profile and launcher checks, companion controls, update, diagnostics, native DPI layout and awareness, and all STDIO profiles. The optional foreground presentation probe warned. The runtime recipe and companion script matched the workspace files byte for byte after restoration.

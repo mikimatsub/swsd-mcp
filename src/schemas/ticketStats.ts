@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { IsoDateOrDateTimeInput, MAX_LABEL_CHARS } from './limits.js';
 
-export const TicketStatsInput = z.strictObject({
+export const TicketStatsInput = z.object({
   from: IsoDateOrDateTimeInput.optional().describe('Inclusive window start. Date-only values mean UTC midnight. Defaults to seven days before to.'),
   to: IsoDateOrDateTimeInput.optional().describe('Exclusive window end. Date-only values mean UTC midnight. Defaults to now.'),
   assigned_to_group: z.number().int().positive().optional().describe('Group Assignment queue ID applied to both date scans.'),

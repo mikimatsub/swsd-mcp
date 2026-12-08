@@ -33,7 +33,12 @@ export async function hydrateFilterRecord(
   const { body } = await client.get(`/${resource.collection}/${id}.json`, params, undefined, { detail: true });
   const detail = unwrapRecord(body, resource.key);
   if (!detail || wireId(detail.id) !== id) throw new InputError(`Could not verify ${resource.key} filter fields by ID.`);
-  // A detail response can supply fields omitted by the collection layout.
+  // The two description fields represent the same body in a single projection.
+  // A new body supersedes both representations from the collection row.
+  if (Object.hasOwn(detail, 'description') || Object.hasOwn(detail, 'description_no_html')) {
+    delete row.description;
+    delete row.description_no_html;
+  }
   Object.assign(row, detail);
 }
 

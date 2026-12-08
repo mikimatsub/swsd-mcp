@@ -7,6 +7,20 @@ function makeHeaders(init: Record<string, string>): Headers {
   return h;
 }
 
+function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}, requestedSize = 25,
+  path = '/incidents.json') {
+  const headers = new Headers(init);
+  const collection = new URL(path, 'https://pagination.invalid');
+  let pagination;
+  try {
+    pagination = extractPagination(headers, page, requestedSize, ids.length, collection);
+  } catch (error) {
+    if (!(error instanceof PaginationIntegrityError)) throw error;
+    pagination = { page, per_page: requestedSize, has_more: false, lastPage: undefined };
+  }
+  return walk.observe(page, { pagination, headers, collection }, ids.map(id => ({ id })));
+}
+
 describe('withTotalScope', () => {
   it.each([
     { local: false, server: false, scope: 'tenant', matched: 200 },
@@ -132,6 +146,22 @@ describe('extractPagination', () => {
     expect(extractPagination(h, 4, 100, 0)).toMatchObject({ has_more: false, next_page: undefined });
   });
 
+  it.each([2, 3])('rejects a nonempty numbered page %d beyond its count without next/last links', page => {
+    const wire = { 'X-Total-Count': String(page - 1), 'X-Per-Page': '1', 'X-Current-Page': String(page) };
+    expect(() => extractPagination(makeHeaders(wire), page, 1, 1)).toThrow(PaginationIntegrityError);
+    expect(observe(new PageWalk(page), page, [21], wire, 1))
+      .toMatchObject({ incomplete: true, nextPage: undefined, pagination: { total: undefined } });
+    expect(extractPagination(makeHeaders(wire), page, 1, 0)).toMatchObject({ has_more: false, total: page - 1 });
+  });
+
+  it('uses confirmed earlier pages and actual rows rather than assuming full earlier pages', () => {
+    const wire = { 'X-Total-Count': '4', 'X-Per-Page': '10', 'X-Current-Page': '3' };
+    expect(extractPagination(makeHeaders(wire), 3, 10, 2)).toMatchObject({ has_more: false, total: 4 });
+    const walk = new PageWalk(3);
+    expect(observe(walk, 3, [21], wire, 10)).toMatchObject({ nextPage: 4, incomplete: false });
+    expect(observe(walk, 4, [22], {}, 10)).toMatchObject({ nextPage: undefined, incomplete: false });
+  });
+
   it('falls back to x-total when x-total-count is missing', () => {
     const h = makeHeaders({ 'X-Total': '7' });
     const p = extractPagination(h, 1, 25, 7);
@@ -147,20 +177,6 @@ describe('PageWalk', () => {
     expect(observed).toMatchObject({ incomplete: true, nextPage: undefined,
       pagination: { has_more: false, next_page: undefined } });
   });
-
-  function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}, requestedSize = 25,
-    path = '/incidents.json') {
-    const headers = new Headers(init);
-    const collection = new URL(path, 'https://pagination.invalid');
-    let pagination;
-    try {
-      pagination = extractPagination(headers, page, requestedSize, ids.length, collection);
-    } catch (error) {
-      if (!(error instanceof PaginationIntegrityError)) throw error;
-      pagination = { page, per_page: requestedSize, has_more: false, lastPage: undefined };
-    }
-    return walk.observe(page, { pagination, headers, collection }, ids.map(id => ({ id })));
-  }
 
   it('reconciles the exact same-origin users alias after format normalization', () => {
     expect(observe(new PageWalk(), 1, [10], {

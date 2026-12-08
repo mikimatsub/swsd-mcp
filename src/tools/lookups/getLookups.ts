@@ -17,6 +17,7 @@ import {
 } from '../../swsd/mappers/lookup.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 import { GroupIdentityOutput, GroupResultFormat, GroupSummaryOutput } from './listGroups.js';
+import { InputError } from '../../utils/idResolver.js';
 
 const READ_ANNOTATIONS = {
   readOnlyHint: true,
@@ -168,6 +169,7 @@ export function registerGetGroup(server: McpServer, ctx: ToolContext): void {
       const group = toGroupSummary(raw);
       if (!group) return null;
       const members = toGroupMembers(raw);
+      if (!members) throw new InputError('SWSD returned unreadable or repeated group memberships. Retry the group read.');
       return { ...group, members };
     },
   });

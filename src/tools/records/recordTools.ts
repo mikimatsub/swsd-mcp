@@ -9,6 +9,7 @@ import {
   UpdateReleaseInput,
 } from '../../schemas/record.js';
 import { GetAssetInput, ListAssetsInput, ListHardwareAssetsInput } from '../../schemas/asset.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import { EmailInput, MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS } from '../../schemas/limits.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { PaginationOutput } from '../../schemas/output.js';
@@ -455,6 +456,7 @@ function layoutParams(
 }
 
 function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig): void {
+  const scopeFilters = ['state', 'states', 'state_is_not', 'group', 'group_assignee_id', 'assigned_to_group', 'assignee_email'];
   server.registerTool(
     cfg.toolList,
     {
@@ -463,7 +465,8 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
         (cfg.toolGet ? `; call ${cfg.toolGet} for full detail.` : '.') +
         (cfg.hardwareSearch ? ' Search whole words across hardware fields with query. Use a trailing * for a prefix.' :
           ' Only documented pagination/layout parameters are exposed for this endpoint.'),
-      inputSchema: cfg.hardwareSearch ? ListHardwareAssetsInput : cfg.supportsLayout ? ListRecordsInput : ListAssetsInput,
+      inputSchema: cfg.hardwareSearch ? validateListFilters(ListHardwareAssetsInput, scopeFilters)
+        : validateListFilters(cfg.supportsLayout ? ListRecordsInput : ListAssetsInput, scopeFilters),
       outputSchema: z.object({
         [cfg.summaryKey]: z.array(GenericSummaryOutput),
         pagination: PaginationOutput,

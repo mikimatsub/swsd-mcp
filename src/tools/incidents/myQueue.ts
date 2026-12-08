@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { MyQueueInput } from '../../schemas/myQueue.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
@@ -46,7 +47,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         'Each row includes a computed SLA risk level for at-a-glance triage. ' +
         'Supports assignee_email override (verified personal group), assigned_to_group ' +
         '(Group Assignment queue), states/priorities filters, and sort_by options.',
-      inputSchema: MyQueueInput,
+      inputSchema: validateListFilters(MyQueueInput),
       outputSchema: z.object({
         incidents: z.array(MyQueueIncidentOutput),
         pagination: PaginationWithScopeOutput,

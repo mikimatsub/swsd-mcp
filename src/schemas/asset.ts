@@ -3,7 +3,7 @@ import { MAX_QUERY_CHARS } from './limits.js';
 import { PaginationParams } from './common.js';
 import { DetailLevelInput } from './record.js';
 
-export const ListAssetsInput = PaginationParams.strict().extend({
+export const ListAssetsInput = PaginationParams.extend({
   detail_level: DetailLevelInput.optional(),
 });
 

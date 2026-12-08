@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { ListMyIncidentsInput } from '../../schemas/listMyIncidents.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import { CandidateScanOutput, IncidentListFiltersOutput, IncidentSummaryOutput } from '../../schemas/incidentOutput.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
@@ -24,7 +25,7 @@ export function registerListMyIncidents(server: McpServer, ctx: ToolContext): vo
         'role=requester resolves your requester record. Both apply scope across all SWSD pages. ' +
         'Use assigned_to_group to add a Group Assignment queue. Text matches title, description and number on the fetched candidate page. ' +
         'A candidate page can have zero matches and still have a next page.',
-      inputSchema: ListMyIncidentsInput,
+      inputSchema: validateListFilters(ListMyIncidentsInput),
       outputSchema: z.object({
         incidents: z.array(IncidentSummaryOutput),
         pagination: PaginationWithScopeOutput,

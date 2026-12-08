@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { LegacyTicketStatsOutput, TicketStatsInput, TicketStatsOutput, type TicketStatsMetricEvidence } from '../../schemas/ticketStats.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import {
   compareIncidentTimestamps, formatIncidentTimestamp, parseIncidentTimestamp, type IncidentTimestamp,
 } from '../../utils/incidentTimestamp.js';
@@ -59,7 +60,7 @@ function slaEvidence(raw: Record<string, unknown>, detail: IncidentDetail, now: 
     : raw.due_at === null || raw.due_at === '' ? false : undefined;
   const violation = detail.sla_violations?.some(row => Boolean(row.name?.trim() || row.violation_type?.trim()))
     ? true : Array.isArray(raw.sla_violations) && raw.sla_violations.length === 0 ? false : undefined;
-  return { overdue, violation, breached: overdue || violation ? true : overdue === false && violation === false ? false : undefined };
+  return { overdue, violation };
 }
 
 function consensus<T>(values: readonly (T | undefined)[]) {
@@ -83,7 +84,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       'rows without resolved_at are excluded, never approximated with updated_at. The list API may omit resolved_at, so resolution metrics may be incomplete. ' +
       'An older ticket resolved during the window but last updated afterward can also be absent from these date-filtered scans. ' +
       'Median is null if no valid nonnegative created_at-to-resolved_at durations exist. Assignee/category breakdowns return the top ten.',
-    inputSchema: TicketStatsInput,
+    inputSchema: validateListFilters(TicketStatsInput),
     outputSchema: negotiatedOutput,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     _meta: { ui: { resourceUri: UI_RESOURCE_URI } },
@@ -118,7 +119,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       const updatedStream = dateStream('updated', window);
       const scans = [createdStream, updatedStream];
       let pagesScanned = 0;
-      const candidates = new Map<number, { updated: IncidentTimestamp | undefined; projections: Array<{
+      const candidates = new Map<number, { updated: IncidentTimestamp | undefined; created: Set<string>; projections: Array<{
         detail: IncidentDetail; sla: ReturnType<typeof slaEvidence>;
       }> }>();
       while (scans.length > 0 && pagesScanned < input.max_pages) {
@@ -153,11 +154,14 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           const { detail } = projection;
           const previous = candidates.get(detail.id);
           const incomingTime = parseIncidentTimestamp(detail.updated_at);
-          const timestamp = current.kind === 'created' ? parseIncidentTimestamp(detail.created_at) : incomingTime;
+          const createdAt = parseIncidentTimestamp(detail.created_at);
+          const created = previous?.created ?? new Set<string>();
+          if (createdAt) created.add(formatIncidentTimestamp(createdAt));
+          const timestamp = current.kind === 'created' ? createdAt : incomingTime;
           if (!timestamp) coverage.unreadable_timestamps++;
           if (inWindow(timestamp)) current.matches.add(detail.id);
           if (!previous || earlierThan(previous.updated, incomingTime)) {
-            candidates.set(detail.id, { updated: incomingTime, projections: [projection] });
+            candidates.set(detail.id, { updated: incomingTime, created, projections: [projection] });
           } else if (!earlierThan(incomingTime, previous.updated)) {
             previous.projections.push(projection);
           }
@@ -190,16 +194,16 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       const assignees = new Map<string, number>();
       const categories = new Map<string, number>();
       const resolutionHours: number[] = [];
-      for (const [id, { updated, projections }] of candidates) {
+      for (const [id, { updated, created, projections }] of candidates) {
+        const creation = consensus([...created]);
+        const createdMembership = [...created].map(value => inWindow(parseIncidentTimestamp(value)));
         const observations = projections.map(({ detail, sla }) => {
           const summary = toIncidentSummary(detail)!;
-          const created = parseIncidentTimestamp(detail.created_at);
           const resolved = parseIncidentTimestamp(detail.resolved_at);
           const assigned = individualAssignment(detail.assignee);
           const state = summary.state?.trim() || undefined;
           const open = state === undefined ? undefined : !['resolved', 'closed'].includes(state.toLowerCase());
           return {
-            created: created && inWindow(created), createdAt: created && formatIncidentTimestamp(created),
             resolvedAt: resolved && formatIncidentTimestamp(resolved), open, state, assigned, ...sla,
             priority: summary.priority?.trim() || undefined,
             email: assigned ? summary.assignee_email?.trim().toLowerCase() : undefined,
@@ -207,18 +211,18 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           };
         });
         for (const stream of [createdStream, updatedStream]) {
-          const membership = stream.kind === 'created' ? observations.map(row => row.created)
+          const membership = stream.kind === 'created' ? createdMembership
             : [updated && inWindow(updated)];
           if (stream.coverage.complete && membership.some(value => value !== undefined && value !== stream.matches.has(id))) {
             inconsistentStreams.add(stream);
           }
         }
-        const createdInWindow = createdStream.matches.has(id) || observations.some(row => row.created);
+        const createdInWindow = createdStream.matches.has(id) || createdMembership.includes(true);
         if (!createdInWindow && !updatedStream.matches.has(id) && !inWindow(updated)) {
-          undecidableMembership ||= !updated || observations.some(row => row.created === undefined);
+          undecidableMembership ||= !updated || created.size === 0;
           continue;
         }
-        let projectionConflict = false;
+        let projectionConflict = creation.conflict;
         const agreed = <K extends keyof typeof observations[number]>(key: K, required = false) => {
           const evidence = consensus(observations.map(row => row[key]));
           projectionConflict ||= evidence.conflict;
@@ -232,11 +236,12 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         if (open) counts.open++;
         let breached: boolean | undefined = open === false ? false : undefined;
         if (open === true) {
-          const overdue = agreed('overdue').value;
-          const violation = agreed('violation').value;
-          const evidence = agreed('breached', true);
-          if (overdue === undefined || violation === undefined || evidence.conflict) missingSlaData++;
-          if (!evidence.conflict) breached = evidence.value ?? (overdue === false && violation === false ? false : undefined);
+          const overdue = agreed('overdue');
+          const violation = agreed('violation');
+          if (overdue.value === undefined || violation.value === undefined) missingSlaData++;
+          if (overdue.value === true || violation.value === true) breached = true;
+          else if (overdue.conflict || violation.conflict) conflictingMetrics = true;
+          else if (overdue.value === false && violation.value === false) breached = false;
         }
         if (breached) counts.breached++;
         unresolvedBreachStatus ||= breached === undefined;
@@ -252,10 +257,11 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         if (resolved === undefined) missingResolvedAt++;
         if (inWindow(resolved)) {
           counts.resolved_in_window++;
-          const created = parseIncidentTimestamp(agreed('createdAt', true).value);
-          if (created && compareIncidentTimestamps(resolved, created) >= 0) {
-            resolutionHours.push(((resolved.secondMs - created.secondMs) / 1_000 +
-              Number('0.' + resolved.fraction) - Number('0.' + created.fraction)) / 3_600);
+          conflictingMetrics ||= creation.conflict;
+          const createdAt = parseIncidentTimestamp(creation.value);
+          if (createdAt && compareIncidentTimestamps(resolved, createdAt) >= 0) {
+            resolutionHours.push(((resolved.secondMs - createdAt.secondMs) / 1_000 +
+              Number('0.' + resolved.fraction) - Number('0.' + createdAt.fraction)) / 3_600);
           } else missingDuration = true;
         }
         increment(states, state ?? 'Unknown');

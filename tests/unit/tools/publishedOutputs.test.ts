@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 import { expect, it } from 'vitest';
@@ -7,6 +8,13 @@ import { publishedOutputs } from './_helpers/publishedOutputs.js';
 
 const negotiatedTools = new Set(['swsd_get_group', 'swsd_list_groups', 'swsd_list_tasks', 'swsd_ticket_stats']);
 
+type InputSchema = Awaited<ReturnType<Client['listTools']>>['tools'][number]['inputSchema'];
+// STDIO tools/list, operations profile with writes disabled. Captured from v3.6.0
+// (dbc62a53ddb199a6dbb8ace84527ab12493e10ab) and matched against the installed npm release.
+const publishedInputs: Record<string, InputSchema> = JSON.parse(
+  readFileSync(new URL('../../fixtures/tool-inputs-3.6.0.json', import.meta.url), 'utf8'),
+);
+
 function omitDescriptions(value: unknown, field = ''): unknown {
   if (Array.isArray(value)) return value.map(item => omitDescriptions(item));
   if (!value || typeof value !== 'object') return value;
@@ -15,7 +23,7 @@ function omitDescriptions(value: unknown, field = ''): unknown {
     .map(([key, child]) => [key, omitDescriptions(child, key)]));
 }
 
-it('preserves the default output contract of all 148 tools discovered on 3.6.0', async () => {
+it('preserves the input and default output contracts of all 148 tools discovered on v3.6.0', async () => {
   const server = new McpServer({ name: 'output-contract', version: '0.0.0' });
   const client = new Client({ name: 'output-contract-client', version: '0.0.0' });
   registerTools(server, { ...makeCtx(makeFakeClient()), profile: 'operations' });
@@ -25,7 +33,34 @@ it('preserves the default output contract of all 148 tools discovered on 3.6.0',
   try {
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name).sort()).toEqual(Object.keys(publishedOutputs).sort());
-    for (const { name, outputSchema } of tools) {
+    expect(tools.map(tool => tool.name).sort()).toEqual(Object.keys(publishedInputs).sort());
+    for (const { name, inputSchema, outputSchema } of tools) {
+      const publishedInput = publishedInputs[name]!;
+      const { properties, additionalProperties, ...header } = inputSchema;
+      const currentProperties = { ...properties };
+      // These optional inputs negotiate additional behavior without changing published fields.
+      const additions = name === 'swsd_ticket_stats' ? ['result_format', 'group']
+        : negotiatedTools.has(name) ? ['result_format'] : [];
+      for (const key of additions) {
+        expect(currentProperties, name).toHaveProperty(key);
+        expect(inputSchema.required ?? [], name).not.toContain(key);
+        delete currentProperties[key];
+      }
+      // Round 1 increased the stats scan defaults to fit the observed tenant population.
+      if (name === 'swsd_ticket_stats') {
+        expect(currentProperties.max_pages, name).toMatchObject({ default: 10 });
+        expect(currentProperties.per_page, name).toMatchObject({ default: 100 });
+        currentProperties.max_pages = { ...currentProperties.max_pages as object, default: 5 };
+        currentProperties.per_page = { ...currentProperties.per_page as object, default: 25 };
+      }
+      // JSON Schema's omitted, true and empty-schema forms all allow any extra property.
+      const open = additionalProperties === true || (additionalProperties && typeof additionalProperties === 'object' &&
+        Object.keys(additionalProperties).length === 0);
+      expect(omitDescriptions({
+        ...header, ...(properties === undefined ? {} : { properties: currentProperties }),
+        ...(additionalProperties === undefined || open ? {} : { additionalProperties }),
+      }), name).toEqual(omitDescriptions(publishedInput));
+
       let defaultSchema: unknown = outputSchema ?? null;
       // Each explicitly negotiated output declares the published branch first.
       if (negotiatedTools.has(name)) {

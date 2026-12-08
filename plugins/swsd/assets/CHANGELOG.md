@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Continue short pages for identity and ticket reads, hydrate missing search
   titles, and reconcile all custom-field probes before restarting pagination.
 - Use verified completion evidence when filtering legacy tasks to Completed.
+- Keep count-only directory continuations consistent through short tails and
+  reject overlaps or populations that contradict explicit page positions.
+- Reconcile SLA deadlines and violations before counting breaches and retain
+  verified creation times for resolution durations.
+- Search the description supplied by a verified detail response and check
+  incident and group membership IDs before reporting results or counts.
+- Restore the published open tool inputs and validate assignment filter
+  spelling. Include the identity-format read in group write recovery hints.
 
 ## [3.6.0] - 2026-12-07
 

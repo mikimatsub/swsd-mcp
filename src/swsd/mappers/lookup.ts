@@ -49,10 +49,7 @@ export function toGroupSummary(value: unknown): GroupSummary | null {
   const group = groupRecord(value);
   if (!group) return null;
   const { raw, id, isUser, userId } = group;
-  const memberships = Array.isArray(raw.memberships) ? raw.memberships.filter(value =>
-    !isPlainObject(value) || value.is_user !== false) : undefined;
-  const memberCount = memberships?.every(value => isPlainObject(value) && wireId(value.id) !== undefined)
-    ? memberships.length : undefined;
+  const memberCount = Array.isArray(raw.memberships) ? toGroupMembers(raw)?.length : undefined;
   return {
     id,
     ...(isUser !== undefined ? { is_user: isUser } : {}),
@@ -133,17 +130,24 @@ export interface GroupMember {
  * `{ id, user: "Name" }`: id identifies the membership, not the user.
  * Only an explicit user_id or nested user.id identifies the user.
  */
-export function toGroupMembers(raw: unknown): GroupMember[] {
-  if (!isPlainObject(raw) || !Array.isArray(raw.memberships)) return [];
+export function toGroupMembers(raw: unknown): GroupMember[] | null {
+  if (!isPlainObject(raw) || raw.memberships == null) return [];
+  if (!Array.isArray(raw.memberships)) return null;
+  const ids = new Set<number>();
   const out: GroupMember[] = [];
   for (const m of raw.memberships) {
-    if (!isPlainObject(m) || m.is_user === false) continue;
+    if (!isPlainObject(m)) return null;
+    if (m.is_user === false) continue;
     const membership_id = wireId(m.id);
-    if (membership_id === undefined) continue;
+    if (membership_id === undefined || ids.has(membership_id)) return null;
+    ids.add(membership_id);
     const user = isPlainObject(m.user) ? m.user : undefined;
+    const directUserId = wireId(m.user_id);
+    const nestedUserId = wireId(user?.id);
+    if (directUserId !== undefined && nestedUserId !== undefined && directUserId !== nestedUserId) return null;
     out.push({
       membership_id,
-      id: wireId(m.user_id) ?? wireId(user?.id),
+      id: directUserId ?? nestedUserId,
       name: stringOrUndefined(m.user) ?? stringOrUndefined(user?.name) ?? stringOrEmpty(m.name),
       email: stringOrUndefined(user?.email) ?? stringOrUndefined(m.email),
     });

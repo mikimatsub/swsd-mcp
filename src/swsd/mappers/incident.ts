@@ -4,6 +4,7 @@ import type {
   IncidentSlaViolation,
 } from '../types.js';
 import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
+import { wireId } from '../recordShape.js';
 
 /**
  * Project a raw SWSD incident into a compact summary.
@@ -12,8 +13,8 @@ import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
  */
 export function toIncidentSummary(raw: unknown): IncidentSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   return {
     id,
@@ -51,8 +52,8 @@ export function toIncidentSummary(raw: unknown): IncidentSummary | null {
  */
 export function toIncidentDetail(raw: unknown): IncidentDetail | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   const detail: IncidentDetail = { ...raw, id };
 
