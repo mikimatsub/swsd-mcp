@@ -8,7 +8,7 @@ import { toSolutionSummary } from '../../swsd/mappers/solution.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage } from '../shared/filteredList.js';
+import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const SolutionSummaryOutput = z.object({
@@ -55,7 +55,7 @@ export function registerSearchSolutions(server: McpServer, ctx: ToolContext): vo
           if (needsText || (category && row.category !== null && typeof categoryName() !== 'string')) {
             await hydrateFilterRecord(ctx.client, row, id, { collection: 'solutions', key: 'solution' }, { layout: 'long' });
           }
-          if (!matchesText()) return false;
+          if (query && !verifyRecordText(row, query)) return false;
           if (!category) return true;
           if (row.category === null) return false;
           const name = categoryName();

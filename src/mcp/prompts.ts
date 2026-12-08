@@ -49,7 +49,7 @@ function resolvePromptTeam(enabled: ReadonlySet<string>): string {
     return 'Resolve the team with swsd_list_groups. Require is_user=false and a unique exact name match across all match pages.';
   }
   if (enabled.has('swsd_ticket_stats')) {
-    return 'Call swsd_ticket_stats with the exact team name in group and max_pages=1. Use scope.assigned_to_group as the verified team ID.';
+    return 'Call swsd_ticket_stats with the exact team name in group, result_format=coverage, and max_pages=1. Use scope.assigned_to_group as the verified team ID.';
   }
   return 'Ask for the verified numeric Group Assignment team ID before querying incidents.';
 }

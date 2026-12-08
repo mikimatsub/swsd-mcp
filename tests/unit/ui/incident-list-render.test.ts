@@ -21,6 +21,16 @@ beforeEach(async () => {
 });
 
 describe('incident list count rendering', () => {
+  it.each(['incidents', 'my incidents', 'queue'])('R2-15 shows and clears a terminal partial-results notice for %s', () => {
+    const page = { incidents: [{ id: 1, name: 'Example' }], pagination: { has_more: false, matched_total: null } };
+    host.onResult({ ...page, scan: { incomplete: true } });
+    const notice = document.querySelector<HTMLElement>('[role="status"]');
+    expect(notice?.hidden).toBe(false);
+    expect(notice?.textContent).toContain('Partial results');
+    host.onResult(page);
+    expect(notice?.hidden).toBe(true);
+  });
+
   it('shows the visible count instead of an upstream candidate total', () => {
     host.onResult({ incidents: [{ id: 1234567, name: 'Synthetic' }],
       pagination: { total: 200, total_scope: 'upstream', matched_total: null } });

@@ -11,27 +11,26 @@ import type {
 export function toCategorySummary(value: unknown): CategorySummary | null {
   const raw = unwrapRecord(value, 'category');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     name: stringOrEmpty(raw.name),
-    parent_id: numberOrUndefined(raw.parent_id),
+    parent_id: wireId(raw.parent_id),
     children: Array.isArray(raw.children)
       ? raw.children
-          .map((c) => (isPlainObject(c) ? { id: numberOrNull(c.id), name: stringOrEmpty(c.name) } : null))
-          .filter((c): c is { id: number; name: string } => c !== null && c.id !== null)
-          .map((c) => ({ id: c.id, name: c.name }))
+          .map((c) => (isPlainObject(c) ? { id: wireId(c.id), name: stringOrEmpty(c.name) } : null))
+          .filter((c): c is { id: number; name: string } => c !== null && c.id !== undefined)
       : undefined,
-    default_assignee_id: numberOrUndefined(raw.default_assignee_id),
+    default_assignee_id: wireId(raw.default_assignee_id),
   };
 }
 
 export function toUserSummary(value: unknown): UserSummary | null {
   const raw = unwrapRecord(value, 'user');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     name: stringOrEmpty(raw.name),
@@ -68,8 +67,8 @@ export function toGroupSummary(value: unknown): GroupSummary | null {
 export function toSiteSummary(value: unknown): SiteSummary | null {
   const raw = unwrapRecord(value, 'site');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     name: stringOrEmpty(raw.name),
@@ -82,8 +81,8 @@ export function toSiteSummary(value: unknown): SiteSummary | null {
 export function toDepartmentSummary(value: unknown): DepartmentSummary | null {
   const raw = unwrapRecord(value, 'department');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     name: stringOrEmpty(raw.name),
@@ -94,8 +93,8 @@ export function toDepartmentSummary(value: unknown): DepartmentSummary | null {
 export function toRoleSummary(value: unknown): RoleSummary | null {
   const raw = unwrapRecord(value, 'role');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     name: stringOrEmpty(raw.name),
@@ -105,20 +104,6 @@ export function toRoleSummary(value: unknown): RoleSummary | null {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function numberOrNull(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
-function numberOrUndefined(v: unknown): number | undefined {
-  const n = numberOrNull(v);
-  return n === null ? undefined : n;
 }
 
 function stringOrEmpty(v: unknown): string {
@@ -153,12 +138,12 @@ export function toGroupMembers(raw: unknown): GroupMember[] {
   const out: GroupMember[] = [];
   for (const m of raw.memberships) {
     if (!isPlainObject(m) || m.is_user === false) continue;
-    const membership_id = numberOrNull(m.id);
-    if (membership_id === null) continue;
+    const membership_id = wireId(m.id);
+    if (membership_id === undefined) continue;
     const user = isPlainObject(m.user) ? m.user : undefined;
     out.push({
       membership_id,
-      id: numberOrUndefined(m.user_id) ?? numberOrUndefined(user?.id),
+      id: wireId(m.user_id) ?? wireId(user?.id),
       name: stringOrUndefined(m.user) ?? stringOrUndefined(user?.name) ?? stringOrEmpty(m.name),
       email: stringOrUndefined(user?.email) ?? stringOrUndefined(m.email),
     });
@@ -170,6 +155,6 @@ export function toGroupMembers(raw: unknown): GroupMember[] {
 export function toUserGroupIds(raw: unknown): number[] | undefined {
   if (!isPlainObject(raw) || !Array.isArray(raw.group_ids)) return undefined;
   return raw.group_ids
-    .map((g) => numberOrNull(g))
-    .filter((g): g is number => g !== null);
+    .map(wireId)
+    .filter((g): g is number => g !== undefined);
 }

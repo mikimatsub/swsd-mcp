@@ -7,13 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Opt in to ticket stats coverage with `result_format: "coverage"` for
+  per-query scan details, observed breakdowns and nullable exact totals.
+
 ### Changed
 
 - Refresh the Windows plugin and companion source candidate to 3.4.5 with the
   published 3.6.0 runtime, matching launcher path and bundled release notes.
-- Ticket stats accepts an assignment team name or queue ID and scans up to ten
-  pages of 100 tickets by default. The response and widget show date-query
-  coverage, scanned results, and which exact totals are available.
+- Ticket stats accepts an assignment team name or queue ID and defaults to
+  ten pages of 100 tickets. Successful default responses retain the 3.6.0
+  integer totals, top-level breakdowns, median, and scan fields. When required
+  counts are unknown, the default response explains how to request coverage.
+- Cross-ticket task results can include a parent `href`. The tool falls back to
+  the legacy task collection when the newer collection returns HTTP 404.
 
 ### Fixed
 
@@ -26,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report incomplete pages and distinguish displayed SLA counts from scan
   coverage. Reject unsupported scope inputs that could broaden results.
 - Verify the team identity before updating or deleting an assignment group.
+- Keep short unpaged directories complete, honor setup-resource pagination
+  links, and reject conflicting pagination or unreadable search data.
+- Reconcile both ticket stats streams and qualify SLA and breakdown counts with
+  unreadable or contradictory evidence. Widgets display partial incident pages
+  and render saved 3.6.0 stats counts from truncated scans as observations.
+- Report an acknowledged group write and its ID when the verification read fails.
+- Keep Windows tool descriptions aligned with the pinned 3.6.0 runtime.
 
 ## [3.6.0] - 2026-12-07
 

@@ -7,7 +7,7 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage } from '../shared/filteredList.js';
+import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import { toCatalogItemSummary } from '../../swsd/mappers/catalogItem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -68,7 +68,7 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
             (department && scopeLabel('department') === undefined) || (site && scopeLabel('site') === undefined);
           if (needsText || unreadable()) {
             await hydrateFilterRecord(ctx.client, row, id, { collection: 'catalog_items', key: 'catalog_item' });
-            if (query && !matchesRecordText(row, query)) return false;
+            if (query && !verifyRecordText(row, query)) return false;
             if (unreadable()) throw new InputError('SWSD omitted fields needed to verify catalog item filters.');
           }
           return (!state || (typeof row.state === 'string' && foldLabel(row.state) === state)) &&

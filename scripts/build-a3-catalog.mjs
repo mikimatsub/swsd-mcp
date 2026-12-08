@@ -5,10 +5,10 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 if (process.argv.includes('--help')) {
-  console.log('Usage: node scripts/build-a3-catalog.mjs [server-dist-directory]\nDefaults to dist. Registers tools without calling handlers or an HTTP client.');
+  console.log('Usage: node scripts/build-a3-catalog.mjs [server-dist-directory]\nDefaults to the installed companion runtime. Registers tools without calling handlers or an HTTP client.');
   process.exit(0);
 }
-const runtime = resolve(process.argv[2] ?? 'dist');
+const runtime = resolve(process.argv[2] ?? 'plugins/swsd/runtime/node_modules/swsd-mcp/dist');
 const load = file => import(pathToFileURL(join(runtime, file)).href);
 const [{ createMcpServer }, { registerTools }, { PROFILE_TOOLS }, { parseEnv }] = await Promise.all([
   load('mcp/server.js'), load('config/toolRegistry.js'), load('config/profiles.js'), load('config/env.js'),

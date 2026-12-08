@@ -104,6 +104,8 @@ establish an exact count and labels the number observed in the fetched tickets.
 Breakdown shares use the number of observed tickets. The widget also shows how
 many scanned tickets lack resolution timestamps or SLA violation data.
 
+Use `result_format: "coverage"` for per-query coverage. The widget also renders saved 3.6.0 results and labels counts from truncated scans as observations.
+
 ### `comment-thread`
 
 ![comment-thread widget rendered with Acme Corp example data, dark theme](/widgets/comment-thread-dark.png)

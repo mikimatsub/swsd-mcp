@@ -83,11 +83,13 @@ export function registerDescribeCustomFields(
         let allFields = first.items;
         let complete = first.complete;
         let probeItems = first.items;
+        let needsRepeatCheck = false;
         if (!first.incomplete && first.nextPage !== undefined && !hasPaginationHeaders(probe.headers)) {
           const next = await ctx.client.get<unknown>(path, { page: 2, per_page: 1 });
           const rows = requireListArray(next.body).map(toCustomFieldSummary);
-          if (first.items.length > 1 && !hasPaginationHeaders(next.headers) && repeatsPage(first.items, rows)) {
-            complete = true;
+          if (!hasPaginationHeaders(next.headers) && repeatsPage(first.items, rows)) {
+            complete = first.items.length > 1;
+            needsRepeatCheck = !complete;
           } else {
             const second = probeWalk.observe(2, next, rows, { probeToEnd: true });
             if (second.incomplete) throw new InputError('Could not verify consistent custom field pages.');
@@ -107,9 +109,15 @@ export function registerDescribeCustomFields(
           allFields = [];
           for (let page = 1; min <= FIELD_LIMIT && (first.advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 21; page++) {
             const response = await ctx.client.get<unknown>(path, { page, per_page: 100 });
-            const rows = requireListArray(response.body);
+            const rows = requireListArray(response.body).map(toCustomFieldSummary);
             if (rows.length > FIELD_LIMIT) break;
-            const observed = walk.observe(page, response, rows.map(toCustomFieldSummary), { probeToEnd: true });
+            const headerless = !hasPaginationHeaders(response.headers);
+            if (page === 2 && needsRepeatCheck && headerless && repeatsPage(allFields, rows)) {
+              complete = true;
+              break;
+            }
+            if (page === 1) needsRepeatCheck &&= headerless;
+            const observed = walk.observe(page, response, rows, { probeToEnd: true });
             if (observed.incomplete || observed.distinct > FIELD_LIMIT || (observed.advertisedTotal ?? 0) > FIELD_LIMIT ||
               (observed.explicitNext !== undefined && max !== undefined && observed.distinct >= max)) break;
             allFields.push(...observed.items);

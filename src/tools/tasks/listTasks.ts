@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PaginationParams } from '../../schemas/common.js';
@@ -5,16 +6,19 @@ import { EmailInput, MAX_FILTER_ITEMS, MAX_LABEL_CHARS } from '../../schemas/lim
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { structuredResult } from '../../mcp/output.js';
-import { mapSwsdError } from '../../swsd/errors.js';
+import { mapSwsdError, SwsdHttpError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { toTask } from '../../swsd/mappers/task.js';
 import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
 import { record, wireId } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
 import { matchesPersonalGroup, resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
+import { parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const parentTypes = ['incident', 'problem', 'change', 'release'] as const;
+const legacyTasks = new Set<string>();
+const ParentHref = z.url({ protocol: /^https?$/ });
 const Input = PaginationParams.extend({
   assignee_email: EmailInput.describe('Email of the person whose assigned tasks to list.'),
   states: z.array(z.string().trim().min(1).max(MAX_LABEL_CHARS)).max(MAX_FILTER_ITEMS).optional()
@@ -25,11 +29,18 @@ const ParentOutput = z.object({
   id: z.number().int(),
   number: z.number().int().optional(),
   name: z.string().optional(),
+  href: ParentHref.optional(),
 });
 
 function projectParent(value: unknown) {
   const parent = record(value);
   if (!parent) return null;
+  if (typeof parent.class === 'string') {
+    const type = parentTypes.find(type => type === String(parent.class).toLowerCase());
+    const id = wireId(parent.id);
+    const href = ParentHref.safeParse(parent.href);
+    return type && id ? { type, id, ...(href.success ? { href: href.data } : {}) } : null;
+  }
   const keys = parentTypes.filter(type => Object.hasOwn(parent, type));
   const type = keys[0];
   if (keys.length !== 1 || !type) return null;
@@ -38,6 +49,25 @@ function projectParent(value: unknown) {
   if (!id) return null;
   return { type, id, number: wireId(detail?.number),
     name: typeof detail?.name === 'string' ? detail.name.slice(0, MAX_LABEL_CHARS) : undefined };
+}
+
+async function readAssignedTasks(ctx: ToolContext, assignedTo: number, page: number, per_page: number, nativeState: boolean) {
+  const key = createHash('sha256').update(JSON.stringify([ctx.env.SWSD_BASE_URL, ctx.token])).digest('hex');
+  const assignment = { assigned_to: [assignedTo] };
+  if (!legacyTasks.has(key)) {
+    try {
+      const response = await ctx.client.get<unknown>('/tasksv2.json', {
+        ...assignment, ...(nativeState ? { state: ['Assigned'] } : {}), layout: 'long', page, per_page,
+      });
+      return { response, legacy: false };
+    } catch (error) {
+      if (!(error instanceof SwsdHttpError) || error.status !== 404) throw error;
+    }
+  }
+  const response = await ctx.client.get<unknown>('/tasks.json', { ...assignment, page, per_page });
+  if (legacyTasks.size >= 128) legacyTasks.delete(legacyTasks.values().next().value!);
+  legacyTasks.add(key);
+  return { response, legacy: true };
 }
 
 export function registerListTasks(server: McpServer, ctx: ToolContext): void {
@@ -64,27 +94,37 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
         const states = new Set(input.states?.map(state => state.toLowerCase()));
         // Assigned is the task state filter with a live positive control.
         const nativeState = states.size === 1 && states.has('assigned');
-        const localState = states.size > 0 && !nativeState;
         const applied_filters = { assignee_email: email, ...(input.states?.length ? { states: input.states } : {}) };
-        const response = assignee
-          ? await ctx.client.get<unknown>('/tasksv2.json', {
-            assigned_to: [assignee.id], ...(nativeState ? { state: ['Assigned'] } : {}),
-            layout: 'long', page: input.page, per_page: input.per_page,
-          })
+        const page = assignee
+          ? await readAssignedTasks(ctx, assignee.id, input.page, input.per_page, nativeState)
           : undefined;
+        const response = page?.response;
+        const localState = states.size > 0 && (!nativeState || page?.legacy === true);
         const rows = response ? requireListArray(response.body) : [];
         const mapped = rows.map(value => {
           const raw = record(value);
           const id = wireId(raw?.id);
           const task = toTask(raw);
-          if (!raw || !id || !task || !assignee || !matchesPersonalGroup(raw.assignee, assignee) ||
-            (states.size && !task.state.trim()) || (nativeState && !states.has(task.state.trim().toLowerCase()))) {
+          if (!raw || !id || !task || !assignee || !matchesPersonalGroup(raw.assignee, assignee)) {
             throw new InputError('SWSD returned an unreadable task or a task outside the requested assignee or state scope.');
+          }
+          const completedAt = page?.legacy && parseIncidentTimestamp(raw.completed_at);
+          if (page?.legacy && raw.completed_at !== null && !completedAt && typeof raw.is_complete !== 'boolean' && !task.state.trim()) {
+            throw new InputError('SWSD returned a task without verifiable completion data.');
+          }
+          if (completedAt) {
+            task.completed = true;
+            if (!task.state.trim()) task.state = 'Completed';
+          }
+          if ((states.size && !task.state.trim()) ||
+            (nativeState && !localState && !states.has(task.state.trim().toLowerCase()))) {
+            throw new InputError('SWSD returned a task without a verifiable requested state. Retry without the states filter or check parent tasks.');
           }
           return { id, name: task.name.slice(0, MAX_LABEL_CHARS), state: task.state.slice(0, MAX_LABEL_CHARS),
             completed: task.completed, due_at: task.due_at, parent: projectParent(raw.parent) };
         });
-        const observed = response && new PageWalk(input.page).observe(input.page, response, mapped);
+        const observed = response && new PageWalk(input.page).observe(input.page, response, mapped,
+          { probeToEnd: page?.legacy === true });
         const tasks = (observed?.items ?? []).filter(task => !localState || states.has(task.state.trim().toLowerCase()));
         const pagination = observed ? withTotalScope(observed.pagination, localState, true, tasks.length, observed.complete)
           : emptyPagination(input.page, input.per_page);

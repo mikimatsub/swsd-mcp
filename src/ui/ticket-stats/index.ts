@@ -2,9 +2,9 @@ import { mountApp } from '../shared/host.js';
 import { el, clear } from '../shared/dom.js';
 import { renderError } from '../shared/error.js';
 import { barPercent, breakdownRows, countValue, formatHours, formatWindowDate } from './logic.js';
-import type { TicketStatsOutput } from '../../schemas/ticketStats.js';
+import type { LegacyTicketStatsOutput, TicketStatsOutput } from '../../schemas/ticketStats.js';
 
-export type Payload = TicketStatsOutput;
+export type Payload = LegacyTicketStatsOutput | TicketStatsOutput;
 const root = document.getElementById('root');
 if (!root) throw new Error('ticket-stats UI: missing root');
 const rootEl = root;
@@ -22,14 +22,18 @@ mountApp<Payload>({
 export function renderPayload(target: HTMLElement, data: Payload | null | undefined): void {
   clear(target);
   const total = countValue(data?.totals?.total);
-  const scanned = data?.scanned;
-  const scannedTotal = countValue(scanned?.counts?.total) ?? 0;
+  const coverage = data && 'scanned' in data ? data : undefined;
+  const legacy = data && !('scanned' in data) ? data : undefined;
+  const scanned = coverage?.scanned;
+  const breakdown = scanned ?? legacy;
+  const observedOnly = legacy?.scan?.truncated === true;
+  const scannedTotal = countValue(scanned?.counts?.total ?? legacy?.totals?.total) ?? 0;
   const from = formatWindowDate(data?.window?.from);
   const to = formatWindowDate(data?.window?.to);
   target.appendChild(el('header', undefined, [
     el('h1', undefined, ['Ticket Stats']),
     el('p', { id: 'window', title: from + ' – ' + to }, [from + ' – ' + to]),
-    ...(data?.scope ? [el('p', undefined, [data.scope.group ?? ('Group ID ' + String(data.scope.assigned_to_group))])] : []),
+    ...(coverage?.scope ? [el('p', undefined, [coverage.scope.group ?? ('Group ID ' + String(coverage.scope.assigned_to_group))])] : []),
   ]));
   const tiles = el('div', { class: 'kpis', 'aria-label': 'Ticket totals' });
   const metrics = [
@@ -42,8 +46,8 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
   ] as const;
   const numberFormat = new Intl.NumberFormat();
   for (const [label, key, tone] of metrics) {
-    const count = countValue(data?.totals?.[key]);
-    const observed = countValue(scanned?.counts?.[key]);
+    const count = observedOnly ? null : countValue(data?.totals?.[key]);
+    const observed = countValue(scanned?.counts?.[key] ?? legacy?.totals?.[key]);
     tiles.appendChild(el('div', { class: 'kpi ' + tone }, [
       el('span', { class: 'kpi-label', title: label }, [label]),
       el('strong', { class: 'kpi-value' }, [count === null ? 'Unknown' : numberFormat.format(count)]),
@@ -52,7 +56,7 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
   }
   target.appendChild(tiles);
   target.appendChild(el('p', { class: 'resolution' }, [
-    'Median resolution from scanned tickets: ', el('strong', undefined, [formatHours(scanned?.median_resolution_hours)]),
+    'Median resolution from scanned tickets: ', el('strong', undefined, [formatHours(breakdown?.median_resolution_hours)]),
   ]));
   if (data?.scan?.truncated) {
     target.appendChild(el('p', { class: 'notice', role: 'status' }, [
@@ -60,15 +64,15 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
     ]));
   }
   if (scannedTotal === 0) {
-    target.appendChild(el('p', { class: 'empty' }, [total === 0
+    target.appendChild(el('p', { class: 'empty' }, [total === 0 && !observedOnly
       ? 'No incidents match this window and scope.' : 'No matching incidents were found in the scanned rows.']));
   } else {
     const breakdowns = el('div', { class: 'breakdowns' });
     const groups = [
-      ['By state', scanned?.by_state, 'state', undefined],
-      ['By priority', scanned?.by_priority, 'priority', undefined],
-      ['By assignee · Top 10', scanned?.by_assignee, 'email', 10],
-      ['By category · Top 10', scanned?.by_category, 'category', 10],
+      ['By state', breakdown?.by_state, 'state', undefined],
+      ['By priority', breakdown?.by_priority, 'priority', undefined],
+      ['By assignee · Top 10', breakdown?.by_assignee, 'email', 10],
+      ['By category · Top 10', breakdown?.by_category, 'category', 10],
     ] as const;
     for (const [heading, values, key, limit] of groups) {
       const section = el('section', { class: 'breakdown' }, [el('h2', undefined, [heading])]);
@@ -101,8 +105,8 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
     target.appendChild(breakdowns);
   }
   target.appendChild(el('p', { class: 'footnote' }, [
-    `${numberFormat.format(scannedTotal)} matching tickets across ${data?.scan?.pages_scanned ?? 0} scanned pages. ` +
-    `States are current. Resolution timestamps were unavailable on ${scanned?.missing_resolved_at ?? 0} scanned tickets. ` +
-    `SLA violation data was unavailable on ${scanned?.missing_sla_data ?? 0} scanned open tickets.`,
+    `${numberFormat.format(scannedTotal)} ${data?.scan?.truncated ? 'observed matching' : 'matching'} tickets across ${data?.scan?.pages_scanned ?? 0} scanned pages. States are current.` +
+    (scanned ? ` Resolution timestamps were unavailable on ${scanned.missing_resolved_at} scanned tickets. ` +
+      `SLA data was unavailable on ${scanned.missing_sla_data} scanned open tickets.` : ''),
   ]));
 }

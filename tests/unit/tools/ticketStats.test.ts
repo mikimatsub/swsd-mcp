@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { registerTicketStats } from '../../../src/tools/incidents/ticketStats.js';
-import { TicketStatsInput, TicketStatsOutput } from '../../../src/schemas/ticketStats.js';
+import { LegacyTicketStatsOutput, TicketStatsInput, TicketStatsOutput } from '../../../src/schemas/ticketStats.js';
 import { PROFILE_TOOLS } from '../../../src/config/profiles.js';
 import { SwsdHttpError, SwsdNetworkError } from '../../../src/swsd/errors.js';
 import { makeCtx, makeFakeClient, getRegisteredTool } from './_helpers/mockClient.js';
 import fixture from '../../../screenshots/fixtures/ticket-stats.json';
+import legacyFixture from '../../fixtures/ticket-stats-3.6.0.json';
 
 const window = { from: '2026-10-28T12:00:00.000Z', to: '2026-11-04T12:00:00.000Z' };
 const row = (id: number, extra: Record<string, unknown> = {}) => ({
@@ -21,7 +22,7 @@ let client: ReturnType<typeof makeFakeClient>;
 let server: McpServer;
 let tool: ReturnType<typeof getRegisteredTool>;
 async function stats(input: Record<string, unknown> = {}) {
-  const result = await tool.handler(input, {}) as { structuredContent: unknown; isError?: boolean };
+  const result = await tool.handler({ result_format: 'coverage', ...input }, {}) as { structuredContent: unknown; isError?: boolean };
   expect(result.isError).not.toBe(true);
   return TicketStatsOutput.parse(result.structuredContent);
 }
@@ -147,7 +148,7 @@ describe('swsd_ticket_stats paging and filters', () => {
   it('continues a remaining scan, follows next_page, and stops at exhaustion', async () => {
     const get = vi.spyOn(client, 'get')
       .mockResolvedValueOnce(page([row(1)], true, 2))
-      .mockResolvedValueOnce(page([row(1), row(2, { created_at: '2026-10-01T12:00:00Z' })]))
+      .mockResolvedValueOnce(page([row(1), row(2, { created_at: '2026-10-01T12:00:00Z' }), row(3)]))
       .mockResolvedValueOnce(page([row(3)], false, undefined, 2));
     const out = await stats({ per_page: 100, max_pages: 10 });
     expect(get.mock.calls.map(c => c[1]?.page)).toEqual([1, 1, 2]);
@@ -219,7 +220,9 @@ describe('swsd_ticket_stats validation and errors', () => {
       _registeredResources: Record<string, { readCallback: (uri: URL) => Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> }>;
     };
     const registered = internals._registeredTools.swsd_ticket_stats!;
-    expect(registered.outputSchema).toBe(TicketStatsOutput);
+    expect(registered.outputSchema.safeParse(fixture).success).toBe(true);
+    expect(registered.outputSchema.safeParse(LegacyTicketStatsOutput.parse(legacyFixture)).success).toBe(true);
+    expect(LegacyTicketStatsOutput.safeParse(fixture).success).toBe(false);
     const uri = registered._meta.ui.resourceUri;
     expect(uri).toBe('ui://swsd/ticket-stats.html');
     const resource = await internals._registeredResources[uri]!.readCallback(new URL(uri));

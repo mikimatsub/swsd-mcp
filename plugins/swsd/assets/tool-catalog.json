@@ -1579,7 +1579,7 @@
   },
   {
     "name": "swsd_list_categories",
-    "description": "List SWSD incident/solution categories. Returns id, name, parent_id, immediate children, and default_assignee_id. Categories form a hierarchy (parent_id links). Use this to validate category_name before swsd_create_incident or swsd_update_incident. Name search scans up to 10,000 directory rows, then paginates the case-insensitive substring matches.",
+    "description": "List SWSD incident/solution categories. Returns id, name, parent_id, immediate children, and default_assignee_id. Categories form a hierarchy (parent_id links). Use this to validate category_name before swsd_create_incident or swsd_update_incident. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1691,7 +1691,7 @@
   },
   {
     "name": "swsd_list_groups",
-    "description": "List SWSD assignment groups, including teams and personal groups. Returns the group id, name, description, disabled, is_user, and member_count when available. Name search scans up to 10,000 directory rows, then paginates the case-insensitive substring matches.",
+    "description": "List SWSD groups (assignment teams). Returns id, name, description, disabled, member_count. Useful for understanding team structure when triaging tickets. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1704,7 +1704,7 @@
     ],
     "area": "Directory",
     "friendly": "List groups",
-    "short": "List SWSD assignment groups, including teams and personal groups",
+    "short": "List SWSD groups (assignment teams)",
     "kind": "read",
     "example": "List groups in SWSD"
   },
@@ -1882,7 +1882,7 @@
   },
   {
     "name": "swsd_list_problems",
-    "description": "List SWSD problems (ITIL problem records) with structured filters and pagination. Returns compact summaries (id, name, state, priority, category, requester, assignee, updated_at) — call swsd_get_problem for the full detail of any one row. Filters apply to each fetched page (multiple values within a filter are OR-ed). Use this when investigating recurring incidents or identifying root causes that span multiple tickets.",
+    "description": "List SWSD problems (ITIL problem records) with structured filters and pagination. Returns compact summaries (id, name, state, priority, category, requester, assignee, updated_at) — call swsd_get_problem for the full detail of any one row. Filters use SWSD repeated-key array semantics (multiple values within a filter are OR-ed). Use this when investigating recurring incidents or identifying root causes that span multiple tickets.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1996,7 +1996,7 @@
   },
   {
     "name": "swsd_list_roles",
-    "description": "List SWSD roles (permission profiles). Returns id, name, description. Useful for understanding what users can do in SWSD when triaging permission-related tickets. Name search scans up to 10,000 directory rows, then paginates the case-insensitive substring matches.",
+    "description": "List SWSD roles (permission profiles). Returns id, name, description. Useful for understanding what users can do in SWSD when triaging permission-related tickets. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2188,7 +2188,7 @@
   },
   {
     "name": "swsd_search_solutions",
-    "description": "Search SWSD knowledge-base solution articles. Pass `query` for free-text search across titles and descriptions; pass `category` to filter to a category name. Returns compact summaries with truncated excerpts (240 chars). Filters are applied on each fetched page. Use swsd_get_solution for the full HTML body.",
+    "description": "Search SWSD knowledge-base solution articles. Pass `query` for free-text search across titles and descriptions; pass `category` to filter to a category name. Returns compact summaries with truncated excerpts (240 chars). Use swsd_get_solution for the full HTML body of any one result. NOTE: search is asynchronously indexed — articles created or updated in the last few minutes (sometimes hours) may not appear yet. To verify a just-created article, use swsd_get_solution with the ID returned by swsd_create_solution.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2228,7 +2228,7 @@
   },
   {
     "name": "swsd_ticket_stats",
-    "description": "Summarize scanned tickets created OR last updated in [from, to), defaulting to the last seven days. Alternates created and updated incident-list queries, deduplicates IDs, and shares max_pages across both scans. Pass group for an exact team name or assigned_to_group for its queue ID. Exact totals are null when coverage is incomplete. The scanned block describes the observed tickets and their current states. Open excludes Resolved/Closed; unassigned means no individual assignee. Breached uses computeSlaRisk on open tickets at scan time, using due_at and any returned sla_violations (list rows may omit violations). Resolution counts and median elapsed hours use valid resolved_at timestamps in the window only; rows without resolved_at are excluded, never approximated with updated_at. The list API may omit resolved_at, so resolution metrics may be incomplete. An older ticket resolved during the window but last updated afterward can also be absent from these date-filtered scans. Median is null if no valid nonnegative created_at-to-resolved_at durations exist. Assignee/category breakdowns return the top ten.",
+    "description": "Summarize scanned tickets created OR last updated in [from, to), defaulting to the last seven days. Alternates created and updated incident-list queries, deduplicates IDs, and shares max_pages across both scans. Totals and breakdowns cover only scanned matching rows, not the tenant backlog or a historical state snapshot. Open excludes Resolved/Closed; unassigned means no individual assignee. Breached uses computeSlaRisk on open tickets at scan time, using due_at and any returned sla_violations (list rows may omit violations). Resolution counts and median elapsed hours use valid resolved_at timestamps in the window only; rows without resolved_at are excluded, never approximated with updated_at. The list API may omit resolved_at, so resolution metrics may be incomplete. An older ticket resolved during the window but last updated afterward can also be absent from these date-filtered scans. Median is null if no valid nonnegative created_at-to-resolved_at durations exist. Assignee/category breakdowns return the top ten.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,

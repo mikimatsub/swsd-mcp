@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { renderPayload as RenderPayloadFn } from '../../../src/ui/ticket-stats/index.js';
 import type { TicketStatsOutput } from '../../../src/schemas/ticketStats.js';
 import fixture from '../../../screenshots/fixtures/ticket-stats.json';
+import legacyFixture from '../../fixtures/ticket-stats-3.6.0.json';
 
 const { host } = vi.hoisted(() => ({ host: vi.fn().mockResolvedValue({}) }));
 vi.mock('../../../src/ui/shared/host.js', () => ({ mountApp: host }));
@@ -18,6 +19,14 @@ beforeEach(async () => {
 });
 
 describe('ticket stats widget rendering', () => {
+  it('R2-1 renders a saved truncated 3.6.0 response as observations with all four breakdowns', () => {
+    renderPayload(root, legacyFixture);
+    expect(root.querySelector('.kpi-value')?.textContent).toBe('Unknown');
+    expect(root.querySelector('.kpi small')?.textContent).toBe('120 observed');
+    expect(root.querySelectorAll('table')).toHaveLength(4);
+    expect(root.querySelector('.footnote')?.textContent).toContain('120 observed matching tickets');
+  });
+
   it('renders all six KPI tiles, median, four tables and partial scan notice', () => {
     renderPayload(root, fixture);
     expect(Array.from(root.querySelectorAll('.kpi-value'), el => el.textContent)).toEqual(Array(6).fill('Unknown'));

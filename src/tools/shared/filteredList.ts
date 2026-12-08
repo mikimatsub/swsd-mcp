@@ -19,6 +19,12 @@ export function hasRecordDescription(row: Record<string, unknown>): boolean {
   return typeof row.description_no_html === 'string' || typeof row.description === 'string' || row.description === null;
 }
 
+export function verifyRecordText(row: Record<string, unknown>, query: string): boolean {
+  if (matchesRecordText(row, query)) return true;
+  if (!hasRecordDescription(row)) throw new InputError('SWSD omitted readable description text needed to verify the search.');
+  return false;
+}
+
 export async function hydrateFilterRecord(
   client: SwsdClient, row: Record<string, unknown>, id: number,
   resource: { collection: string; key: string }, params?: Record<string, unknown>,
@@ -42,7 +48,7 @@ export async function readFilteredPage<T>(
     const raw = unwrapRecord(value, resource.key);
     const id = wireId(raw?.id);
     return raw && id ? { id, raw: { ...raw } } : null;
-  }), { probeToEnd: Boolean(match && response.collection) });
+  }), { probeToEnd: Boolean(response.collection) });
   if (observed.incomplete) throw new InputError('SWSD returned an inconsistent page or unreadable records. Retry the request.');
   const items: T[] = [];
   for (const { raw, id } of observed.items) {

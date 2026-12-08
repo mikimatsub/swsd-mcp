@@ -44,7 +44,10 @@ export function parseLinkHeader(header: string | null | undefined): Map<string, 
   const links = new Map<string, string>();
   for (const match of (header ?? '').matchAll(LINK_PART_RE)) {
     for (const relation of (match[2] ?? match[3] ?? '').split(/\s+/)) {
-      if (relation && match[1]) links.set(relation, match[1]);
+      if (relation && match[1]) {
+        const prior = links.get(relation);
+        links.set(relation, prior === undefined || prior === match[1] ? match[1] : '');
+      }
     }
   }
   return links;
@@ -58,7 +61,7 @@ function nonnegativeInteger(value: string | null): number | undefined {
 
 function paginationResource(path: string): string {
   const resource = path.replace(/\.(json|xml)$/, '');
-  return resource === '/setup/users' ? '/users' : resource;
+  return resource.replace(/^\/setup\/(?=[^/]+$)/, '/');
 }
 
 function linkPage(link: string | undefined, collection?: URL): number | undefined {
@@ -68,7 +71,8 @@ function linkPage(link: string | undefined, collection?: URL): number | undefine
     if (collection && (url.origin !== collection.origin || paginationResource(url.pathname) !== paginationResource(collection.pathname))) {
       return undefined;
     }
-    return nonnegativeInteger(url.searchParams.get('page'));
+    const pages = url.searchParams.getAll('page');
+    return pages.length === 1 ? nonnegativeInteger(pages[0]!) : undefined;
   } catch {
     return undefined;
   }
@@ -79,6 +83,7 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
   const alternateCount = nonnegativeInteger(headers.get('x-total'));
   const size = nonnegativeInteger(headers.get('x-per-page')) || undefined;
   const pages = nonnegativeInteger(headers.get('x-total-pages'));
+  const current = nonnegativeInteger(headers.get('x-current-page'));
   const links = parseLinkHeader(headers.get('link'));
   const next = linkPage(links.get('next'), collection);
   const last = linkPage(links.get('last'), collection);
@@ -86,19 +91,30 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
   const first = linkPage(links.get('first'), collection);
   const emptySentinel = page === 1 && bodyLength === 0 && (count ?? 0) === 0 && (alternateCount ?? 0) === 0 &&
     (pages ?? 0) <= 1 && (last ?? 0) <= 1 && !links.has('next');
-  const conflict = (count !== undefined && alternateCount !== undefined && count !== alternateCount) ||
+  const lastPage = pages ?? last;
+  const terminal = !links.has('next') && prev === page - 1 && (prev !== 0 || emptySentinel);
+  const conflict = (headers.has('x-current-page') && current !== page && !(current === 0 && emptySentinel)) ||
+    (count !== undefined && alternateCount !== undefined && count !== alternateCount) ||
     (pages !== undefined && last !== undefined && pages !== last) ||
     (headers.has('x-total-count') && count === undefined) || (headers.has('x-total') && alternateCount === undefined) ||
     (headers.has('x-per-page') && size === undefined) || (headers.has('x-total-pages') && pages === undefined) ||
     (links.has('last') && !last) || (links.has('next') && next !== page + 1) ||
     (links.has('first') && first !== 1 && !(first === 0 && emptySentinel)) ||
-    (links.has('prev') && (prev !== page - 1 || (prev === 0 && !emptySentinel)));
+    (links.has('prev') && (prev !== page - 1 || (prev === 0 && !emptySentinel))) ||
+    (lastPage !== undefined && ((next !== undefined && next > lastPage) ||
+      (terminal && page < lastPage) || (bodyLength > 0 && page > lastPage)));
   return {
-    total: count ?? alternateCount, size, lastPage: pages ?? last,
+    total: count ?? alternateCount, size, lastPage,
     next: next !== undefined && next > page ? next : undefined,
-    terminal: !links.has('next') && prev === page - 1 && (prev !== 0 || emptySentinel),
+    terminal,
     conflict,
   };
+}
+
+export class PaginationIntegrityError extends Error {
+  constructor() {
+    super('SWSD returned contradictory pagination evidence. Retry the request.');
+  }
 }
 
 function partialWalkHasMore(
@@ -117,10 +133,11 @@ export function extractPagination(
   collection?: URL,
 ): PaginationMeta & { lastPage?: number } {
   const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, bodyLength, collection);
+  if (conflict) throw new PaginationIntegrityError();
   const effectiveSize = size ?? perPage;
   const inferredMore = total === undefined ? bodyLength >= effectiveSize
     : page === 1 ? bodyLength < total
-      : partialWalkHasMore(bodyLength, bodyLength, page - 1, conflict ? undefined : size, total);
+      : partialWalkHasMore(bodyLength, bodyLength, page - 1, size, total);
   const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage : !terminal && inferredMore);
 
   return {
@@ -227,7 +244,8 @@ export class PageWalk {
       items, distinct, incomplete: this.incomplete, complete: fromBeginning && exhausted && !this.incomplete,
       nextPage: this.expectedPage, explicitNext, lastPage, advertisedSize: this.size, advertisedTotal: this.total,
       pagination: {
-        page, per_page: size, total: this.incomplete ? undefined : knownTotal, ...continuation,
+        page, per_page: size, total: this.incomplete ? undefined : knownTotal,
+        ...(conflict ? pageContinuation(undefined) : continuation),
       } satisfies PaginationMeta,
     };
   }

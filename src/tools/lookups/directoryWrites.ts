@@ -19,7 +19,7 @@ import {
 } from '../../schemas/lookup.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
-import { mapSwsdError } from '../../swsd/errors.js';
+import { mapSwsdError, SwsdHttpError } from '../../swsd/errors.js';
 import {
   toCategorySummary,
   toDepartmentSummary,
@@ -120,14 +120,31 @@ function registerDirectoryWrite(
         let resultBody = body;
         if (cfg.kind === 'group') {
           const group = groupRecord(body);
+          const id = update ? input.id : group?.id;
+          const verificationError = (reason: string) => toolError(
+            `SWSD acknowledged the group ${update ? 'update' : 'creation'}${id === undefined ? '' : ` for group ID ${id}`}. ${reason}`,
+            id === undefined ? 'Find the group in the directory before repeating the write.'
+              : `Retry verification only with swsd_get_group using id ${id}.`,
+          );
           if (group && group.isUser === undefined && (!update || group.id === input.id)) {
-            const detail = await ctx.client.get(`/groups/${group.id}.json`, undefined, undefined, { detail: true });
-            if (groupRecord(detail.body)?.id === group.id) resultBody = detail.body;
+            try {
+              const detail = await ctx.client.get(`/groups/${group.id}.json`, undefined, undefined, { detail: true });
+              const verified = groupRecord(detail.body);
+              if (verified?.id !== group.id || verified.isUser !== false) {
+                return verificationError('The detail response did not verify the team identity.');
+              }
+              resultBody = detail.body;
+            } catch (err) {
+              const status = err instanceof SwsdHttpError ? ` (HTTP ${err.status})` : '';
+              return verificationError(`The verification read failed${status}.`);
+            }
+          }
+          if (groupRecord(resultBody)?.isUser !== false || (update && group?.id !== input.id)) {
+            return verificationError('The write response did not verify the team identity.');
           }
         }
         const record = cfg.map(cfg.kind === 'group' ? resultBody : unwrap(resultBody, cfg.kind));
-        if (!record || (cfg.kind === 'group' &&
-          (groupRecord(resultBody)?.isUser !== false || (update && record.id !== input.id)))) {
+        if (!record) {
           return toolError(`Could not parse ${update ? 'updated' : 'created'}-${cfg.kind} response from SWSD.`);
         }
         return structuredResult(

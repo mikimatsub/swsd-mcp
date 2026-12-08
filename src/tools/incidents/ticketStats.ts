@@ -1,7 +1,8 @@
 import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
-import { TicketStatsInput, TicketStatsOutput } from '../../schemas/ticketStats.js';
+import { z } from 'zod';
+import { LegacyTicketStatsOutput, TicketStatsInput, TicketStatsOutput } from '../../schemas/ticketStats.js';
 import {
   compareIncidentTimestamps, formatIncidentTimestamp, parseIncidentTimestamp, type IncidentTimestamp,
 } from '../../utils/incidentTimestamp.js';
@@ -9,9 +10,8 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
-import { PageWalk } from '../../swsd/pagination.js';
-import { normalizedEmail, positiveId, record, wireId } from '../../swsd/recordShape.js';
-import { computeSlaRisk } from '../../swsd/mappers/slaRisk.js';
+import { PageWalk, PaginationIntegrityError } from '../../swsd/pagination.js';
+import { normalizedEmail, record, wireId } from '../../swsd/recordShape.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 import { resolveTeamByName } from '../lookups/listDirectory.js';
@@ -27,7 +27,7 @@ function dateStream(kind: 'created' | 'updated', window: TicketStatsOutput['wind
     unreadable_timestamps: 0, complete: false, stop_reason: 'not_started' };
   return {
     kind, page: 1, params: { [`${kind}_from`]: window.from, [`${kind}_to`]: window.to },
-    walk: new PageWalk(), coverage,
+    walk: new PageWalk(), coverage, matches: new Set<number>(),
   };
 }
 
@@ -49,20 +49,42 @@ function individualAssignment(value: unknown): boolean | undefined {
   return undefined;
 }
 
+function earlierThan(left: IncidentTimestamp | undefined, right: IncidentTimestamp | undefined): boolean {
+  return right !== undefined && (left === undefined || compareIncidentTimestamps(left, right) < 0);
+}
+
+function slaEvidence(raw: Record<string, unknown>, detail: IncidentDetail, now: IncidentTimestamp) {
+  const deadline = parseIncidentTimestamp(raw.due_at);
+  const hasDeadlineEvidence = deadline !== undefined || raw.due_at === null || raw.due_at === '';
+  const violation = detail.sla_violations?.some(row => Boolean(row.name?.trim() || row.violation_type?.trim())) === true;
+  const missing = !hasDeadlineEvidence || (!violation && (!Array.isArray(raw.sla_violations) || raw.sla_violations.length > 0));
+  const overdue = deadline !== undefined && compareIncidentTimestamps(deadline, now) < 0;
+  return { breached: overdue || violation ? true : missing ? undefined : false, missing };
+}
+
+function consensus<T>(values: readonly T[]): T | undefined {
+  const first = values[0];
+  return values.every(value => value === first) ? first : undefined;
+}
+
+const negotiatedOutput = z.union([LegacyTicketStatsOutput, TicketStatsOutput]);
+
 export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
   registerAppTool(server, 'swsd_ticket_stats', {
     description: 'Summarize scanned tickets created OR last updated in [from, to), defaulting to the last seven days. ' +
       'Alternates created and updated incident-list queries, deduplicates IDs, and shares max_pages across both scans. ' +
-      'Pass group for an exact team name or assigned_to_group for its queue ID. Exact totals are null when coverage is incomplete. ' +
+      'Pass group for an exact team name or assigned_to_group for its queue ID. ' +
+      'Use result_format=coverage for per-stream coverage and null exact totals when evidence is incomplete. ' +
+      'The default returns the 3.6.0 shape when all required counts can be verified, or an incomplete-result error. ' +
       'The scanned block describes the observed tickets and their current states. ' +
-      'Open excludes Resolved/Closed; unassigned means no individual assignee. Breached uses computeSlaRisk on open tickets at scan time, ' +
-      'using due_at and any returned sla_violations (list rows may omit violations). ' +
+      'Open excludes Resolved/Closed; unassigned means no individual assignee. Breached counts open tickets past a readable deadline ' +
+      'or with a recorded SLA violation. List rows may omit SLA fields. ' +
       'Resolution counts and median elapsed hours use valid resolved_at timestamps in the window only; ' +
       'rows without resolved_at are excluded, never approximated with updated_at. The list API may omit resolved_at, so resolution metrics may be incomplete. ' +
       'An older ticket resolved during the window but last updated afterward can also be absent from these date-filtered scans. ' +
       'Median is null if no valid nonnegative created_at-to-resolved_at durations exist. Assignee/category breakdowns return the top ten.',
     inputSchema: TicketStatsInput,
-    outputSchema: TicketStatsOutput,
+    outputSchema: negotiatedOutput,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     _meta: { ui: { resourceUri: UI_RESOURCE_URI } },
   }, async (rawInput) => {
@@ -73,8 +95,9 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       if (input.group !== undefined && input.assigned_to_group !== undefined) {
         return toolError('Supply either group or assigned_to_group.');
       }
-      const now = new Date();
-      const to = parseIncidentTimestamp(input.to ?? now.toISOString());
+      const now = new Date().toISOString();
+      const scanTime = parseIncidentTimestamp(now)!;
+      const to = input.to ? parseIncidentTimestamp(input.to) : scanTime;
       const from = input.from ? parseIncidentTimestamp(input.from)
         : to && { ...to, secondMs: to.secondMs - WEEK_MS };
       if (!from || !to || compareIncidentTimestamps(from, to) >= 0) {
@@ -95,34 +118,48 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       const updatedStream = dateStream('updated', window);
       const scans = [createdStream, updatedStream];
       let pagesScanned = 0;
-      const candidates = new Map<number, IncidentDetail>();
-      const createdMatches = new Set<number>();
+      const candidates = new Map<number, { updated: IncidentTimestamp | undefined; projections: Array<{
+        detail: IncidentDetail; sla: ReturnType<typeof slaEvidence>;
+      }> }>();
       while (scans.length > 0 && pagesScanned < input.max_pages) {
         const current = scans.shift()!;
         const { coverage } = current;
-        const params = { ...current.params, ...assignmentParams(queueId), page: current.page, per_page: input.per_page };
-        const response = await ctx.client.get<unknown>('/incidents.json', params);
-        const rows = requireListArray(response.body);
         pagesScanned++;
         coverage.pages_scanned++;
+        const params = { ...current.params, ...assignmentParams(queueId), page: current.page, per_page: input.per_page };
+        const response = await ctx.client.get<unknown>('/incidents.json', params).catch((error: unknown) => {
+          if (error instanceof PaginationIntegrityError) return null;
+          throw error;
+        });
+        if (!response) {
+          coverage.stop_reason = 'inconsistent';
+          coverage.upstream_candidates = null;
+          continue;
+        }
+        const rows = requireListArray(response.body);
         coverage.rows_scanned += rows.length;
         const details = rows.map(row => {
           requireAssignmentScope(row, queueId);
-          return toIncidentDetail(row);
+          const raw = record(row);
+          const id = wireId(raw?.id);
+          const detail = toIncidentDetail(raw);
+          return raw && id && detail ? { id, detail, sla: slaEvidence(raw, detail, scanTime) } : null;
         });
         const observed = current.walk.observe(current.page, response, details, { probeToEnd: Boolean(response.collection) });
         coverage.upstream_candidates = observed.pagination.total ?? null;
         // Reconcile the newest valid projection independently of scan completeness.
-        for (const detail of details) {
-          if (!detail || !positiveId(detail.id)) continue;
+        for (const projection of details) {
+          if (!projection) continue;
+          const { detail } = projection;
           const previous = candidates.get(detail.id);
           const incomingTime = parseIncidentTimestamp(detail.updated_at);
-          const previousTime = parseIncidentTimestamp(previous?.updated_at);
           const timestamp = current.kind === 'created' ? parseIncidentTimestamp(detail.created_at) : incomingTime;
           if (!timestamp) coverage.unreadable_timestamps++;
-          if (current.kind === 'created' && inWindow(timestamp)) createdMatches.add(detail.id);
-          if (!previous || (incomingTime && (!previousTime || compareIncidentTimestamps(incomingTime, previousTime) > 0))) {
-            candidates.set(detail.id, detail);
+          if (inWindow(timestamp)) current.matches.add(detail.id);
+          if (!previous || earlierThan(previous.updated, incomingTime)) {
+            candidates.set(detail.id, { updated: incomingTime, projections: [projection] });
+          } else if (!earlierThan(incomingTime, previous.updated)) {
+            previous.projections.push(projection);
           }
         }
         if (observed.incomplete) coverage.stop_reason = 'inconsistent';
@@ -138,66 +175,89 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         }
       }
       const counts = { total: 0, open: 0, resolved_in_window: 0, created_in_window: 0, breached: 0, unassigned: 0 };
-      let inconsistentMembership = false;
+      const inconsistentStreams = new Set<typeof createdStream>();
       let undecidableMembership = false;
       let missingState = 0;
       let missingResolvedAt = 0;
+      let missingDuration = false;
       let missingSlaData = 0;
       let missingAssignee = 0;
       let unresolvedBreachStatus = false;
+      let conflictingProjections = 0;
       const states = new Map<string, number>();
       const priorities = new Map<string, number>();
       const assignees = new Map<string, number>();
       const categories = new Map<string, number>();
       const resolutionHours: number[] = [];
-      for (const detail of candidates.values()) {
-        const created = parseIncidentTimestamp(detail.created_at);
-        const updated = parseIncidentTimestamp(detail.updated_at);
-        if (createdStream.coverage.complete && created && inWindow(created) !== createdMatches.has(detail.id)) {
-          inconsistentMembership = true;
-        }
-        const createdInWindow = inWindow(created) || createdMatches.has(detail.id);
-        if (!createdInWindow && !inWindow(updated)) {
-          undecidableMembership ||= !created || !updated;
-          continue;
-        }
-        const summary = toIncidentSummary(detail)!;
-        counts.total++;
-        const state = summary.state?.trim() || 'Unknown';
-        if (!summary.state?.trim()) missingState++;
-        const open = Boolean(summary.state?.trim()) && !['resolved', 'closed'].includes(state.toLowerCase());
-        if (open) {
-          counts.open++;
-          const breached = computeSlaRisk(summary.due_at, detail.sla_violations ?? [], 24, now).risk === 'breached';
-          if (breached) counts.breached++;
-          if (!Array.isArray(detail.sla_violations)) {
-            missingSlaData++;
-            unresolvedBreachStatus ||= !breached;
+      for (const [id, { updated, projections }] of candidates) {
+        const observations = projections.map(({ detail, sla }) => {
+          const summary = toIncidentSummary(detail)!;
+          const created = parseIncidentTimestamp(detail.created_at);
+          const resolved = parseIncidentTimestamp(detail.resolved_at);
+          const assigned = individualAssignment(detail.assignee);
+          const state = summary.state?.trim() || undefined;
+          const open = state === undefined ? undefined : !['resolved', 'closed'].includes(state.toLowerCase());
+          const duration = inWindow(resolved) && created && compareIncidentTimestamps(resolved, created) >= 0
+            ? ((resolved.secondMs - created.secondMs) / 1_000 +
+              Number('0.' + resolved.fraction) - Number('0.' + created.fraction)) / 3_600 : null;
+          return {
+            created: created && inWindow(created), resolved: resolved && inWindow(resolved), duration, open, state, assigned,
+            breached: open === false ? false : open === true ? sla.breached : undefined,
+            missingSla: open === true && sla.missing,
+            priority: summary.priority?.trim() || 'Unknown',
+            email: assigned ? summary.assignee_email?.trim().toLowerCase() : undefined,
+            category: summary.category?.trim() || 'Uncategorized',
+          };
+        });
+        for (const stream of [createdStream, updatedStream]) {
+          const membership = stream.kind === 'created' ? observations.map(row => row.created)
+            : [updated && inWindow(updated)];
+          if (stream.coverage.complete && membership.some(value => value !== undefined && value !== stream.matches.has(id))) {
+            inconsistentStreams.add(stream);
           }
         }
+        const createdInWindow = createdStream.matches.has(id) || observations.some(row => row.created);
+        if (!createdInWindow && !updatedStream.matches.has(id) && !inWindow(updated)) {
+          undecidableMembership ||= !updated || observations.some(row => row.created === undefined);
+          continue;
+        }
+        const agreed = <K extends keyof typeof observations[number]>(key: K) => consensus(observations.map(row => row[key]));
+        const first = observations[0]!;
+        if (observations.some(row => Object.keys(first).some(key =>
+          row[key as keyof typeof first] !== first[key as keyof typeof first]))) conflictingProjections++;
+        counts.total++;
+        const open = agreed('open');
+        if (open === undefined) missingState++;
+        if (open) counts.open++;
+        if (observations.some(row => row.missingSla) || (open === true && agreed('breached') === undefined)) missingSlaData++;
+        const breached = agreed('breached');
+        if (breached) counts.breached++;
+        unresolvedBreachStatus ||= breached === undefined;
         if (createdInWindow) counts.created_in_window++;
-        const assigned = individualAssignment(detail.assignee);
+        const assigned = agreed('assigned');
         if (assigned === false) counts.unassigned++;
         if (assigned === undefined) missingAssignee++;
         // resolved_at is documented by SolarWinds' Power BI connector field
         // reference (2026-11-04); it is optional on REST list rows. Missing
         // timestamps stay missing; updated_at is never a resolution proxy.
         // https://documentation.solarwinds.com/en/success_center/swsd/content/completeguidetoswsd/powerbi.htm
-        const resolved = parseIncidentTimestamp(detail.resolved_at);
-        if (!resolved) missingResolvedAt++;
-        if (inWindow(resolved)) {
-          counts.resolved_in_window++;
-          if (created && compareIncidentTimestamps(resolved, created) >= 0) {
-            const fractionSeconds = Number('0.' + resolved.fraction) - Number('0.' + created.fraction);
-            resolutionHours.push(((resolved.secondMs - created.secondMs) / 1_000 + fractionSeconds) / 3_600);
-          }
-        }
-        increment(states, state);
-        increment(priorities, summary.priority?.trim() || 'Unknown');
-        const email = summary.assignee_email?.trim().toLowerCase();
+        const resolved = agreed('resolved');
+        if (resolved === undefined) missingResolvedAt++;
+        if (resolved) counts.resolved_in_window++;
+        const duration = agreed('duration');
+        if (typeof duration === 'number') resolutionHours.push(duration);
+        else if (resolved) missingDuration = true;
+        increment(states, agreed('state') ?? 'Unknown');
+        increment(priorities, agreed('priority') ?? 'Unknown');
+        const email = agreed('email');
         if (email && assigned) increment(assignees, email);
-        increment(categories, summary.category?.trim() || 'Uncategorized');
+        increment(categories, agreed('category') ?? 'Unknown');
       }
+      for (const { coverage } of inconsistentStreams) {
+        coverage.complete = false;
+        coverage.stop_reason = 'inconsistent';
+      }
+      const inconsistentMembership = inconsistentStreams.size > 0;
       resolutionHours.sort((a, b) => a - b);
       const middle = Math.floor(resolutionHours.length / 2);
       const median = resolutionHours.length === 0 ? null : resolutionHours.length % 2
@@ -210,7 +270,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         totals: {
           total: exact ? counts.total : null,
           open: exact && !missingState ? counts.open : null,
-          created_in_window: createdStream.coverage.complete && !inconsistentMembership ? createdMatches.size : null,
+          created_in_window: createdStream.coverage.complete ? createdStream.matches.size : null,
           resolved_in_window: exact && !missingResolvedAt ? counts.resolved_in_window : null,
           breached: exact && !missingState && !unresolvedBreachStatus ? counts.breached : null,
           unassigned: exact && !missingAssignee ? counts.unassigned : null,
@@ -227,15 +287,27 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           missing_sla_data: missingSlaData,
           missing_state: missingState,
           missing_assignee: missingAssignee,
+          conflicting_projections: conflictingProjections,
         },
         scan: { pages_scanned: pagesScanned, truncated: !exact, inconsistent_membership: inconsistentMembership,
           created: createdStream.coverage, updated: updatedStream.coverage },
       };
-      return structuredResult(result,
-        `Ticket stats found ${counts.total} qualifying tickets across ${pagesScanned} pages${team ? ` for ${team.name}` : ''}.` +
+      const summary = `Ticket stats found ${counts.total} qualifying tickets across ${pagesScanned} pages${team ? ` for ${team.name}` : ''}.` +
         (exact ? '' : ' The exact ticket total is unknown.') +
         ` Among scanned tickets, ${counts.open} were open and ${counts.breached} showed an SLA breach.` +
-        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.`);
+        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.`;
+      if (input.result_format === 'coverage') return structuredResult(result, summary);
+      const legacy = LegacyTicketStatsOutput.safeParse({
+        window, totals: result.totals, scan: { pages_scanned: pagesScanned, truncated: false },
+        by_state: result.scanned.by_state, by_priority: result.scanned.by_priority,
+        by_assignee: result.scanned.by_assignee, by_category: result.scanned.by_category,
+        median_resolution_hours: median,
+      });
+      if (!legacy.success || conflictingProjections || missingDuration) return toolError(
+        'Ticket stats are incomplete for the original result format.',
+        'Use result_format=coverage for verified totals and observations, or narrow the time window and retry.',
+      );
+      return structuredResult(legacy.data, summary);
     } catch (err) {
       return mapSwsdError(err);
     }

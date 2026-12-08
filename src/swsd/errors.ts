@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { toolError } from '../mcp/errors.js';
 import { InputError } from '../utils/idResolver.js';
 import { redactSecrets, redactText } from '../utils/secrets.js';
+import { PaginationIntegrityError } from './pagination.js';
 
 export class SwsdHttpError extends Error {
   constructor(
@@ -49,7 +50,7 @@ export function mapSwsdError(err: unknown): CallToolResult {
       'Check SWSD_BASE_URL, your network connection, and tenant region (US vs EU).',
     );
   }
-  if (err instanceof InputError) {
+  if (err instanceof InputError || err instanceof PaginationIntegrityError) {
     // InputError messages are already user-friendly (e.g. "No incident found
     // with number 99999 in this tenant. ..."). No "Unexpected error:" prefix —
     // the resolver throws this for legitimate user-input failures, not bugs.

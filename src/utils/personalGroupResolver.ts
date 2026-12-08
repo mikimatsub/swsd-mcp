@@ -7,6 +7,7 @@ import { InputError } from './idResolver.js';
 export interface PersonalGroup {
   email: string;
   id: number;
+  userId: number;
 }
 
 export async function resolvePersonalGroup(
@@ -19,6 +20,8 @@ export async function resolvePersonalGroup(
     throw new InputError('Could not verify memberships for the authenticated SWSD user.');
   }
   if (!user) return null;
+  const userId = wireId(user.id);
+  if (!userId) throw new InputError('SWSD returned an invalid user ID during personal group lookup.');
   const memberships = Array.isArray(user.group_ids) ? user.group_ids.map(wireId) : undefined;
   if (!memberships || !memberships.every(id => id !== undefined)) {
     throw new InputError('The SWSD user has invalid group memberships. Check the user directory.');
@@ -33,10 +36,10 @@ export async function resolvePersonalGroup(
       const group = groupRecord(body);
       if (!group || group.id !== id || group.isUser === undefined ||
         (group.isUser && (normalizedEmail(group.raw.email) !== wanted ||
-          (group.userId !== undefined && group.userId !== wireId(user.id))))) {
+          (group.userId !== undefined && group.userId !== userId)))) {
         throw new InputError('SWSD returned an invalid group during personal group lookup.');
       }
-      return group.isUser ? { id, email: wanted } : undefined;
+      return group.isUser ? { id, email: wanted, userId } : undefined;
     }));
     for (const group of groups) {
       if (!group) continue;
@@ -63,7 +66,7 @@ async function findUser(client: SwsdClient, email: string) {
         throw new InputError('SWSD returned an invalid user during the assignee lookup.');
       }
       return { user, address, id };
-    }));
+    }), { probeToEnd: Boolean(response.collection) });
     for (const { user, address } of observed.items) {
       if (address !== email) continue;
       if (match) {
@@ -82,6 +85,10 @@ export function matchesPersonalGroup(value: unknown, group: PersonalGroup): bool
   const assignee = record(value);
   if (!assignee || assignee.is_user === false || assignee.is_user === 'false') return false;
   if (assignee.group_id !== undefined && wireId(assignee.group_id) !== group.id) return false;
+  if (assignee.id !== undefined) {
+    const id = wireId(assignee.id);
+    if (id !== group.userId && (assignee.group_id !== undefined || id !== group.id)) return false;
+  }
   const email = normalizedEmail(assignee.email);
   return email ? email === group.email
     : (assignee.is_user === true || assignee.is_user === 'true') && wireId(assignee.group_id) === group.id;

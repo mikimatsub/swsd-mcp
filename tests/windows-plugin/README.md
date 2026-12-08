@@ -83,3 +83,10 @@ an opaque fallback canvas; they do not capture the wallpaper-dependent DWM effec
 Regenerate friendly catalog metadata with `node scripts/build-a3-catalog.mjs dist`
 after compiling the server. CI diffs the catalog against both the pinned runtime
 and the current source build, including all annotations and profile memberships.
+
+While the companion recipe still pins a published runtime, run `node
+scripts/build-a3-catalog.mjs` after installing that recipe to refresh the
+active catalog. The Windows suite checks its descriptions against the lockfile
+install and checks candidate tool IDs, annotations, profiles and badges using
+`--candidate`. Candidate behavior appears under Upcoming until the runtime
+pin and active catalog are promoted together.

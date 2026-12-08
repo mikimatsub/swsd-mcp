@@ -7,7 +7,7 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { normalizedEmail, record } from '../../swsd/recordShape.js';
 import { InputError } from '../../utils/idResolver.js';
-import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage } from '../shared/filteredList.js';
+import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import { toProblemSummary } from '../../swsd/mappers/problem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -107,9 +107,8 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
           if (missingScope) await hydrate();
           if (!matchesScope()) return false;
           if (!query || matchesRecordText(row, query)) return true;
-          if (missingScope || hasRecordDescription(row)) return false;
-          await hydrate();
-          return matchesScope() && matchesRecordText(row, query);
+          if (!missingScope && !hasRecordDescription(row)) await hydrate();
+          return matchesScope() && verifyRecordText(row, query);
         };
         const { items: problems, pagination, scan } = await readFilteredPage(
           ctx.client, { path: '/problems.json', key: 'problem', map: toProblemSummary }, { page, per_page }, match,

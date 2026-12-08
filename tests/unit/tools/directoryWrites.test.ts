@@ -189,7 +189,7 @@ describe.each(CASES)('$kind directory writes', (spec) => {
       client.setPutResponse(response);
       const result = await invoke(input);
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain('Could not parse');
+      expect(JSON.stringify(result.content)).toContain(spec.kind === 'group' ? 'SWSD acknowledged' : 'Could not parse');
       expect(result.structuredContent).toBeUndefined();
       expect(client.calls).toHaveLength(preflight.length + 1);
     });

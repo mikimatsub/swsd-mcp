@@ -1,4 +1,5 @@
 import type { CustomFieldSummary } from '../types.js';
+import { wireId } from '../recordShape.js';
 
 /**
  * Project a raw SWSD custom-field metadata object into a compact summary.
@@ -7,8 +8,8 @@ import type { CustomFieldSummary } from '../types.js';
  */
 export function toCustomFieldSummary(raw: unknown): CustomFieldSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   const valuesArray = Array.isArray(raw.values_array)
     ? raw.values_array
@@ -33,15 +34,6 @@ export function toCustomFieldSummary(raw: unknown): CustomFieldSummary | null {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function numberOrNull(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
 }
 
 function stringOrEmpty(v: unknown): string {

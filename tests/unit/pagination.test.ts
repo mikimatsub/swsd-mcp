@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PageWalk, parseLinkHeader, extractPagination, withTotalScope } from '../../src/swsd/pagination.js';
+import { PageWalk, PaginationIntegrityError, parseLinkHeader, extractPagination, withTotalScope } from '../../src/swsd/pagination.js';
 
 function makeHeaders(init: Record<string, string>): Headers {
   const h = new Headers();
@@ -56,6 +56,20 @@ describe('parseLinkHeader', () => {
 });
 
 describe('extractPagination', () => {
+  it.each([
+    { Link: '<?page=3>; rel="next", <?page=2>; rel="next"' },
+    { Link: '<?page=2&page=3>; rel="next"' },
+    { 'X-Current-Page': '2' },
+  ])('R2-5 rejects conflicting direct pagination evidence %j', headers => {
+    expect(() => extractPagination(new Headers(headers as HeadersInit), 1, 25, 1)).toThrow(PaginationIntegrityError);
+  });
+
+  it('R2-5 accepts an empty beyond-last page with consistent headers', () => {
+    const headers = makeHeaders({ 'X-Current-Page': '3', 'X-Total-Pages': '2', 'X-Total-Count': '26',
+      Link: '<?page=2>; rel="prev last"' });
+    expect(extractPagination(headers, 3, 25, 0)).toMatchObject({ page: 3, total: 26, has_more: false });
+  });
+
   it('uses X-Total-Count when present', () => {
     const h = makeHeaders({ 'X-Total-Count': '120' });
     const p = extractPagination(h, 1, 25, 25);
@@ -107,7 +121,7 @@ describe('extractPagination', () => {
 
   it('flags an explicit continuation beyond the tool page limit', () => {
     const h = makeHeaders({ Link: '<?page=10001>; rel="next"' });
-    const pagination = extractPagination(h, 9999, 25, 25);
+    const pagination = extractPagination(h, 10000, 25, 25);
     expect(pagination).toMatchObject({ has_more: false, page_limit_reached: true });
     expect(pagination.next_page).toBeUndefined();
   });
@@ -131,11 +145,24 @@ describe('extractPagination', () => {
 });
 
 describe('PageWalk', () => {
+  it('R2-5 never exposes a skipped continuation supplied by a client', () => {
+    const pagination = { page: 1, per_page: 1, has_more: true, next_page: 3 };
+    const observed = new PageWalk().observe(1, { pagination, headers: new Headers() }, [{ id: 1 }]);
+    expect(observed).toMatchObject({ incomplete: true, nextPage: undefined,
+      pagination: { has_more: false, next_page: undefined } });
+  });
+
   function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}, requestedSize = 25,
     path = '/incidents.json') {
     const headers = new Headers(init);
     const collection = new URL(path, 'https://pagination.invalid');
-    const pagination = extractPagination(headers, page, requestedSize, ids.length, collection);
+    let pagination;
+    try {
+      pagination = extractPagination(headers, page, requestedSize, ids.length, collection);
+    } catch (error) {
+      if (!(error instanceof PaginationIntegrityError)) throw error;
+      pagination = { page, per_page: requestedSize, has_more: false, lastPage: undefined };
+    }
     return walk.observe(page, { pagination, headers, collection }, ids.map(id => ({ id })));
   }
 
