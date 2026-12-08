@@ -54,7 +54,7 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
       : qualification === 'lower_bound' ? 'Lower bound' : qualification === 'recorded' ? 'Recorded' : undefined;
     tiles.appendChild(el('div', { class: 'kpi ' + tone }, [
       el('span', { class: 'kpi-label', title: label }, [label]),
-      el('strong', { class: 'kpi-value' }, [count === null ? 'Unknown' : numberFormat.format(count)]),
+      el('strong', { class: count === null ? 'kpi-value unknown' : 'kpi-value' }, [count === null ? 'Unknown' : numberFormat.format(count)]),
       ...(note ? [el('small', undefined, [note])] : []),
     ]));
   }

@@ -72,6 +72,8 @@ describe('ticket stats widget rendering', () => {
   it('renders all six KPI tiles, median, four tables and partial scan notice', () => {
     renderPayload(root, fixture);
     expect(Array.from(root.querySelectorAll('.kpi-value'), el => el.textContent)).toEqual(Array(6).fill('Unknown'));
+    // Text placeholders use the compact style so narrow KPI tiles do not truncate them.
+    expect(root.querySelectorAll('.kpi-value.unknown')).toHaveLength(6);
     expect(root.querySelector('.kpi small')?.textContent).toBe('120 observed');
     expect(root.querySelector('.resolution')?.textContent).toBe('Median resolution from scanned tickets: 18.5 h');
     expect(root.querySelectorAll('table')).toHaveLength(4);
