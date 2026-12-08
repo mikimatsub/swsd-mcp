@@ -57,8 +57,6 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         user: { name: 'Synthetic agent', email: EMAIL },
         created_at: '2026-11-01T12:00:00Z',
       },
-      null,
-      { body: 'Synthetic row without an ID' },
     ]);
 
     const result = await invoke({ ...ref, page: 2, per_page: 10 });
@@ -73,7 +71,7 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         id: 7, body: BODY, is_private: true,
         author_name: 'Synthetic agent', author_email: EMAIL, created_at: '2026-11-01T12:00:00Z',
       }],
-      pagination: { page: 1, per_page: 25, has_more: false },
+      pagination: { page: 2, per_page: 10, has_more: false },
     });
   });
 
@@ -82,8 +80,6 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
     client.setLookupBody([
       { id: '8', name: NAME, state: 'Completed', assignee: { email: EMAIL }, due_at: DUE_AT },
       { id: 9, name: 'Synthetic open task', state: 'New' },
-      null,
-      { name: 'Synthetic row without an ID' },
     ]);
 
     const result = await invoke(ref);

@@ -29,7 +29,7 @@ export function registerListRoles(server: McpServer, ctx: ToolContext): void {
     },
     async (input) => {
       try {
-        const { items, pagination } = await listDirectory(ctx.client, '/roles.json', toRoleSummary, input);
+        const { items, pagination } = await listDirectory(ctx.client, '/roles.json', toRoleSummary, input, { shortUnpaged: true });
         return structuredResult(
           { roles: items, pagination },
           `Returned ${String(items.length)} roles (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,

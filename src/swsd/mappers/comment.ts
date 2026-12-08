@@ -1,9 +1,10 @@
 import type { CommentSummary } from '../types.js';
+import { wireId } from '../recordShape.js';
 
 export function toCommentSummary(raw: unknown): CommentSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     body: stringOrEmpty(raw.body),
@@ -16,15 +17,6 @@ export function toCommentSummary(raw: unknown): CommentSummary | null {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function numberOrNull(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
 }
 
 function stringOrEmpty(v: unknown): string {

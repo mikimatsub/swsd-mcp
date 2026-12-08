@@ -1,4 +1,5 @@
 import type { TaskSummary } from '../types.js';
+import { wireId } from '../recordShape.js';
 
 /**
  * Wire shape for SWSD incident sub-tasks (from `/incidents/{id}/tasks.json`,
@@ -28,8 +29,8 @@ import type { TaskSummary } from '../types.js';
 
 export function toTask(raw: unknown): TaskSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   const rawState = stringOrEmpty(raw.state);
   const completed = typeof raw.is_complete === 'boolean' ? raw.is_complete : rawState === 'Completed';
   const state = typeof raw.is_complete === 'boolean'

@@ -68,16 +68,15 @@ export function toIncidentDetail(raw: unknown): IncidentDetail | null {
 
   // sla_violations[] is an array on the wire; map to the typed row shape.
   // Reads are defensive — non-array values collapse to undefined.
-  if (Array.isArray(raw.sla_violations)) {
-    detail.sla_violations = raw.sla_violations
+  detail.sla_violations = Array.isArray(raw.sla_violations)
+    ? raw.sla_violations
       .filter((row): row is Record<string, unknown> => isPlainObject(row))
       .map(
         (row): IncidentSlaViolation => ({
           name: stringOrUndefined(row.name),
           violation_type: stringOrUndefined(row.violation_type),
         }),
-      );
-  }
+      ) : undefined;
 
   return detail;
 }

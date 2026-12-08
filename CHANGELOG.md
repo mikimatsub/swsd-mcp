@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   notices to widgets in MCP result metadata.
 - Accept SWSD's zero-page empty collections, reject impossible final-page
   counts, and verify directory repeats against pages already fetched.
+- Preserve directory offsets when an unpaged collection returns an empty tail.
+  Continue past short list pages until exhaustion can be verified, and flag
+  unreadable or duplicate record identities before reporting counts.
+- Combine readable ticket stats fields from equally recent records. Preserve
+  verified SLA evidence when optional violation data is malformed and label
+  lower bounds and recorded resolution counts in the widget.
 - Continue short pages for identity and ticket reads, hydrate missing search
   titles, and reconcile all custom-field probes before restarting pagination.
 - Use verified completion evidence when filtering legacy tasks to Completed.

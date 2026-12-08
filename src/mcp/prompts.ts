@@ -46,7 +46,7 @@ interface PromptDef {
 
 function resolvePromptTeam(enabled: ReadonlySet<string>): string {
   if (enabled.has('swsd_list_groups')) {
-    return 'Resolve the team with swsd_list_groups. Require is_user=false and a unique exact name match across all match pages.';
+    return 'Resolve the team with swsd_list_groups using result_format="identity". Require is_user=false and a unique exact name match across all match pages.';
   }
   if (enabled.has('swsd_ticket_stats')) {
     return 'Call swsd_ticket_stats with the exact team name in group, result_format=coverage, and max_pages=1. Use scope.assigned_to_group as the verified team ID.';

@@ -90,8 +90,9 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
   const last = linkPage(links.get('last'), collection);
   const prev = linkPage(links.get('prev'), collection);
   const first = linkPage(links.get('first'), collection);
-  const emptySentinel = page === 1 && bodyLength === 0 && (count ?? 0) === 0 && (alternateCount ?? 0) === 0 &&
+  const emptyCollection = bodyLength === 0 && (count ?? 0) === 0 && (alternateCount ?? 0) === 0 &&
     (pages ?? 0) <= 1 && (last ?? 0) <= 1 && !links.has('next');
+  const emptySentinel = page === 1 && emptyCollection;
   const lastPage = pages ?? last;
   const terminal = !links.has('next') && prev === page - 1 && (prev !== 0 || emptySentinel);
   const conflict = (headers.has('x-current-page') && current !== page && !(current === 0 && emptySentinel)) ||
@@ -99,8 +100,8 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
     (pages !== undefined && last !== undefined && pages !== last) ||
     (headers.has('x-total-count') && count === undefined) || (headers.has('x-total') && alternateCount === undefined) ||
     (headers.has('x-per-page') && size === undefined) || (headers.has('x-total-pages') && pages === undefined) ||
-    (pages === 0 && !emptySentinel && !(page > 1 && bodyLength === 0 && (count ?? alternateCount) === 0)) ||
-    (links.has('last') && (last === undefined || (last === 0 && !emptySentinel))) ||
+    (pages === 0 && !emptyCollection) ||
+    (links.has('last') && (last === undefined || (last === 0 && !emptyCollection))) ||
     (links.has('next') && next !== page + 1) ||
     (links.has('first') && first !== 1 && !(first === 0 && emptySentinel)) ||
     (links.has('prev') && (prev !== page - 1 || (prev === 0 && !emptySentinel))) ||
@@ -114,14 +115,24 @@ function pageEvidence(headers: Headers, page: number, bodyLength: number, collec
   };
 }
 
-function contradictsCount({ total, size, lastPage, startPage, rowsOnPage, rowsRead, exhausted }: {
-  total?: number; size?: number; lastPage?: number; startPage: number;
+function contradictsBounds({ total, size, lastPage, explicitNext, page, startPage, rowsOnPage, rowsRead, exhausted }: {
+  total?: number; size?: number; lastPage?: number; explicitNext?: number; page: number; startPage: number;
   rowsOnPage: number; rowsRead: number; exhausted: boolean;
 }): boolean {
   if (size !== undefined && rowsOnPage > size) return true;
+  if (rowsOnPage === 0 && (explicitNext !== undefined || (lastPage !== undefined &&
+    (page < lastPage || (page > 1 && page === lastPage))))) return true;
   if (total === undefined) return false;
   if (rowsRead > total) return true;
   if (lastPage !== undefined && (lastPage > Math.max(1, total) || (size !== undefined && total > lastPage * size))) return true;
+  // Each advertised page must have room for at least one row. Earlier pages
+  // count toward this minimum only when paging is explicit.
+  const promisedLast = lastPage ?? explicitNext;
+  if (rowsOnPage > 0 && promisedLast !== undefined && promisedLast >= page &&
+    rowsRead + (startPage - 1) + (promisedLast - page) > total) return true;
+  if (size !== undefined && lastPage !== undefined && page <= lastPage &&
+    total > rowsRead + ((startPage - 1) + (lastPage - page)) * size) return true;
+  if (rowsOnPage === 0 && page === 1 && total > 0) return true;
   if (!exhausted) return false;
   if (startPage === 1) return rowsRead !== total;
   // Earlier pages can be short. Only the effective size bounds their maximum.
@@ -134,14 +145,6 @@ export class PaginationIntegrityError extends Error {
   }
 }
 
-function partialWalkHasMore(
-  rowsOnPage: number, rowsRead: number, skippedPages: number, size: number | undefined, total: number,
-): boolean {
-  // A full page can hide a tail when an earlier page was short. An empty page
-  // ends the walk. A nonempty page must be short with enough confirmed capacity.
-  return rowsOnPage > 0 && (size === undefined || rowsOnPage >= size || skippedPages * size + rowsRead < total);
-}
-
 export function extractPagination(
   responseHeaders: Headers,
   page: number,
@@ -152,11 +155,10 @@ export function extractPagination(
   const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, bodyLength, collection);
   if (conflict) throw new PaginationIntegrityError();
   const effectiveSize = size ?? perPage;
-  const inferredMore = total === undefined ? bodyLength >= effectiveSize
-    : page === 1 ? bodyLength < total
-      : partialWalkHasMore(bodyLength, bodyLength, page - 1, size, total);
+  // The capacity of skipped pages cannot establish how many rows they held.
+  const inferredMore = bodyLength > 0 && (total === undefined || bodyLength < total);
   const hasMore = next !== undefined || (lastPage !== undefined ? page < lastPage : !terminal && inferredMore);
-  if (contradictsCount({ total, size, lastPage, startPage: page, rowsOnPage: bodyLength,
+  if (contradictsBounds({ total, size, lastPage, explicitNext: next, page, startPage: page, rowsOnPage: bodyLength,
     rowsRead: bodyLength, exhausted: !hasMore })) throw new PaginationIntegrityError();
 
   return {
@@ -181,9 +183,11 @@ export function repeatsPage<T extends { id: number }>(first: readonly T[], next:
     first.every((row, index) => row.id === next[index]?.id);
 }
 
+type IdentifiedRow = { id: number } | { uuid: string };
+
 /** One instance per sequential collection, including each independent date stream. */
 export class PageWalk {
-  private readonly seen = new Set<number>();
+  private readonly seen = new Set<number | string>();
   private expectedPage: number | undefined;
   private promisedPage?: number;
   private lastPage?: number;
@@ -197,8 +201,9 @@ export class PageWalk {
   }
 
   /** Supply one entry per wire row, with null for unreadable identities. */
-  observe<T extends { id: number }>(
-    page: number, response: PageResponse, rows: readonly (T | null | undefined)[], { probeToEnd = false } = {},
+  observe<T extends IdentifiedRow>(
+    page: number, response: PageResponse, rows: readonly (T | null | undefined)[],
+    { probeToEnd = response.collection !== undefined } = {},
   ) {
     const { pagination, headers, collection } = response;
     const evidence = pageEvidence(headers, page, rows.length, collection);
@@ -221,9 +226,10 @@ export class PageWalk {
     const fromBeginning = this.startPage === 1;
     const items: T[] = [];
     for (const row of rows) {
-      if (!row || !positiveId(row.id) || this.seen.has(row.id)) this.incomplete = true;
+      const identity = row && ('id' in row ? positiveId(row.id) : row.uuid.trim());
+      if (!row || !identity || this.seen.has(identity)) this.incomplete = true;
       else {
-        this.seen.add(row.id);
+        this.seen.add(identity);
         items.push(row);
       }
     }
@@ -239,8 +245,7 @@ export class PageWalk {
     // probe only limits the fallback and constrains the final reconciliation.
     const inferredMore = this.total === undefined ? (fullPage || (probeToEnd && rows.length > 0)) &&
       (expectedTotal === undefined || this.rowsRead < expectedTotal)
-      : fromBeginning ? distinct < this.total
-        : partialWalkHasMore(rows.length, distinct, this.startPage - 1, conflict ? undefined : this.size, this.total);
+      : rows.length > 0 && distinct < this.total;
     const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
       : !evidence.terminal && (probeToEnd || clientPagination?.has_more !== false) && inferredMore);
     const next = hasMore ? explicitNext ?? page + 1 : undefined;
@@ -248,7 +253,7 @@ export class PageWalk {
     const exhausted = !hasUnscannedCandidates(continuation);
     conflict ||= (next !== undefined && next !== page + 1) || (evidence.terminal && hasMore) ||
       (lastPage !== undefined && ((next !== undefined && next > lastPage) || (page > lastPage && rows.length > 0))) ||
-      contradictsCount({ total: knownTotal, size: this.size, lastPage, startPage: this.startPage,
+      contradictsBounds({ total: knownTotal, size: this.size, lastPage, explicitNext, page, startPage: this.startPage,
         rowsOnPage: rows.length, rowsRead: this.rowsRead, exhausted }) ||
       (rows.length === 0 && (hasMore || page === this.promisedPage || (page > 1 && lastPage !== undefined && page <= lastPage)));
 

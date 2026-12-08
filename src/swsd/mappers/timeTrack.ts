@@ -1,3 +1,5 @@
+import { wireId } from '../recordShape.js';
+
 export interface TimeTrackSummary {
   id: number;
   name: string;
@@ -9,8 +11,8 @@ export interface TimeTrackSummary {
 
 export function toTimeTrack(raw: unknown): TimeTrackSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return {
     id,
     name: typeof raw.name === 'string' ? raw.name : '',

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ListIncidentTasksInput } from '../../schemas/task.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { fetchAndMap } from '../../swsd/list-helper.js';
 import { toTask } from '../../swsd/mappers/task.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -51,14 +51,12 @@ export function registerListIncidentTasks(server: McpServer, ctx: ToolContext): 
     async ({ incident_id, page, per_page }) => {
       try {
         const { id: resolvedIncidentId } = await resolveIncidentRef(incident_id, ctx.client);
-        const { body, pagination } = await ctx.client.get<unknown>(
+        const { items: tasks, pagination } = await fetchAndMap(
+          ctx.client,
           `/incidents/${String(resolvedIncidentId)}/tasks.json`,
+          toTask,
           { page, per_page },
         );
-        const arr = requireListArray(body);
-        const tasks = arr
-          .map(toTask)
-          .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { tasks, count: tasks.length, pagination, incident_id: resolvedIncidentId },
           `Returned ${String(tasks.length)} task${tasks.length === 1 ? '' : 's'} on incident ${String(resolvedIncidentId)}.`,

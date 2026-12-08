@@ -460,7 +460,7 @@ describe('change catalog reads', () => {
 
   it.each(['flat', 'envelope'])('maps %s list rows to change_catalogs and sends pagination', async (shape) => {
     const { client, invoke, tool } = setup('swsd_list_change_catalogs');
-    client.setLookupBody([shape === 'flat' ? raw : { change_catalog: raw }, null, { name: 'Missing id' }]);
+    client.setLookupBody([shape === 'flat' ? raw : { change_catalog: raw }]);
     const result = await invoke({ page: 2, per_page: 10 });
     expect(client.calls).toEqual([{ type: 'get', path: '/change_catalogs.json', params: { page: 2, per_page: 10 } }]);
     expect(result.isError).toBeUndefined();
@@ -469,7 +469,7 @@ describe('change catalog reads', () => {
         id: ID, number: 7, name: NAME, state: 'Approved', priority: 'High', category: 'Synthetic category',
         site: 'Synthetic site', department: 'Synthetic department',
       }],
-      pagination: { page: 1, per_page: 25, has_more: false },
+      pagination: { page: 2, per_page: 10, has_more: false },
     });
     expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true });
   });

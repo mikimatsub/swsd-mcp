@@ -77,7 +77,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
     const summary = toIncidentSummary(row);
     const raw = record(row);
     return summary && raw ? { id: summary.id, summary, raw } : null;
-  }), { probeToEnd: Boolean(response.collection) });
+  }));
   const incidents = [];
   for (const { summary, raw } of observed.items) {
     if (!passesUpdatedCutoff(summary.updated_at, cutoff) ||

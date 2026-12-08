@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ListRecordTasksInput } from '../../schemas/recordCommentsTasks.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { fetchAndMap } from '../../swsd/list-helper.js';
 import { toTask } from '../../swsd/mappers/task.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -48,14 +48,12 @@ export function registerListRecordTasks(server: McpServer, ctx: ToolContext): vo
     },
     async ({ record_type, record_id, page, per_page }) => {
       try {
-        const { body, pagination } = await ctx.client.get<unknown>(
+        const { items: tasks, pagination } = await fetchAndMap(
+          ctx.client,
           `/${record_type}/${String(record_id)}/tasks.json`,
+          toTask,
           { page, per_page },
         );
-        const arr = requireListArray(body);
-        const tasks = arr
-          .map(toTask)
-          .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { tasks, count: tasks.length, pagination, record_type, record_id },
           `Returned ${String(tasks.length)} task${tasks.length === 1 ? '' : 's'} on ${record_type} record ${String(record_id)}.`,

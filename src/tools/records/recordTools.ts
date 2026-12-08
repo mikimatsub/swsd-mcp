@@ -16,7 +16,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { unwrapRecord } from '../../swsd/recordShape.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { fetchAndMap } from '../../swsd/list-helper.js';
 import {
   buildLifecycleWritePayload,
   toGenericRecordDetail,
@@ -479,14 +479,12 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
           ...layoutParams(input.detail_level, cfg.supportsLayout),
           ...(query ? { query } : {}),
         };
-        const { body, pagination } = await ctx.client.get<unknown>(
+        const { items: records, pagination } = await fetchAndMap(
+          ctx.client,
           pathJson(cfg.collectionPath),
+          row => toGenericRecordSummary(readRecord(row, cfg.readRoot)),
           params,
         );
-        const rows = requireListArray(body);
-        const records = rows
-          .map((row) => toGenericRecordSummary(readRecord(row, cfg.readRoot)))
-          .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { [cfg.summaryKey]: records, pagination },
           `Returned ${String(records.length)} ${cfg.labelPlural} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,

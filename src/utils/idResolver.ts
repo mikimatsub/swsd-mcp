@@ -140,7 +140,7 @@ async function lookupByNumber(
       const id = wireId(row.id);
       const number = wireId(row.number);
       return id && number ? { id, number } : null;
-    }), { probeToEnd: !native && Boolean(response.collection) });
+    }));
     if (observed.incomplete) {
       throw new InputError(`SWSD returned inconsistent candidates for ${kind} number ${input}. Use a verified internal ID.`);
     }

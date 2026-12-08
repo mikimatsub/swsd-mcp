@@ -102,7 +102,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
           requireAssignmentScope(row, input.assigned_to_group, assignee);
           const incident = toIncidentSummary(row);
           return incident ? { id: incident.id, incident, row } : null;
-        }), { probeToEnd: Boolean(response.collection) });
+        }));
         const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
           if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
           const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);

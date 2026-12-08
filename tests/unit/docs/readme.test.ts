@@ -70,6 +70,12 @@ it('R2-17 documents the stats compatibility path in both changelogs', () => {
   expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
 });
 
+it('documents stats errors for incomplete populations or contradictory evidence and success for sparse fields', () => {
+  expect(TOOLS_DOC).toContain('Incomplete population scans or contradictory evidence for required metrics return an incomplete-result error');
+  expect(TOOLS_DOC).toContain('When both scans verify the ticket population, the default succeeds with sparse optional fields');
+  expect(TOOLS_DOC).not.toContain('If any required count cannot be established');
+});
+
 describe('README documentation contract', () => {
   describe('Profiles table', () => {
     for (const profile of Object.keys(PROFILE_TOOLS) as (keyof typeof PROFILE_TOOLS)[]) {

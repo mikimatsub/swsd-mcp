@@ -50,8 +50,7 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
         else if (query) params.query = query;
         const response = await ctx.client.get<unknown>('/users.json', params);
         const rows = requireListArray(response.body);
-        const observed = new PageWalk(input.page).observe(input.page, response, rows.map(toUserSummary),
-          { probeToEnd: Boolean(response.collection) });
+        const observed = new PageWalk(input.page).observe(input.page, response, rows.map(toUserSummary));
         const { items, pagination } = observed;
         if (email && (observed.incomplete || items.some(item => normalizedEmail(item.email) !== email))) {
           throw new InputError('SWSD did not honor the exact user email filter.');

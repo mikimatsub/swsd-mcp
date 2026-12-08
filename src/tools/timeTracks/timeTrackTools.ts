@@ -9,7 +9,7 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { fetchAndMap } from '../../swsd/list-helper.js';
 import { buildTimeTrackPayload, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
 import { registerSafeSubresourceDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
@@ -55,12 +55,12 @@ export function registerListTimeTracks(server: McpServer, ctx: ToolContext): voi
     },
     async ({ object_type, id, page, per_page }) => {
       try {
-        const { body, pagination } = await ctx.client.get<unknown>(
+        const { items: timeTracks, pagination } = await fetchAndMap(
+          ctx.client,
           collectionPath(object_type, id),
+          toTimeTrack,
           { page, per_page },
         );
-        const rows = requireListArray(body);
-        const timeTracks = rows.map(toTimeTrack).filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { time_tracks: timeTracks, pagination },
           `Returned ${String(timeTracks.length)} time entries for ${object_type} ${String(id)}.`,

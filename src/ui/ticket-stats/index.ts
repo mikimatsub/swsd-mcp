@@ -2,7 +2,7 @@ import { mountApp } from '../shared/host.js';
 import { el, clear } from '../shared/dom.js';
 import { renderError } from '../shared/error.js';
 import { barPercent, breakdownRows, countValue, formatHours, formatWindowDate } from './logic.js';
-import type { LegacyTicketStatsOutput, TicketStatsOutput } from '../../schemas/ticketStats.js';
+import type { LegacyTicketStatsOutput, TicketStatsMetricEvidence, TicketStatsOutput } from '../../schemas/ticketStats.js';
 
 export type Payload = LegacyTicketStatsOutput | TicketStatsOutput;
 const root = document.getElementById('root');
@@ -12,14 +12,14 @@ const rootEl = root;
 mountApp<Payload>({
   name: 'swsd-mcp/ticket-stats',
   version: '1.0.0',
-  onResult: (data) => renderPayload(rootEl, data),
+  onResult: (data, meta) => renderPayload(rootEl, data, meta),
   onError: ({ message }) => renderError(rootEl, message),
 }).catch((err: unknown) => {
   console.error('ticket-stats: failed to connect MCP App', err);
   renderError(rootEl, 'Unable to connect to the app host.');
 });
 
-export function renderPayload(target: HTMLElement, data: Payload | null | undefined): void {
+export function renderPayload(target: HTMLElement, data: Payload | null | undefined, meta?: Record<string, unknown>): void {
   clear(target);
   const total = countValue(data?.totals?.total);
   const coverage = data && 'scanned' in data ? data : undefined;
@@ -27,6 +27,7 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
   const scanned = coverage?.scanned;
   const breakdown = scanned ?? legacy;
   const observedOnly = legacy?.scan?.truncated === true;
+  const evidence = meta?.['swsd/ticketStatsMetricEvidence'] as TicketStatsMetricEvidence | undefined;
   const scannedTotal = countValue(scanned?.counts?.total ?? legacy?.totals?.total) ?? 0;
   const from = formatWindowDate(data?.window?.from);
   const to = formatWindowDate(data?.window?.to);
@@ -48,10 +49,13 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
   for (const [label, key, tone] of metrics) {
     const count = observedOnly ? null : countValue(data?.totals?.[key]);
     const observed = countValue(scanned?.counts?.[key] ?? legacy?.totals?.[key]);
+    const qualification = key === 'total' || key === 'created_in_window' ? undefined : evidence?.[key];
+    const note = count === null ? (observed === null ? undefined : numberFormat.format(observed) + ' observed')
+      : qualification === 'lower_bound' ? 'Lower bound' : qualification === 'recorded' ? 'Recorded' : undefined;
     tiles.appendChild(el('div', { class: 'kpi ' + tone }, [
       el('span', { class: 'kpi-label', title: label }, [label]),
       el('strong', { class: 'kpi-value' }, [count === null ? 'Unknown' : numberFormat.format(count)]),
-      ...(count === null && observed !== null ? [el('small', undefined, [numberFormat.format(observed) + ' observed'])] : []),
+      ...(note ? [el('small', undefined, [note])] : []),
     ]));
   }
   target.appendChild(tiles);

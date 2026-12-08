@@ -66,3 +66,11 @@ export const TicketStatsOutput = z.strictObject({
   }),
 });
 export type TicketStatsOutput = z.infer<typeof TicketStatsOutput>;
+
+/** Metric labels carried in MCP result metadata for the published default shape. */
+export interface TicketStatsMetricEvidence {
+  open?: 'lower_bound';
+  resolved_in_window?: 'recorded';
+  breached?: 'lower_bound';
+  unassigned?: 'lower_bound';
+}

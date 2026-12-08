@@ -135,8 +135,8 @@ export function makeFakeClient(): FakeClient {
     return {
       body: body as T,
       pagination: {
-        page: 1,
-        per_page: 25,
+        page: typeof params.page === 'number' ? params.page : 1,
+        per_page: typeof params.per_page === 'number' ? params.per_page : 25,
         total: undefined,
         has_more: false,
         next_page: undefined,

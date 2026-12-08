@@ -49,7 +49,7 @@ export async function readFilteredPage<T>(
     const raw = unwrapRecord(value, resource.key);
     const id = wireId(raw?.id);
     return raw && id ? { id, raw: { ...raw } } : null;
-  }), { probeToEnd: Boolean(response.collection) });
+  }));
   if (observed.incomplete) throw new InputError('SWSD returned an inconsistent page or unreadable records. Retry the request.');
   const items: T[] = [];
   for (const { raw, id } of observed.items) {

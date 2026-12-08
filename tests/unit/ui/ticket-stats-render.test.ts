@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { renderPayload as RenderPayloadFn } from '../../../src/ui/ticket-stats/index.js';
-import type { TicketStatsOutput } from '../../../src/schemas/ticketStats.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
+import { EnvSchema } from '../../../src/config/env.js';
+import { createSwsdClient } from '../../../src/swsd/client.js';
+import { registerTicketStats } from '../../../src/tools/incidents/ticketStats.js';
+import type { renderPayload as RenderPayloadFn, Payload } from '../../../src/ui/ticket-stats/index.js';
+import { LegacyTicketStatsOutput, type TicketStatsOutput } from '../../../src/schemas/ticketStats.js';
+import type { MountAppOptions } from '../../../src/ui/shared/host.js';
 import fixture from '../../../screenshots/fixtures/ticket-stats.json';
 import legacyFixture from '../../fixtures/ticket-stats-3.6.0.json';
 
@@ -17,8 +23,44 @@ beforeEach(async () => {
   vi.resetModules();
   ({ renderPayload } = await import('../../../src/ui/ticket-stats/index.js'));
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe('ticket stats widget rendering', () => {
+  it('renders the registered default result with per-metric qualifications and exact ticket counts', async () => {
+    const from = '2026-11-01';
+    const to = '2026-11-06';
+    vi.stubGlobal('fetch', async () => Response.json([{
+      id: 10, created_at: '2026-11-03T00:00:00Z', updated_at: '2026-11-04T00:00:00Z',
+    }], { headers: { 'x-total-count': '1', 'x-total-pages': '1' } }));
+    const env = EnvSchema.parse({ SWSD_BASE_URL: 'https://api.samanage.com/', SWSD_RETRY_MAX_ATTEMPTS: 0 });
+    const server = new McpServer({ name: 'widget-fixture', version: '0.0.0' });
+    const token = 'FIXTURE_TOKEN';
+    registerTicketStats(server, { env, profile: 'agent', client: createSwsdClient({ env, token }), enabledTools: [], token });
+    const client = new Client({ name: 'widget-fixture', version: '0.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      await client.listTools();
+      const result = await client.callTool({ name: 'swsd_ticket_stats', arguments: { from, to } });
+      expect(result.isError).toBeUndefined();
+      const options = host.mock.calls.at(-1)?.[0] as MountAppOptions<Payload>;
+      options.onResult(LegacyTicketStatsOutput.parse(result.structuredContent), result._meta as Record<string, unknown>);
+      const tiles = [...root.querySelectorAll('.kpi')];
+      expect(tiles.map(tile => tile.querySelector('strong')?.textContent)).toEqual(['1', '0', '1', '0', '0', '0']);
+      expect(tiles.map(tile => tile.querySelector('small')?.textContent)).toEqual([
+        undefined, 'Lower bound', undefined, 'Recorded', 'Lower bound', 'Lower bound',
+      ]);
+      expect(root.querySelector('.notice')).toBeNull();
+      options.onResult(legacyFixture);
+      expect(root.querySelector('.kpi small')?.textContent).toBe('120 observed');
+      expect(root.textContent).not.toContain('Lower bound');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('R2-1 renders a saved truncated 3.6.0 response as observations with all four breakdowns', () => {
     renderPayload(root, legacyFixture);
     expect(root.querySelector('.kpi-value')?.textContent).toBe('Unknown');

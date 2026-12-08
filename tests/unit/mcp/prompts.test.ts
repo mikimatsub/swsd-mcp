@@ -67,6 +67,8 @@ describe('built-in prompts', () => {
     );
     expect(t).toContain('"Synthetic Desk" group');
     expect(t).toContain('last 48 hours');
+    expect(t).toContain('swsd_list_groups using result_format="identity"');
+    expect(t).toContain('is_user=false');
     const s = text(await client.getPrompt({ name: 'swsd_sla_risk_review', arguments: { within_hours: '8' } }));
     expect(s).toContain('at_risk_within_hours=8');
   });
@@ -105,6 +107,7 @@ describe('built-in prompts', () => {
       try {
         const review = text(await client.getPrompt({ name: 'swsd_sla_risk_review', arguments: { group: 'Example team' } }));
         expect(review).toContain(profile === 'triage' ? 'scope.assigned_to_group' : 'swsd_list_groups');
+        if (profile === 'operations') expect(review).toContain('swsd_list_groups using result_format="identity"');
         expect(review).toContain('counts per risk level for the displayed rows');
         expect(review).toContain('assigned_to_group=the verified team ID');
       } finally {

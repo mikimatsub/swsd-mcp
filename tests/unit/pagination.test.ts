@@ -87,11 +87,10 @@ describe('extractPagination', () => {
     expect(p.next_page).toBe(3);
   });
 
-  it('returns has_more=false when bodyLength < per_page and no headers', () => {
+  it('returns a candidate continuation for a short nonempty page without headers', () => {
     const h = makeHeaders({});
     const p = extractPagination(h, 1, 25, 10);
-    expect(p.has_more).toBe(false);
-    expect(p.next_page).toBeUndefined();
+    expect(p).toMatchObject({ has_more: true, next_page: 2 });
   });
 
   it('returns has_more=true when full page returned without total', () => {
@@ -101,12 +100,9 @@ describe('extractPagination', () => {
     expect(p.next_page).toBe(2);
   });
 
-  it.each([
-    { total: '49', has_more: false, next_page: undefined },
-    { total: '50', has_more: true, next_page: 3 },
-  ])('compares a short page against the count and effective size (total=$total)', ({ total, has_more, next_page }) => {
+  it.each(['49', '50'])('retains a short-page continuation without the prior row count (total=%s)', total => {
     const h = makeHeaders({ 'X-Total-Count': total, 'X-Per-Page': '25' });
-    expect(extractPagination(h, 2, 100, 24)).toMatchObject({ has_more, next_page });
+    expect(extractPagination(h, 2, 100, 24)).toMatchObject({ has_more: true, next_page: 3 });
   });
 
   it('keeps a continuation on a full count-only page when earlier pages may be short', () => {
@@ -186,6 +182,9 @@ describe('PageWalk', () => {
     const link = '<?page=1>; rel="first", <?page=0>; rel="last"';
     const headers = new Headers({ 'x-total-count': '0', 'x-total-pages': '0', 'x-current-page': '1', 'x-per-page': '25', link });
     expect(extractPagination(headers, 1, 25, 0)).toMatchObject({ page: 1, total: 0, has_more: false });
+    headers.set('x-current-page', '2');
+    expect(extractPagination(headers, 2, 25, 0)).toMatchObject({ page: 2, total: 0, has_more: false });
+    headers.set('x-current-page', '1');
     expect(() => extractPagination(headers, 1, 25, 1)).toThrow(PaginationIntegrityError);
     headers.set('x-total-count', '1');
     headers.delete('x-per-page');
@@ -194,9 +193,9 @@ describe('PageWalk', () => {
 
   it('rejects a terminal deficit using the effective size and total retained by a partial-start walk', () => {
     const walk = new PageWalk(2);
-    expect(observe(walk, 2, [3], { 'x-total-count': '6', 'x-total-pages': '3', 'x-per-page': '2' }))
+    expect(observe(walk, 2, [3, 4], { 'x-total-count': '6', 'x-total-pages': '3', 'x-per-page': '2' }))
       .toMatchObject({ nextPage: 3, incomplete: false });
-    expect(observe(walk, 3, [5, 6])).toMatchObject({ incomplete: true, pagination: { total: undefined } });
+    expect(observe(walk, 3, [5])).toMatchObject({ incomplete: true, pagination: { total: undefined } });
   });
 
   it.each([
@@ -222,11 +221,12 @@ describe('PageWalk', () => {
     expect(observe(walk, 3, [23])).toMatchObject({ nextPage: undefined, complete: true, distinct: 3 });
   });
 
-  it('retains an effective size without a count until a short page arrives', () => {
+  it('retains an effective size without treating a short page as terminal', () => {
     const walk = new PageWalk();
     expect(observe(walk, 1, [21, 22], { 'X-Per-Page': '2' }).nextPage).toBe(2);
     expect(observe(walk, 2, [23, 24]).nextPage).toBe(3);
-    expect(observe(walk, 3, [25]).complete).toBe(true);
+    expect(observe(walk, 3, [25]).nextPage).toBe(4);
+    expect(observe(walk, 4, []).complete).toBe(true);
   });
 
   it.each([26, 27])('follows a capped page with an explicit next link and reconciles total %s', total => {
@@ -251,7 +251,8 @@ describe('PageWalk', () => {
     const walk = new PageWalk();
     expect(observe(walk, 1, Array.from({ length: 50 }, (_, i) => i + 1), { 'X-Per-Page': '50' }).nextPage).toBe(2);
     expect(observe(walk, 2, Array.from({ length: 25 }, (_, i) => i + 51)))
-      .toMatchObject({ distinct: 75, nextPage: undefined, complete: true, pagination: { per_page: 50 } });
+      .toMatchObject({ distinct: 75, nextPage: 3, complete: false, pagination: { per_page: 50 } });
+    expect(observe(walk, 3, [])).toMatchObject({ complete: true, distinct: 75 });
   });
 
   it.each([
@@ -281,8 +282,8 @@ describe('PageWalk', () => {
     expect(observe(walk, 3, [23])).toMatchObject({ distinct: 3, nextPage: undefined, incomplete: true });
   });
 
-  it.each([true, false])('honors a client-supplied has_more=%s before inferring from the count', has_more => {
-    const pagination = { page: 1, per_page: 1, total: has_more ? 1 : 2, has_more };
+  it.each([true, false])('honors a consistent client-supplied has_more=%s', has_more => {
+    const pagination = { page: 1, per_page: 1, total: has_more ? 2 : 1, has_more };
     expect(new PageWalk().observe(1, { pagination, headers: new Headers() }, [{ id: 21 }]).pagination)
       .toMatchObject({ has_more, next_page: has_more ? 2 : undefined });
   });
@@ -296,7 +297,8 @@ describe('PageWalk', () => {
 
   it.each([{ ids: [21] }, { ids: [21, 22, 23, 24] }])('enforces the row bounds of a restarted probe for $ids', ({ ids }) => {
     const walk = new PageWalk(1, { min: 2, max: 3 });
-    expect(observe(walk, 1, ids)).toMatchObject({ incomplete: true, complete: false });
+    const first = observe(walk, 1, ids);
+    expect(first.nextPage === undefined ? first : observe(walk, 2, [])).toMatchObject({ incomplete: true, complete: false });
   });
 
   it('does not accept an empty page that was explicitly linked from the previous page', () => {
@@ -314,9 +316,16 @@ describe('PageWalk', () => {
     const walk = new PageWalk(2);
     expect(observe(walk, 2, [24, 25], { 'X-Total-Count': '7', 'X-Per-Page': '3' })).toMatchObject({ nextPage: 3 });
     expect(observe(walk, 3, [26])).toMatchObject({ nextPage: 4 });
-    expect(observe(walk, 4, [27])).toMatchObject({
+    expect(observe(walk, 4, [27]).nextPage).toBe(5);
+    expect(observe(walk, 5, [])).toMatchObject({
       nextPage: undefined, complete: false, incomplete: false, pagination: { has_more: false, total: 7 },
     });
+  });
+
+  it('rejects continuation when a retained count leaves no room for a promised page', () => {
+    const walk = new PageWalk();
+    expect(observe(walk, 1, [1], { 'x-total-count': '2' }).nextPage).toBe(2);
+    expect(observe(walk, 2, [2], { Link: '<?page=3>; rel="next"' })).toMatchObject({ incomplete: true, nextPage: undefined });
   });
 
   it.each(['1', '51'])('withholds a total of %s when it cannot fit in two pages of up to 25', total => {

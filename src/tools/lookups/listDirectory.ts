@@ -35,7 +35,7 @@ export async function resolveTeamByName(client: SwsdClient, name: string) {
 
 export async function listDirectory<T extends { id: number; name: string }>(
   client: SwsdClient, path: string, map: (row: unknown) => T | null, input: ListLookupInput,
-  options: { nativeName?: boolean; matches?: (item: T) => boolean } = {},
+  options: { nativeName?: boolean; shortUnpaged?: boolean; matches?: (item: T) => boolean } = {},
 ) {
   const query = input.query?.trim().toLowerCase();
   const native = options.nativeName && input.query ? { name: input.query } : {};
@@ -51,9 +51,14 @@ export async function listDirectory<T extends { id: number; name: string }>(
   };
   const size = matches ? SCAN_SIZE : input.per_page;
   const requested = !matches ? await read(input.page, size) : undefined;
+  // With only a count, an empty later page might be the upstream tail after
+  // page one returned the entire collection. Reconstruct the caller's offset.
   if (requested && hasPaginationHeaders(requested.response.headers) && requested.rows.length <= requested.response.pagination.per_page &&
-    (hasPageBounds(requested.response.headers) || requested.rows.length !== requested.response.pagination.total)) {
-    const observed = new PageWalk(input.page).observe(input.page, requested.response, requested.rows, { probeToEnd: true });
+    (requested.response.headers.has('x-total-pages') || requested.response.headers.has('link') ||
+      requested.response.pagination.total === 0 ||
+      (requested.rows.length > 0 && hasPageBounds(requested.response.headers)) ||
+      (requested.rows.length > 0 && requested.rows.length !== requested.response.pagination.total))) {
+    const observed = new PageWalk(input.page).observe(input.page, requested.response, requested.rows);
     if (observed.incomplete) throw new InputError(inconsistent);
     return { items: observed.items, pagination: observed.pagination };
   }
@@ -105,10 +110,10 @@ export async function listDirectory<T extends { id: number; name: string }>(
       verifyPrefetched(page, firstUnbounded.length);
       return slice(true);
     }
-    // The first short headerless directory page is the complete collection.
-    // Once paging is observed, a short tail still uses the same upstream size.
+    // The roles endpoint has an observed short unpaged shape. Other directory
+    // reads verify a short page with the same probe used for oversized pages.
     const laterRows = input.page > 1 && requested?.rows.length;
-    const shortFirst = page === 1 && headerless && rows.length < size &&
+    const shortFirst = options.shortUnpaged && page === 1 && headerless && rows.length < size &&
       (!requested || input.page === 1 || (rows.every(row => row !== null) && repeatsPage(rows, requested.rows)));
     const observed = walk.observe(page, response, rows, { probeToEnd: !shortFirst });
     if (matches && (observed.distinct > ROW_LIMIT || (observed.advertisedTotal ?? 0) > ROW_LIMIT)) throw rowLimit();

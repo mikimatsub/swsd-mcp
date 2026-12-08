@@ -66,7 +66,7 @@ async function findUser(client: SwsdClient, email: string) {
         throw new InputError('SWSD returned an invalid user during the assignee lookup.');
       }
       return { user, address, id };
-    }), { probeToEnd: Boolean(response.collection) });
+    }));
     for (const { user, address } of observed.items) {
       if (address !== email) continue;
       if (match) {

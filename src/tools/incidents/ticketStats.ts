@@ -2,7 +2,7 @@ import { assignmentParams, requireAssignmentScope } from '../../utils/incidentSc
 import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { LegacyTicketStatsOutput, TicketStatsInput, TicketStatsOutput } from '../../schemas/ticketStats.js';
+import { LegacyTicketStatsOutput, TicketStatsInput, TicketStatsOutput, type TicketStatsMetricEvidence } from '../../schemas/ticketStats.js';
 import {
   compareIncidentTimestamps, formatIncidentTimestamp, parseIncidentTimestamp, type IncidentTimestamp,
 } from '../../utils/incidentTimestamp.js';
@@ -55,16 +55,16 @@ function earlierThan(left: IncidentTimestamp | undefined, right: IncidentTimesta
 
 function slaEvidence(raw: Record<string, unknown>, detail: IncidentDetail, now: IncidentTimestamp) {
   const deadline = parseIncidentTimestamp(raw.due_at);
-  const hasDeadlineEvidence = deadline !== undefined || raw.due_at === null || raw.due_at === '';
-  const violation = detail.sla_violations?.some(row => Boolean(row.name?.trim() || row.violation_type?.trim())) === true;
-  const missing = !hasDeadlineEvidence || (!violation && (!Array.isArray(raw.sla_violations) || raw.sla_violations.length > 0));
-  const overdue = deadline !== undefined && compareIncidentTimestamps(deadline, now) < 0;
-  return { breached: overdue || violation ? true : missing ? undefined : false, missing };
+  const overdue = deadline ? compareIncidentTimestamps(deadline, now) < 0
+    : raw.due_at === null || raw.due_at === '' ? false : undefined;
+  const violation = detail.sla_violations?.some(row => Boolean(row.name?.trim() || row.violation_type?.trim()))
+    ? true : Array.isArray(raw.sla_violations) && raw.sla_violations.length === 0 ? false : undefined;
+  return { overdue, violation, breached: overdue || violation ? true : overdue === false && violation === false ? false : undefined };
 }
 
-function consensus<T>(values: readonly T[]): T | undefined {
-  const first = values[0];
-  return values.every(value => value === first) ? first : undefined;
+function consensus<T>(values: readonly (T | undefined)[]) {
+  const readable = new Set(values.filter(value => value !== undefined));
+  return { value: readable.size === 1 ? readable.values().next().value : undefined, conflict: readable.size > 1 };
 }
 
 const negotiatedOutput = z.union([LegacyTicketStatsOutput, TicketStatsOutput]);
@@ -145,7 +145,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           const detail = toIncidentDetail(raw);
           return raw && id && detail ? { id, detail, sla: slaEvidence(raw, detail, scanTime) } : null;
         });
-        const observed = current.walk.observe(current.page, response, details, { probeToEnd: Boolean(response.collection) });
+        const observed = current.walk.observe(current.page, response, details);
         coverage.upstream_candidates = observed.pagination.total ?? null;
         // Reconcile the newest valid projection independently of scan completeness.
         for (const projection of details) {
@@ -198,16 +198,12 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           const assigned = individualAssignment(detail.assignee);
           const state = summary.state?.trim() || undefined;
           const open = state === undefined ? undefined : !['resolved', 'closed'].includes(state.toLowerCase());
-          const duration = inWindow(resolved) && created && compareIncidentTimestamps(resolved, created) >= 0
-            ? ((resolved.secondMs - created.secondMs) / 1_000 +
-              Number('0.' + resolved.fraction) - Number('0.' + created.fraction)) / 3_600 : null;
           return {
-            created: created && inWindow(created), resolved: resolved && inWindow(resolved), duration, open, state, assigned,
-            breached: open === false ? false : open === true ? sla.breached : undefined,
-            missingSla: open === true && sla.missing,
-            priority: summary.priority?.trim() || 'Unknown',
+            created: created && inWindow(created), createdAt: created && formatIncidentTimestamp(created),
+            resolvedAt: resolved && formatIncidentTimestamp(resolved), open, state, assigned, ...sla,
+            priority: summary.priority?.trim() || undefined,
             email: assigned ? summary.assignee_email?.trim().toLowerCase() : undefined,
-            category: summary.category?.trim() || 'Uncategorized',
+            category: summary.category?.trim() || undefined,
           };
         });
         for (const stream of [createdStream, updatedStream]) {
@@ -222,39 +218,53 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           undecidableMembership ||= !updated || observations.some(row => row.created === undefined);
           continue;
         }
-        const agreed = <K extends keyof typeof observations[number]>(key: K) => consensus(observations.map(row => row[key]));
-        const first = observations[0]!;
-        if (observations.some(row => Object.keys(first).some(key =>
-          row[key as keyof typeof first] !== first[key as keyof typeof first]))) conflictingProjections++;
-        conflictingMetrics ||= (['state', 'assigned', 'resolved', 'breached', 'duration'] as const).some(key =>
-          new Set(observations.map(row => row[key]).filter(value => value !== undefined && value !== null)).size > 1);
+        let projectionConflict = false;
+        const agreed = <K extends keyof typeof observations[number]>(key: K, required = false) => {
+          const evidence = consensus(observations.map(row => row[key]));
+          projectionConflict ||= evidence.conflict;
+          conflictingMetrics ||= required && evidence.conflict;
+          return evidence;
+        };
         counts.total++;
-        const open = agreed('open');
+        const state = agreed('state', true).value;
+        const open = agreed('open').value;
         if (open === undefined) missingState++;
         if (open) counts.open++;
-        if (observations.some(row => row.missingSla) || (open === true && agreed('breached') === undefined)) missingSlaData++;
-        const breached = agreed('breached');
+        let breached: boolean | undefined = open === false ? false : undefined;
+        if (open === true) {
+          const overdue = agreed('overdue').value;
+          const violation = agreed('violation').value;
+          const evidence = agreed('breached', true);
+          if (overdue === undefined || violation === undefined || evidence.conflict) missingSlaData++;
+          if (!evidence.conflict) breached = evidence.value ?? (overdue === false && violation === false ? false : undefined);
+        }
         if (breached) counts.breached++;
         unresolvedBreachStatus ||= breached === undefined;
         if (createdInWindow) counts.created_in_window++;
-        const assigned = agreed('assigned');
+        const assigned = agreed('assigned', true).value;
         if (assigned === false) counts.unassigned++;
         if (assigned === undefined) missingAssignee++;
         // resolved_at is documented by SolarWinds' Power BI connector field
         // reference (2026-11-04); it is optional on REST list rows. Missing
         // timestamps stay missing; updated_at is never a resolution proxy.
         // https://documentation.solarwinds.com/en/success_center/swsd/content/completeguidetoswsd/powerbi.htm
-        const resolved = agreed('resolved');
+        const resolved = parseIncidentTimestamp(agreed('resolvedAt', true).value);
         if (resolved === undefined) missingResolvedAt++;
-        if (resolved) counts.resolved_in_window++;
-        const duration = agreed('duration');
-        if (typeof duration === 'number') resolutionHours.push(duration);
-        else if (resolved) missingDuration = true;
-        increment(states, agreed('state') ?? 'Unknown');
-        increment(priorities, agreed('priority') ?? 'Unknown');
-        const email = agreed('email');
+        if (inWindow(resolved)) {
+          counts.resolved_in_window++;
+          const created = parseIncidentTimestamp(agreed('createdAt', true).value);
+          if (created && compareIncidentTimestamps(resolved, created) >= 0) {
+            resolutionHours.push(((resolved.secondMs - created.secondMs) / 1_000 +
+              Number('0.' + resolved.fraction) - Number('0.' + created.fraction)) / 3_600);
+          } else missingDuration = true;
+        }
+        increment(states, state ?? 'Unknown');
+        increment(priorities, agreed('priority').value ?? 'Unknown');
+        const email = agreed('email').value;
         if (email && assigned) increment(assignees, email);
-        increment(categories, agreed('category') ?? 'Unknown');
+        const category = agreed('category');
+        increment(categories, category.value ?? (category.conflict ? 'Unknown' : 'Uncategorized'));
+        if (projectionConflict) conflictingProjections++;
       }
       for (const { coverage } of inconsistentStreams) {
         coverage.complete = false;
@@ -312,12 +322,19 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         by_assignee: result.scanned.by_assignee, by_category: result.scanned.by_category,
         median_resolution_hours: missingDuration ? null : median,
       });
+      const evidence: TicketStatsMetricEvidence = {
+        ...(missingState ? { open: 'lower_bound' } : {}),
+        ...(missingAssignee ? { unassigned: 'lower_bound' } : {}),
+        ...(unresolvedBreachStatus ? { breached: 'lower_bound' } : {}),
+        ...(missingResolvedAt ? { resolved_in_window: 'recorded' } : {}),
+      };
       return structuredResult(legacy, summary +
         (missingState ? ' The open count is a lower bound because some states were unreadable or absent.' : '') +
         (missingAssignee ? ' The unassigned count is a lower bound because some assignee data was unreadable or absent.' : '') +
         (unresolvedBreachStatus ? ' The breach count is a lower bound because some SLA data was unreadable or absent.' : '') +
         (missingResolvedAt ? ' The resolution count and median use recorded resolution timestamps only.' : '') +
-        (missingDuration ? ' The median is unavailable because a recorded resolution has no verified duration.' : ''));
+        (missingDuration ? ' The median is unavailable because a recorded resolution has no verified duration.' : ''),
+      Object.keys(evidence).length > 0 ? { 'swsd/ticketStatsMetricEvidence': evidence } : undefined);
     } catch (err) {
       return mapSwsdError(err);
     }
