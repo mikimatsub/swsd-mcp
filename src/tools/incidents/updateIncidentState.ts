@@ -3,12 +3,10 @@ import { UpdateIncidentStateInput } from '../../schemas/incident.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import {
-  buildIncidentWritePayload,
-  toIncidentDetail,
-} from '../../swsd/mappers/incident.js';
+import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { verifyIncidentWrite } from './incidentMutation.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateIncidentState(server: McpServer, ctx: ToolContext): void {
@@ -37,9 +35,9 @@ export function registerUpdateIncidentState(server: McpServer, ctx: ToolContext)
         });
         if (gated) return gated;
         const { body } = await ctx.client.put<unknown>(path, payload);
-        const incident = toIncidentDetail(body);
+        const incident = await verifyIncidentWrite(ctx, resolvedId, body, detail => detail.state === state);
         if (!incident) {
-          return toolError('Could not parse state-transition response from SWSD.');
+          return toolError('SWSD acknowledged the incident update, but the requested state could not be verified.');
         }
         return structuredResult(
           { incident },

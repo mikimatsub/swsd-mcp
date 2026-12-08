@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add guarded attachment deletion in Operations and Full. Incident deletion
+  previews attached files and can delete them first with `delete_attachments: true`.
 - Opt in to ticket stats coverage with `result_format: "coverage"` for
   per-query scan details, observed breakdowns and nullable exact totals.
 - Opt in to group identity details with `result_format: "identity"` on group
@@ -28,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recognize bodyless SWSD write acknowledgments and read back updated records
+  where an identity is available. Verify task completion and time-track edits
+  from stored values.
+- Page incident sub-tasks by returned rows and use task detail to verify
+  deletion. Add an optional completion timestamp to task lists.
+- Report the stored task due date and warn when SWSD changes a requested
+  instant. Accept date-only values for both task creation and updates.
 - Restore personal assignee lookups for incidents, queues, SLA risk, and
   tasks when SWSD returns users pagination links or user-shaped group details.
 - Paginate unpaged category lists without repeating entries, and search larger

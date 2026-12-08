@@ -161,7 +161,7 @@ Claude Desktop and Cursor use this JSON shape. Add the `swsd` entry inside the `
 Replace `your-jwt-here` with the token from the previous step. **EU tenants** use `https://apieu.samanage.com` instead.
 
 :::tip[Customize behavior]
-Any variable from the [Configuration](/configuration/) page goes into this same `env` block. The most common one to add is `SWSD_PROFILE` to switch from the default `agent` profile (54 tools) to `triage` (23), `knowledge` (17), `operations` (148), or `custom` (your selection):
+Any variable from the [Configuration](/configuration/) page goes into this same `env` block. The most common one to add is `SWSD_PROFILE` to switch from the default `agent` profile (54 tools) to `triage` (23), `knowledge` (17), `operations` (149), or `custom` (your selection):
 
 ```json
 "env": {

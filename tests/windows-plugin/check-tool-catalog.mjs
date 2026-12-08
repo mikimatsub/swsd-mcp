@@ -12,7 +12,8 @@ const load = file => import(pathToFileURL(join(runtime, file)).href);
 const [{ createMcpServer }, { registerTools }, { PROFILE_TOOLS }, { parseEnv }] = await Promise.all([
   load('mcp/server.js'), load('config/toolRegistry.js'), load('config/profiles.js'), load('config/env.js'),
 ]);
-const catalog = JSON.parse(await readFile(new URL('../../plugins/swsd/assets/tool-catalog.json', import.meta.url), 'utf8'));
+const allTools = JSON.parse(await readFile(new URL('../../plugins/swsd/assets/tool-catalog.json', import.meta.url), 'utf8'));
+const catalog = candidate ? allTools : allTools.filter(tool => !tool.unreleased);
 const bannedShort = /authenticated user|numeric ID|structured filters|pagination|\[from, to\)|scanned tickets created OR|DESTRUCTIVE\s*—|Service Desk/i;
 const token = randomBytes(32).toString('hex');
 const completeProfile = Object.hasOwn(PROFILE_TOOLS, 'full') ? 'full' : 'operations';
@@ -23,7 +24,9 @@ try {
   registerTools(server, { env, client, token, profile: env.SWSD_PROFILE, enabledTools: [] });
   // Same inspected SDK registry used by tests/unit/toolAnnotations.test.ts.
   const registered = server._registeredTools;
-  assert.equal(new Set(catalog.map(t => t.name)).size, catalog.length, 'Duplicate catalog IDs');
+  assert.equal(new Set(allTools.map(t => t.name)).size, allTools.length, 'Duplicate catalog IDs');
+  assert.deepEqual(allTools.filter(tool => tool.unreleased).map(tool => tool.name), ['swsd_delete_attachment']);
+  assert.equal(Object.hasOwn(registered, 'swsd_delete_attachment'), candidate);
   assert.deepEqual(catalog.map(t => t.name).sort(), Object.keys(registered).sort(), 'Catalog tool IDs drifted');
   for (const tool of catalog) {
     const actual = registered[tool.name];

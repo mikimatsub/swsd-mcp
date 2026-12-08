@@ -10,6 +10,7 @@ import {
 } from '../../swsd/mappers/solution.js';
 import { resolveSolutionRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateSolution(server: McpServer, ctx: ToolContext): void {
@@ -44,12 +45,12 @@ export function registerUpdateSolution(server: McpServer, ctx: ToolContext): voi
           action: `update solution ${String(resolvedId)}`,
         });
         if (gated) return gated;
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const solution = toSolutionDetail(body);
-        if (!solution) {
-          return toolError('Could not parse updated-solution response from SWSD.');
-        }
         const changed = Object.keys(payload.solution);
+        const response = await ctx.client.put(path, payload);
+        const solution = await mutationRecord(response, 'solution', toSolutionDetail,
+          { client: ctx.client, path, id: resolvedId });
+        if (!solution) return unresolvedWrite(response, 'updated-solution', 'Solution update accepted',
+          { solution_id: resolvedId, changed_fields: changed });
         return structuredResult(
           { solution, changed_fields: changed },
           `Updated solution ${String(resolvedId)} (${changed.join(', ')}).`,

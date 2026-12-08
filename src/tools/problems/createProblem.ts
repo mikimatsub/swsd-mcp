@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateProblemInput } from '../../schemas/problem.js';
 import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import {
   buildProblemWritePayload,
@@ -36,11 +36,9 @@ export function registerCreateProblem(server: McpServer, ctx: ToolContext): void
           action: 'create problem',
         });
         if (gated) return gated;
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const problem = toProblemDetail(body);
-        if (!problem) {
-          return toolError('Could not parse created-problem response from SWSD.');
-        }
+        const response = await ctx.client.post(path, payload);
+        const problem = await mutationRecord(response, 'problem', toProblemDetail);
+        if (!problem) return unresolvedWrite(response, 'created-problem', 'Problem creation accepted');
         const name = typeof problem.name === 'string' ? problem.name : '(no name)';
         return structuredResult(
           { problem },

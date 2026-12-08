@@ -16,7 +16,7 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { unwrapRecord } from '../../swsd/recordShape.js';
+import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { fetchAndMap } from '../../swsd/list-helper.js';
 import {
   buildLifecycleWritePayload,
@@ -25,6 +25,7 @@ import {
   type LifecycleWriteFields,
 } from '../../swsd/mappers/record.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const PersonOutput = z
@@ -565,9 +566,9 @@ function registerCreateTool(
           action: `create ${cfg.labelSingular}`,
         });
         if (gated) return gated;
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const record = toGenericRecordDetail(body);
-        if (!record) return toolError(`Could not parse created-${cfg.root} response from SWSD.`);
+        const response = await ctx.client.post(path, payload);
+        const record = await mutationRecord(response, cfg.root, toGenericRecordDetail);
+        if (!record) return unresolvedWrite(response, `created-${cfg.root}`, `${cfg.labelSingular} creation accepted`);
         const name = typeof record.name === 'string' ? `: ${record.name}` : '';
         return structuredResult({ [cfg.root]: record }, `Created ${cfg.labelSingular} ${String(record.id)}${name}`);
       } catch (err) {
@@ -605,9 +606,9 @@ function registerUpdateTool(
           action: `update ${cfg.labelSingular} ${String(id)}`,
         });
         if (gated) return gated;
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const record = toGenericRecordDetail(body);
-        if (!record) return toolError(`Could not parse updated-${cfg.root} response from SWSD.`);
+        const response = await ctx.client.put(path, payload);
+        const record = await mutationRecord(response, cfg.root, toGenericRecordDetail, { client: ctx.client, path, id });
+        if (!record) return unresolvedWrite(response, `updated-${cfg.root}`, `${cfg.labelSingular} update accepted`, { id });
         const name = typeof record.name === 'string' ? `: ${record.name}` : '';
         return structuredResult({ [cfg.root]: record }, `Updated ${cfg.labelSingular} ${String(record.id)}${name}`);
       } catch (err) {
@@ -672,15 +673,14 @@ function registerRecordWrite(
           action: `${action} ${cfg.labelSingular}${update ? ` ${String(input.id)}` : ''}`,
         });
         if (gated) return gated;
-        const { body } = update
-          ? await ctx.client.put<unknown>(path, payload)
-          : await ctx.client.post<unknown>(path, payload);
-        const raw = body && typeof body === 'object' && write.root in body
-          ? (body as Record<string, unknown>)[write.root]
-          : body;
-        const record = toGenericRecordDetail(raw);
+        const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
+        const id = update ? wireId(input.id) : undefined;
+        const record = await mutationRecord(response, write.root, toGenericRecordDetail,
+          id === undefined ? undefined : { client: ctx.client, path, id });
         if (!record) {
-          return toolError(`Could not parse ${update ? 'updated' : 'created'}-${write.root} response from SWSD.`);
+          return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${write.root}`,
+            `${cfg.labelSingular} ${update ? 'update' : 'creation'} accepted`,
+            update ? { id, changed_fields: changed } : {});
         }
         const name = typeof record.name === 'string' ? `: ${record.name}` : '';
         return structuredResult(

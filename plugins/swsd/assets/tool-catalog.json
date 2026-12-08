@@ -549,6 +549,25 @@
     "example": "Create vendor in SWSD"
   },
   {
+    "name": "swsd_delete_attachment",
+    "description": "DESTRUCTIVE — delete an attachment from a SWSD record. Provide object_type, the internal parent id and attachment_id. First preview the attachment, then ask the user to confirm and call again with confirm:true and confirm_id set to the attachment ID. Both calls verify that the attachment belongs to the parent. Dry-run mode previews and disabled mode blocks.",
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true,
+      "idempotentHint": true
+    },
+    "profiles": [
+      "operations"
+    ],
+    "unreleased": true,
+    "area": "Attachments",
+    "friendly": "Delete attachment",
+    "short": "Permanently delete this attachment after preview",
+    "kind": "delete",
+    "example": "Preview deleting attachment 42 from this incident"
+  },
+  {
     "name": "swsd_delete_catalog_item",
     "description": "DESTRUCTIVE — delete an SWSD catalog item. Requires the internal record id. First call without confirmation to preview the record. Ask the user to confirm, then re-call with confirm:true and confirm_id equal to the previewed internal id. Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests.",
     "annotations": {

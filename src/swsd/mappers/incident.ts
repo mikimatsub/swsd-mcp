@@ -3,8 +3,9 @@ import type {
   IncidentDetail,
 } from '../types.js';
 import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
-import { wireId } from '../recordShape.js';
+import { unwrapRecord, wireId } from '../recordShape.js';
 import { readSlaViolations } from './slaRisk.js';
+import { taskCompletion } from './task.js';
 
 /**
  * Project a raw SWSD incident into a compact summary.
@@ -70,6 +71,14 @@ export function toIncidentDetail(raw: unknown): IncidentDetail | null {
 
   detail.sla_violations = Array.isArray(raw.sla_violations)
     ? readSlaViolations(raw.sla_violations) : undefined;
+
+  if (Array.isArray(raw.tasks)) detail.tasks = (raw.tasks as unknown[]).map(value => {
+    const task = unwrapRecord(value, 'task');
+    const completed = task && taskCompletion(task);
+    if (completed === undefined) return value;
+    if (!isPlainObject(value)) return value;
+    return Object.hasOwn(value, 'task') ? { ...value, task: { ...task, completed } } : { ...value, completed };
+  });
 
   return detail;
 }

@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateRecordTaskInput } from '../../schemas/recordCommentsTasks.js';
 import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
 import { checkWriteMode } from '../shared/writeMode.js';
@@ -34,11 +34,9 @@ export function registerCreateRecordTask(server: McpServer, ctx: ToolContext): v
           action: `create task on ${record_type} record ${String(record_id)}`,
         });
         if (gated) return gated;
-        const { body: respBody } = await ctx.client.post<unknown>(path, payload);
-        const task = toTask(respBody);
-        if (!task) {
-          return toolError('Could not parse created-task response from SWSD.');
-        }
+        const response = await ctx.client.post(path, payload);
+        const task = await mutationRecord(response, 'task', toTask);
+        if (!task) return unresolvedWrite(response, 'created-task', 'Task creation accepted', { record_type, record_id });
         return structuredResult(
           { task },
           `Created task ${String(task.id)} on ${record_type} record ${String(record_id)}: ${task.name || '(no name)'}`,

@@ -21,6 +21,10 @@ export function pageContinuation(next: number | undefined, limited = false) {
   return { has_more: next !== undefined, next_page: next };
 }
 
+export function bodyPagination(page: number, per_page: number, length: number): PaginationMeta {
+  return { page, per_page, ...pageContinuation(length >= per_page ? page + 1 : undefined) };
+}
+
 /** Keep upstream counts separate from matches after local filtering. */
 export function withTotalScope(
   pagination: PaginationMeta,

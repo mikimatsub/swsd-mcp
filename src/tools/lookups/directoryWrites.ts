@@ -30,7 +30,8 @@ import {
 } from '../../swsd/mappers/lookup.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { groupRecord } from '../../swsd/recordShape.js';
+import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { groupRecord, wireId } from '../../swsd/recordShape.js';
 
 interface DirectoryConfig {
   kind: string;
@@ -114,18 +115,29 @@ function registerDirectoryWrite(
             return toolError('Could not verify the requested SWSD team. No PUT request was sent.');
           }
         }
-        const { body } = update
-          ? await ctx.client.put<unknown>(path, payload)
-          : await ctx.client.post<unknown>(path, payload);
+        const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
+        const targetId = update ? wireId(input.id) : undefined;
+        const target = targetId === undefined ? undefined : { client: ctx.client, path, id: targetId };
+        const { body } = response;
         let resultBody = body;
         if (cfg.kind === 'group') {
-          const group = groupRecord(body);
-          const id = update ? input.id : group?.id;
-          const verificationError = (reason: string) => toolError(
+          let group = groupRecord(body);
+          const verificationError = (reason: string, id = targetId ?? group?.id) => toolError(
             `SWSD acknowledged the group ${update ? 'update' : 'creation'}${id === undefined ? '' : ` for group ID ${id}`}. ${reason}`,
             id === undefined ? 'Find the group in the directory before repeating the write.'
               : `Retry verification only with swsd_get_group {"id":${id},"result_format":"identity"}. Verify that group.id is ${id} and group.is_user is false.`,
           );
+          if (!group) {
+            if (!isWriteAcknowledgement(response)) return verificationError('The write response did not verify the team identity.');
+            const team = await mutationRecord(response, 'group', raw => {
+              const verified = groupRecord(raw);
+              return verified?.isUser === false ? verified : null;
+            }, target);
+            if (!team) return unresolvedWrite(response, update ? 'updated-group' : 'created-group',
+              `Group ${action} accepted`, update ? { group_id: input.id } : {});
+            group = team;
+            resultBody = team.raw;
+          }
           if (group && group.isUser === undefined && (!update || group.id === input.id)) {
             try {
               const detail = await ctx.client.get(`/groups/${group.id}.json`, undefined, undefined, { detail: true });
@@ -143,9 +155,10 @@ function registerDirectoryWrite(
             return verificationError('The write response did not verify the team identity.');
           }
         }
-        const record = cfg.map(cfg.kind === 'group' ? resultBody : unwrap(resultBody, cfg.kind));
+        const record = cfg.kind === 'group' ? cfg.map(resultBody) :
+          await mutationRecord(response, cfg.kind, cfg.map, target);
         if (!record) {
-          return toolError(`Could not parse ${update ? 'updated' : 'created'}-${cfg.kind} response from SWSD.`);
+          return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.kind}`, `${cfg.kind} ${action} accepted`);
         }
         return structuredResult(
           { [cfg.kind]: record, ...(update ? { changed_fields: changed } : {}) },
@@ -244,10 +257,12 @@ export function registerAddGroupMember(server: McpServer, ctx: ToolContext): voi
         });
         if (gated) return gated;
         // The membership API takes query parameters and no request body.
-        const { body } = await ctx.client.rawRequest(path, { method: 'POST', query });
-        const id = membershipId(body);
+        const response = await ctx.client.rawRequest(path, { method: 'POST', query });
+        const id = membershipId(response.body);
         if (id === null) {
-          return toolError('Could not parse created-membership id from SWSD. Verify group membership before retrying.');
+          return isWriteAcknowledgement(response)
+            ? acknowledgedWrite(response.status, 'Group membership creation accepted', { group_id: input.group_id, user_id: input.user_id })
+            : toolError('Could not parse created-membership id from SWSD. Verify group membership before retrying.');
         }
         return structuredResult(
           { membership_id: id, group_id: input.group_id, user_id: input.user_id },

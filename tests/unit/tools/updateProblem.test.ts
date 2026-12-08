@@ -155,12 +155,13 @@ describe('swsd_update_problem', () => {
     expect(put).toHaveBeenCalledExactlyOnceWith(PATH, { problem: { state: 'Resolved' } });
   });
 
-  it('rejects an unparseable update response', async () => {
+  it('acknowledges an empty update response without repeating the write', async () => {
     const { client, invoke } = setup();
     client.setPutResponse(null);
     const result = await invoke({ id: ID, name: 'Synthetic replacement' });
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain('Could not parse updated-problem response');
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, warning: expect.stringContaining('before repeating') });
+    expect(client.calls.map(call => call.type)).toEqual(['put', 'get']);
   });
 
   it.each(['live', 'dry-run', 'disabled'] as const)(

@@ -203,3 +203,23 @@ with redacted fixtures. No live-tenant calls were made.
   active catalog byte for byte. The command with `dist` produced seven
   candidate description changes. The tracked catalog and version files were
   unchanged.
+
+## Round 8 (live writes)
+
+| Finding | Change and regression evidence |
+| --- | --- |
+| W1 | A shared mutation response reader accepts bare records and named envelopes. JSON `"ok"`, an empty body and HTTP 204 are acknowledgments. Known IDs support detail or collection read-back. Acknowledgments without a verified record tell callers to check SWSD before repeating the write. Registered replays cover task detail and list fallback, unavailable read-back, sibling updates, assignments, state changes, custom fields and creates. |
+| W2 | Task projections use the boolean completion flag, then the state, then `completed_at`. List callers can opt into `include_completed_at` because the published default item schemas are closed. Inline incident tasks expose derived completion. Completion writes send `is_complete` and verify stored completion. Replays cover completion and reopening, a silent no-op, reader precedence and the published default list. The widget suite covers the existing incident views, which have no task completion reader. |
+| W3 | Time-track updates read the stored item after PUT and verify the requested name and minutes. The existing `minutes_parsed` field and the additive `minutes` field expose the stored value. Replays cover HTTP 204 and bare detail across incidents, problems, changes and releases, plus a documented envelope with a nonmatching result. |
+| W4 | Incident task lists bypass header-based pagination and use body length, with the usual page-limit signal. Task deletion verifies the item by its nested detail endpoint. Replays cover nonempty `0/0` pages, a full page followed by a short page, an empty page, the page limit, the single-task preview/confirm path and the preserved time-track contradiction guard. |
+| W5 | Task creation and update send `due_at` unchanged and read the task back. Replays cover the captured twelve-hour shift, date-only noon and equivalent instants in different offsets. The result displays the stored value and recommends a date-only input when timing differs. |
+| W6 | Attachment preview and confirmation verify membership through the parent’s long detail response. Incident preview reports the attachment count and retention behavior. An opted-in confirmation deletes attachments first and returns their individual results. A child deletion failure retains the incident. Replays cover unsafe confirmations, write modes, the always-204 standalone GET, and bulk deletion order and partial failure. The Windows catalog checks both the pinned 148-tool runtime and the 149-tool candidate. |
+
+The wire inputs came from `.research/live/LIVE-WRITE-EVIDENCE.md`. Registered tests replay sanitized payloads locally. The published 3.6.0 input and output snapshots are unchanged. No live-tenant calls were made.
+
+### Round 8 verification
+
+- Build, typecheck, lint and all 3,304 tests across 115 files passed, including widgets and the unchanged published 3.6.0 schema snapshots. The full run used the restored published runtime recipe.
+- Eight STDIO and HTTP protocol checks passed. A separate offline STDIO call validated the default incident task output against the published schema and exercised opt-in completion timestamps and disabled attachment deletion.
+- The docs build generated 12 pages and passed its three prebuild checks. The two changelog copies are byte-identical and pass Keep a Changelog 1.1.0 validation.
+- The packed candidate passed the Windows companion suite. Its Operations and Full launchers exposed 149 tools. The restored published runtime passed catalog regeneration and six STDIO profile checks with 148 Operations tools. DPI layout and awareness passed. The optional foreground-window presentation probe warned.

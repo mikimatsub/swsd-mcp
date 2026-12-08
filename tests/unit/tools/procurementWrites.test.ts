@@ -179,19 +179,25 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
     if (spec.stem === 'change_catalog') {
       it('sends state_id and never the read-only state label', async () => {
         const { client, invoke } = setup(name);
-        client.setPostResponse({ id: 1234567 });
-        client.setPutResponse({ id: 1234567 });
+        client.setPostResponse({ id: ID });
+        client.setPutResponse({ id: ID });
         await invoke({ ...input, state: 'Draft' });
         expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: payload }]);
       });
     }
 
     it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))(
-      'rejects an unparseable write response: $response', async ({ response }) => {
+      'handles a write response without a usable record: $response', async ({ response }) => {
         const { client, invoke } = setup(name);
         client.setPostResponse(response);
         client.setPutResponse(response);
         const result = await invoke(input);
+        if (response === null) {
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ acknowledged: true });
+          expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
+          return;
+        }
         expect(result.isError).toBe(true);
         expect(JSON.stringify(result.content)).toContain('Could not parse');
         expect(result.structuredContent).toBeUndefined();

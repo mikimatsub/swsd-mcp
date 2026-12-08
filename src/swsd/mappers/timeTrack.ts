@@ -16,7 +16,7 @@ export function toTimeTrack(raw: unknown): TimeTrackSummary | null {
   return {
     id,
     name: typeof raw.name === 'string' ? raw.name : '',
-    minutes_parsed: numberOrUndefined(raw.minutes_parsed),
+    minutes_parsed: numberOrUndefined(raw.minutes) ?? numberOrUndefined(raw.minutes_parsed),
     creator: nestedPerson(raw.creator),
     created_at: stringOrUndefined(raw.created_at),
     updated_at: stringOrUndefined(raw.updated_at),
@@ -39,7 +39,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 function numberOrNull(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
+  if (typeof v === 'string' && v.trim()) {
     const n = Number(v);
     if (Number.isFinite(n)) return n;
   }

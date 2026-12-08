@@ -164,11 +164,17 @@ describe.each(CASES)('$stem writes', (spec) => {
     });
 
     it.each([null, [], 'invalid', {}, { id: 0 }, { id: -1 }, { id: 1.5 }, { id: Number.MAX_SAFE_INTEGER + 1 }, { id: 'no-id' }].map((body) => ({ body })))(
-      'rejects an unparseable write response: $body', async ({ body }) => {
+      'handles a write response without a usable record: $body', async ({ body }) => {
         const { client, invoke } = setup(name);
         client.setPostResponse(body);
         client.setPutResponse(body);
         const result = await invoke(input);
+        if (body === null) {
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ acknowledged: true });
+          expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
+          return;
+        }
         expect(result.isError).toBe(true);
         expect(text(result)).toContain('Could not parse');
         expect(result.structuredContent).toBeUndefined();

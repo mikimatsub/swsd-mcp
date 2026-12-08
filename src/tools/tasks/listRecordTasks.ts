@@ -5,27 +5,16 @@ import { ListRecordTasksInput } from '../../schemas/recordCommentsTasks.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { fetchAndMap } from '../../swsd/list-helper.js';
-import { toTask } from '../../swsd/mappers/task.js';
+import { toListedTask } from '../../swsd/mappers/task.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
+import { TaskCompletionTimestamp, TaskOutput } from '../../schemas/task.js';
 
-const TaskOutput = z.object({
-  id: z.number().int(),
-  name: z.string(),
-  description: z.string().optional(),
-  description_no_html: z.string().optional(),
-  state: z.string(),
-  completed: z.boolean(),
-  position: z.number().int().optional(),
-  assignee: z
-    .object({
-      id: z.number().int().optional(),
-      name: z.string().optional(),
-      email: z.string().optional(),
-    })
-    .optional(),
-  due_at: z.string().optional(),
-  created_at: z.string().optional(),
-  updated_at: z.string().optional(),
+const Output = z.object({
+  tasks: z.array(TaskOutput),
+  count: z.number().int(),
+  pagination: PaginationOutput,
+  record_type: ListRecordTasksInput.shape.record_type,
+  record_id: z.number().int(),
 });
 
 export function registerListRecordTasks(server: McpServer, ctx: ToolContext): void {
@@ -37,21 +26,15 @@ export function registerListRecordTasks(server: McpServer, ctx: ToolContext): vo
         'completed boolean, position, assignee, due_at, created_at, updated_at. ' +
         'Use swsd_create_record_task to add a sub-task.',
       inputSchema: ListRecordTasksInput,
-      outputSchema: z.object({
-        tasks: z.array(TaskOutput),
-        count: z.number().int(),
-        pagination: PaginationOutput,
-        record_type: ListRecordTasksInput.shape.record_type,
-        record_id: z.number().int(),
-      }),
+      outputSchema: z.union([Output, Output.extend({ tasks: z.array(TaskOutput.extend({ completed_at: TaskCompletionTimestamp })) })]),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
-    async ({ record_type, record_id, page, per_page }) => {
+    async ({ record_type, record_id, page, per_page, include_completed_at }) => {
       try {
         const { items: tasks, pagination } = await fetchAndMap(
           ctx.client,
           `/${record_type}/${String(record_id)}/tasks.json`,
-          toTask,
+          raw => toListedTask(raw, include_completed_at),
           { page, per_page },
         );
         return structuredResult(

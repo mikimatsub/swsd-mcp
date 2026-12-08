@@ -10,8 +10,10 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { toGenericRecordDetail } from '../../swsd/mappers/record.js';
 import { PageWalk } from '../../swsd/pagination.js';
 import { unwrapRecord } from '../../swsd/recordShape.js';
+import { findListItem } from '../../swsd/list-helper.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { isWriteAcknowledgement, mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 
 const InternalId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Label = z.string().min(1).max(MAX_LABEL_CHARS);
@@ -135,11 +137,20 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
           action: (update ? 'update ' : 'add ') + cfg.kind,
         });
         if (gated) return gated;
-        const { body } = update
-          ? await ctx.client.put<unknown>(path, payload)
-          : await ctx.client.post<unknown>(path, payload);
-        const record = readRecord(body, cfg.root);
-        if (!record) return toolError('Could not parse ' + (update ? 'updated-' : 'created-') + cfg.root + ' response from SWSD.');
+        const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
+        const map = (raw: unknown) => readRecord(raw, cfg.root);
+        let record = await mutationRecord(response, cfg.root, map);
+        if (update && record?.id !== input[cfg.child] && isWriteAcknowledgement(response)) {
+          try {
+            const found = await findListItem(ctx.client, collectionPath(cfg, input[cfg.parent] as number) + '.json',
+              cfg.children, cfg.root, input[cfg.child] as number, map);
+            record = found.item ?? null;
+          } catch {
+            record = null;
+          }
+        }
+        if (!record) return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.root}`,
+          `${cfg.kind} ${update ? 'update' : 'creation'} accepted`);
         return structuredResult(
           { [cfg.root]: record, ...(update ? { changed_fields: changed } : {}) },
           (update ? 'Updated ' : 'Added ') + cfg.kind + ' ' + String(record.id) +

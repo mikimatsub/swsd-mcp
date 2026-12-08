@@ -6,10 +6,11 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import {
-  ccEdits, incidentEditVerifier, incidentPath, incidentSnapshot, readIncidentForMerge,
+  ccEdits, incidentEditVerifier, incidentPath, readUpdatedIncident, readIncidentForMerge,
   requireUnchangedFields, validateIncidentEdit, verifyIncidentWrite, withIncidentMerge,
 } from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { acknowledgedWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateIncident(server: McpServer, ctx: ToolContext): void {
@@ -55,10 +56,13 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
           const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload, action: `update incident ${resolvedId}` });
           if (gated) return gated;
           if (before && mergedCC?.changed) await requireUnchangedFields(ctx, before, ['cc']);
-          const { body } = await ctx.client.put<unknown>(path, payload);
+          const response = await ctx.client.put(path, payload);
           const verify = incidentEditVerifier({ ...fields, cc: mergedCC?.recipients });
-          const incident = verify ? await verifyIncidentWrite(ctx, resolvedId, body, verify) : incidentSnapshot(body, resolvedId);
-          if (!incident) return toolError('Incident update sent, outcome unverified. Check SWSD before trying again.');
+          const incident = verify ? await verifyIncidentWrite(ctx, resolvedId, response.body, verify)
+            : await readUpdatedIncident(ctx, resolvedId, response);
+          if (!incident) return verify
+            ? toolError('Incident update sent, outcome unverified. Check SWSD before trying again.')
+            : acknowledgedWrite(response.status, 'Incident update accepted', { incident_id: resolvedId, changed_fields: changed });
           return structuredResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`);
         };
         return merge ? await withIncidentMerge(ctx, resolvedId, update) : await update();

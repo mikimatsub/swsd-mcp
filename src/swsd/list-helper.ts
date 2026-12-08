@@ -1,10 +1,41 @@
 import type { SwsdClient } from './client.js';
-import { PageWalk, PaginationIntegrityError, type PaginationMeta } from './pagination.js';
+import { bodyPagination, PageWalk, PaginationIntegrityError, type PaginationMeta } from './pagination.js';
 import { SwsdDecodeError } from './errors.js';
+import { record, unwrapRecord } from './recordShape.js';
 
 export function requireListArray(body: unknown): unknown[] {
   if (!Array.isArray(body)) throw new SwsdDecodeError();
   return body;
+}
+
+/** For collections whose pagination headers cannot establish page boundaries. */
+export function observeBodyPage<T extends { id: number }>(
+  walk: PageWalk, page: number, perPage: number, rows: (T | null)[],
+) {
+  const result = walk.observe(page, {
+    headers: new Headers(),
+    pagination: bodyPagination(page, perPage, rows.length),
+  }, rows);
+  if (result.incomplete) throw new PaginationIntegrityError();
+  return result;
+}
+
+/** Verify a subresource via its parent's collection within a bounded scan. */
+export async function findListItem<T extends { id: number }>(
+  client: SwsdClient, path: string, collection: string, key: string, id: number, map: (value: unknown) => T | null,
+) {
+  const walk = new PageWalk();
+  for (let page = 1; page <= 20; page++) {
+    const response = await client.get(path, { page, per_page: 100 });
+    const rows = record(response.body)?.[collection] ?? response.body;
+    if (!Array.isArray(rows)) break;
+    const observed = walk.observe(page, response, rows.map(row => map(unwrapRecord(row, key))));
+    if (observed.incomplete) break;
+    const item = observed.items.find(row => row.id === id);
+    if (item || observed.complete) return { item, exhausted: observed.complete };
+    if (observed.nextPage === undefined) break;
+  }
+  return { item: undefined, exhausted: false };
 }
 
 /**

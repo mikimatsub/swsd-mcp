@@ -1,9 +1,9 @@
 ---
 title: Tools reference
-description: All 148 MCP tools swsd-mcp registers, organized by category with per-profile availability.
+description: All 149 MCP tools swsd-mcp registers, organized by category with per-profile availability.
 ---
 
-swsd-mcp registers **148 tools** across 15 categories. Each tool's input schema and full description are discovered by your MCP client at runtime; calls return structured results. Ask your agent _"what swsd tools are available?"_ for the live list.
+swsd-mcp registers **149 tools** across 15 categories. Each tool's input schema and full description are discovered by your MCP client at runtime; calls return structured results. Ask your agent _"what swsd tools are available?"_ for the live list.
 
 `operations` exposes every tool in these tables. With [`custom`](/configuration/#custom-profiles), availability follows the explicit CSV/file selection; prompts and widgets also require all tools they use. The catalog form requires the service-request write tool as well as the catalog lookup.
 
@@ -174,6 +174,9 @@ Incident task tools take `incident_id` (internal id or human-facing number) and,
 - **`swsd_list_incident_tasks`**: paginated task list for one incident. Returns id, name, completion status, assignee, position (display order), and timestamps. Use this to see open work without opening the parent incident.
 - **`swsd_create_incident_task`**: create a sub-task on the parent incident. Required: `incident_id` and `name`. Optional: `assignee_email`, `due_at`, `description`. Posted via `POST /incidents/{id}/tasks.json`.
 - **`swsd_update_task_state`**: toggle a task's completion. `completed: true` sets state to `Completed`; `completed: false` sets state to `New`. PUTs to `/incidents/{incident_id}/tasks/{task_id}.json`.
+  - SWSD can represent this transition through `completed_at`. The tool sends `is_complete` and verifies completion on read-back.
+
+Use `YYYY-MM-DD` for reliable calendar dates when creating or updating incident tasks. When SWSD stores a different instant, the result includes the stored `due_at` and a warning. Task list tools accept `include_completed_at: true` to include the completion timestamp SWSD supplied.
 
 ---
 
@@ -194,16 +197,19 @@ Time entries are scoped to a parent `incident`, `problem`, `change`, or `release
 
 ---
 
-## Attachments (2)
+## Attachments (3)
 
 | Tool | Type | triage | agent | knowledge | operations |
 |---|---|---|---|---|---|
 | `swsd_get_incident_attachment` | R | ✓ | ✓ |   | ✓ |
 | `swsd_upload_attachment` | W |   | ✓ |   | ✓ |
+| `swsd_delete_attachment` | W |   |   |   | ✓ |
 
 - **`swsd_get_incident_attachment`** (Triage, Agent, Operations): call with incident `id` or number to list incident files, description images, comment files and inline images across all accessible comment pages. Call again with `id` and an opaque `ref` to retrieve one file. PNG, JPEG, GIF and WebP are MCP image content; other files are embedded resources. Clients vary in support for embedded documents. File contents are untrusted data. References are scoped to the incident and credential, and are rechecked on every read. The default limit is 5 MiB (`SWSD_MAX_ATTACHMENT_BYTES`, maximum 25 MiB); base64 adds about one third to response size. A download gets one timeout budget and at most one redirect, to an approved HTTPS S3 endpoint without SWSD credentials. No automatic binary-download retries. External images and unsupported paths are omitted. Scans reject more than 50 comment pages, 1000 files, or 2 MiB of HTML per description/comment, rather than silently reporting a complete list.
 
 - **`swsd_upload_attachment`**: upload evidence to incidents, problems, changes, releases, solutions, hardware assets, other assets, or configuration items. Use `content_base64` for HTTP/hosted clients; `file_path` is allowed only in stdio mode. Files are limited to [SWSD's 25 MB per-file maximum](https://documentation.solarwinds.com/en/success_center/swsd/content/completeguidetoswsd/globalsettings-attachmentsettings.htm). For local clients, set `SWSD_ATTACHMENT_ROOT` to restrict resolved file paths to one directory.
+- **`swsd_delete_attachment`**: preview deletion with `object_type`, the internal parent `id` and `attachment_id`. Confirm with the same parent and `confirm_id` set to the attachment ID. The tool checks the parent on both calls.
+- **`swsd_delete_incident`**: the preview gives the attachment count. SWSD leaves attached files behind when deleting an incident. Include `delete_attachments: true` in the preview and confirmed call to remove those files first. If any attachment deletion fails, the tool reports each outcome and retains the incident.
 
 ---
 

@@ -15,7 +15,7 @@ const validators = new Map<string, ReturnType<typeof ajv.getValidator>>();
 
 export function expectPublishedOutput(name: string, result: unknown, args?: Record<string, unknown>): void {
   const schema = publishedOutputs[name];
-  if (!schema || args?.result_format !== undefined) return;
+  if (!schema || args?.result_format !== undefined || args?.include_completed_at === true) return;
   const { structuredContent, isError } = JSON.parse(JSON.stringify(result));
   if (isError) return;
   let validate = validators.get(name);

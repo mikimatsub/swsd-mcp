@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { EnvSchema } from '../../../src/config/env.js';
 import { registerTools } from '../../../src/config/toolRegistry.js';
 import { PaginationOutput } from '../../../src/schemas/output.js';
+import { MAX_PAGE } from '../../../src/schemas/limits.js';
 import { createSwsdClient } from '../../../src/swsd/client.js';
 import { extractPagination } from '../../../src/swsd/pagination.js';
 import { computeSlaRisk } from '../../../src/swsd/mappers/slaRisk.js';
@@ -77,6 +78,250 @@ async function call(
   }
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+const writeTaskPath = `/incidents/${id}/tasks/42.json`;
+const writeTaskCollection = `/incidents/${id}/tasks.json`;
+const liveCompletion = '2026-12-08T14:55:00.000-05:00';
+const liveTask = { id: 42, name: 'Renamed task', completed_at: liveCompletion, completed_by: 7 };
+const liveTaskDetail = (task: object) => json({
+  task, task_dom_id: 'task_42', taskrow: '<tr></tr>', task_json_row: task,
+  new_record: false, task_new_record: false,
+});
+const liveTaskPage = (rows: object[], collection = writeTaskCollection) => json(rows, {
+  'x-total-count': '0', 'x-total-pages': '0', 'x-per-page': '100', 'x-current-page': '1',
+  link: `<${collection}?page=1>; rel="first", <${collection}?page=0>; rel="last"`,
+});
+
+it.each(['detail', 'list', 'unavailable'] as const)('W1 reads a task back after JSON "ok" (%s)', async via => {
+  const { result, data, requests } = await call('swsd_update_task',
+    { incident_id: id, task_id: 42, name: liveTask.name }, (url, init) => {
+      if (init?.method === 'PUT') return json('ok');
+      if (url.pathname === writeTaskPath) return via === 'detail' ? liveTaskDetail(liveTask) : json({}, undefined, 404);
+      if (url.pathname === writeTaskCollection) return liveTaskPage(via === 'list' ? [liveTask] : []);
+    });
+  expect(result.isError).toBeUndefined();
+  expect(requests.map(({ method, url }) => [method, url.pathname, url.search])).toEqual([
+    ['PUT', writeTaskPath, ''], ['GET', writeTaskPath, ''],
+    ...(via === 'detail' ? [] : [['GET', writeTaskCollection, '?page=1&per_page=100']]),
+  ]);
+  if (via === 'unavailable') expect(data).toMatchObject({ acknowledged: true, task_id: 42, status: 200,
+    warning: expect.stringContaining('before repeating') });
+  else expect(data).toMatchObject({ task: { id: 42, name: liveTask.name, completed_at: liveCompletion, completed: true, is_complete: true } });
+});
+
+it.each([
+  ['swsd_update_incident', path, { id, name: 'Changed' }, 'incident', 'ok'],
+  ['swsd_update_problem', `/problems/${id}.json`, { id, name: 'Changed' }, 'problem', null],
+  ['swsd_update_change', `/changes/${id}.json`, { id, name: 'Changed' }, 'change', 'ok'],
+  ['swsd_update_release', `/releases/${id}.json`, { id, name: 'Changed' }, 'release', null],
+  ['swsd_update_comment', `/incidents/${id}/comments/42.json`, { incident_id: id, comment_id: 42, body: 'Changed' }, 'comment', 'ok'],
+] as const)('W1 handles bodyless %s without repeating the write', async (tool, endpoint, args, key, ack) => {
+  const row = { id: key === 'comment' ? 42 : id, name: 'Changed', body: 'Changed' };
+  const { data, requests } = await call(tool, args, (url, init) => {
+    if (init?.method === 'PUT') return ack === null ? new Response(null, { status: 204 }) : json(ack);
+    if (key === 'comment') return json([row]);
+    return json({ [key]: row });
+  });
+  expect(requests.map(request => request.method)).toEqual(['PUT', 'GET']);
+  expect(requests[0]?.url.pathname).toBe(endpoint);
+  expect(data?.[key]).toMatchObject({ id: row.id });
+});
+
+it('W1 reports an acknowledged POST with no reliable identity', async () => {
+  const { data, result, requests } = await call('swsd_create_incident_task', { incident_id: id, name: 'Example task' },
+    () => new Response('', { status: 200, headers: { 'content-type': 'application/json' } }));
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject({ acknowledged: true, status: 200, incident_id: id });
+  expect(requests.map(request => request.method)).toEqual(['POST']);
+});
+
+it.each([
+  ['swsd_create_incident', { name: 'Example incident' }],
+  ['swsd_create_problem', { name: 'Example problem' }],
+  ['swsd_create_change', { name: 'Example change' }],
+  ['swsd_create_release', { name: 'Example release' }],
+  ['swsd_add_incident_comment', { incident_id: id, body: 'Example comment', notify: true }],
+  ['swsd_add_record_comment', { record_type: 'problems', record_id: id, body: 'Example comment' }],
+  ['swsd_create_record_task', { record_type: 'releases', record_id: id, name: 'Example task' }],
+  ['swsd_log_time', { object_type: 'changes', id, name: 'Example work', minutes_parsed: 30 }],
+] as const)('W1 reports %s acknowledgement without fabricating an ID', async (tool, args) => {
+  const { result, data, requests } = await call(tool, args, () => json('ok', undefined, 201));
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject({ acknowledged: true, status: 201 });
+  expect(requests.map(request => request.method)).toEqual(['POST']);
+});
+
+it.each([
+  ['swsd_assign_incident', { id, group_name: 'Example team' }, { group_assignee: { name: 'Example team' } }],
+  ['swsd_update_incident_state', { id, state: 'Closed' }, { state: 'Closed' }],
+  ['swsd_update_incident', { id, custom_fields: [{ name: 'Example field', value: 'Changed' }] },
+    { custom_fields_values: { custom_fields_value: [{ name: 'Example field', value: 'Changed' }] } }],
+] as const)('W1 verifies %s after a bodyless PUT', async (tool, args, fields) => {
+  const { result, data, requests } = await call(tool, args, (_url, init) =>
+    init?.method === 'PUT' ? new Response(null, { status: 204 }) : json({ ...incident, ...fields }));
+  expect(result.isError).toBeUndefined();
+  expect(data?.incident).toMatchObject(fields);
+  expect(requests.map(request => request.method)).toEqual(['PUT', 'GET']);
+});
+
+it.each([true, false])('W2 writes is_complete=%s and verifies the live completion timestamp', async completed => {
+  const completed_at = completed ? liveCompletion : null;
+  const { result, data, requests } = await call('swsd_update_task_state', { incident_id: id, task_id: 42, completed },
+    (_url, init) => init?.method === 'PUT' ? json('ok') : liveTaskDetail({ ...liveTask, completed_at }));
+  expect(result.isError).toBeUndefined();
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({ task: { is_complete: completed } });
+  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([['PUT', writeTaskPath], ['GET', writeTaskPath]]);
+  expect(data?.task).toMatchObject({ id: 42, completed, completed_at });
+});
+
+it('W2 detects an acknowledged completion no-op', async () => {
+  const { result } = await call('swsd_update_task_state', { incident_id: id, task_id: 42, completed: true },
+    (_url, init) => init?.method === 'PUT' ? json('ok') : liveTaskDetail({ ...liveTask, completed_at: null, is_complete: true }));
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('stored completion did not match') })]);
+});
+
+it('W2 projects completion field precedence and keeps the default task list compatible', async () => {
+  const rows = [liveTask, { ...liveTask, id: 43, completed_at: null },
+    { ...liveTask, id: 44, state: 'Assigned' },
+    { ...liveTask, id: 45, state: 'Completed', is_complete: false }];
+  const base = { incident_id: id };
+  const { data, followUp } = await call('swsd_list_incident_tasks', base, () => liveTaskPage(rows), undefined,
+    undefined, { ...base, include_completed_at: true });
+  expect(data?.tasks).toMatchObject(rows.map((row, i) => ({ id: row.id, completed: i === 0 })));
+  expect(data?.tasks).not.toContainEqual(expect.objectContaining({ completed_at: expect.anything() }));
+  expect(followUp?.structuredContent?.tasks).toMatchObject(rows.map(row => ({ id: row.id, completed_at: row.completed_at })));
+  const detail = await call('swsd_get_incident', { id, detail_level: 'long' }, () => json({ ...incident, tasks: rows }));
+  expect(detail.data?.incident).toMatchObject({ tasks: rows.map((row, i) => ({ ...row, completed: i === 0 })) });
+});
+
+it.each(['incidents', 'problems', 'changes', 'releases'])('W3 reads %s time tracks after 204 and checks name and minutes', async object_type => {
+  const args = { object_type, id, time_track_id: 42, minutes_parsed: 30, name: 'Updated work' };
+  const endpoint = `/${object_type}/${id}/time_tracks/42.json`;
+  const readTrack = { id: 42, name: args.name, href: endpoint, minutes: 30, parent: { id }, creator: { id: 7 } };
+  const { data, requests } = await call('swsd_update_time_track', args, (_url, init) =>
+    init?.method === 'PUT' ? new Response(null, { status: 204 }) : json(readTrack));
+  expect(data?.time_track).toMatchObject({ id: 42, name: args.name, minutes_parsed: 30, minutes: 30 });
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({ time_track: { name: args.name, minutes_parsed: 30 } });
+  expect(requests.map(({ method, url }) => [method, url.pathname, url.search])).toEqual([['PUT', endpoint, ''], ['GET', endpoint, '']]);
+  const unchanged = await call('swsd_update_time_track', args, (_url, init) => init?.method === 'PUT'
+    ? new Response(null, { status: 204 }) : json({ time_track: { ...readTrack, minutes: undefined, minutes_parsed: 15 } }));
+  expect(unchanged.result.isError).toBe(true);
+});
+
+it('W4 pages past full incident task pages, ends on short or empty pages and flags the bound', async () => {
+  const args = { incident_id: id, per_page: 2 };
+  const { data, followUp } = await call('swsd_list_incident_tasks', args,
+    url => liveTaskPage(pageNumber(url) === 1 ? [liveTask, { ...liveTask, id: 43 }] : [{ ...liveTask, id: 44 }]),
+    undefined, undefined, { ...args, page: 2 });
+  expect(data?.pagination).toMatchObject({ has_more: true, next_page: 2 });
+  expect(followUp?.structuredContent?.pagination).toMatchObject({ has_more: false });
+  const empty = await call('swsd_list_incident_tasks', { ...args, page: 2 }, () => liveTaskPage([]));
+  expect(empty.data).toMatchObject({ count: 0, pagination: { has_more: false } });
+  const bounded = await call('swsd_list_incident_tasks', { ...args, per_page: 1, page: MAX_PAGE }, () => liveTaskPage([liveTask]));
+  expect(bounded.data?.pagination).toMatchObject({ page_limit_reached: true, has_more: false });
+  expect(bounded.result._meta).toMatchObject({ 'swsd/incomplete': true });
+  const timeTracks = await call('swsd_list_time_tracks', { object_type: 'incidents', id },
+    url => liveTaskPage([{ id: 42, name: 'Work', minutes: 30 }], url.pathname));
+  expect(timeTracks.result.isError).toBe(true);
+  const validTracks = await call('swsd_list_time_tracks', { object_type: 'incidents', id },
+    url => json([{ id: 42, name: 'Work', minutes: 30 }], capturedPaging(url, 1)));
+  expect(validTracks.data).toMatchObject({ time_tracks: [{ id: 42, minutes_parsed: 30 }], pagination: { total: 1, has_more: false } });
+});
+
+it('W4 verifies task delete preview and confirmation through the single-task endpoint', async () => {
+  const args = { incident_id: id, task_id: 42 };
+  const { data, followUp, requests } = await call('swsd_delete_task', args, (_url, init) =>
+    init?.method === 'DELETE' ? json(liveTask) : liveTaskDetail(liveTask),
+  undefined, undefined, { ...args, confirm: true, confirm_id: 42 });
+  expect(data?.would_delete).toMatchObject({ id: 42, is_complete: true });
+  expect(followUp?.structuredContent?.deleted).toBe(true);
+  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
+    ['GET', writeTaskPath], ['GET', writeTaskPath], ['DELETE', writeTaskPath],
+  ]);
+});
+
+it.each([
+  ['swsd_create_incident_task', '2026-12-16T15:00:00Z', '2026-12-16T22:00:00.000-05:00', true],
+  ['swsd_update_task', '2026-12-16T15:00:00-05:00', '2026-12-17T03:00:00.000-05:00', true],
+  ['swsd_create_incident_task', '2026-12-16', '2026-12-16T12:00:00.000-05:00', false],
+  ['swsd_update_task', '2026-12-16', '2026-12-16T12:00:00.000-05:00', false],
+  ['swsd_update_task', '2026-12-16T15:00:00Z', '2026-12-16T10:00:00.000-05:00', false],
+] as const)('W5 %s reads due_at %s back as %s (warn=%s)', async (tool, due_at, stored, warn) => {
+  const create = tool === 'swsd_create_incident_task';
+  const { data, requests } = await call(tool, { incident_id: id, name: 'Task', due_at, ...(!create && { task_id: 42 }) },
+    (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, due_at: stored })
+      : json(create ? { ...liveTask, due_at } : 'ok'));
+  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
+    [create ? 'POST' : 'PUT', create ? writeTaskCollection : writeTaskPath], ['GET', writeTaskPath],
+  ]);
+  expect(JSON.parse(String(requests[0]?.body)).task.due_at).toBe(due_at);
+  expect(data?.task).toMatchObject({ due_at: stored });
+  if (warn) {
+    expect(data?.warning).toContain(stored);
+    expect(data?.warning).toContain('YYYY-MM-DD');
+  } else expect(data).not.toHaveProperty('warning');
+});
+
+const liveAttachments = [{ id: 51, filename: 'example.png' }, { id: 52, filename: 'example.txt' }];
+
+it('W6 rechecks attachment membership against parent detail and never uses the always-204 GET', async () => {
+  const args = { object_type: 'incidents', id, attachment_id: 51 };
+  const { data, followUp, requests } = await call('swsd_delete_attachment', args, (url, init) => {
+    if (url.pathname === path) return json({ incident: { ...incident, attachments: liveAttachments } });
+    return init?.method === 'DELETE' ? json({ id: 51 }) : new Response(null, { status: 204 });
+  }, undefined, undefined, { ...args, confirm: true, confirm_id: 51 });
+  expect(data?.would_delete).toMatchObject({ id: 51, parent: { type: 'incidents', id } });
+  expect(followUp?.structuredContent?.deleted).toBe(true);
+  expect(requests.map(({ method, url }) => [method, url.pathname, url.search])).toEqual([
+    ['GET', path, '?layout=long'], ['GET', path, '?layout=long'], ['DELETE', '/attachments/51.json', ''],
+  ]);
+});
+
+it('W6 blocks incident cleanup when the attachment list is missing', async () => {
+  const args = { id, delete_attachments: true };
+  const { data, followUp, requests } = await call('swsd_delete_incident', args, () => json(incident),
+    undefined, undefined, { ...args, confirm: true, confirm_id: id });
+  expect(data).toMatchObject({ attachment_count: null, delete_attachments: true });
+  expect(followUp?.isError).toBe(true);
+  expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
+});
+
+it.each(['wrong attachment', 'wrong parent', 'missing list', 'wrong confirmation', 'dry-run', 'disabled'] as const)(
+  'W6 sends no DELETE for %s', async scenario => {
+    const args = { object_type: 'problems', id, attachment_id: 51, confirm: true,
+      confirm_id: scenario === 'wrong confirmation' ? 52 : 51 };
+    const mode = scenario === 'dry-run' || scenario === 'disabled' ? scenario : undefined;
+    const { result, requests } = await call('swsd_delete_attachment', args, () => json({ problem: {
+      id: scenario === 'wrong parent' ? id + 1 : id,
+      ...(scenario !== 'missing list' && { attachments: scenario === 'wrong attachment' ? [liveAttachments[1]] : liveAttachments }),
+    } }), mode);
+    expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual(
+      scenario === 'disabled' ? [] : [['GET', `/problems/${id}.json`]]);
+    const success = scenario === 'dry-run' || scenario === 'wrong confirmation';
+    expect(Boolean(result.isError)).toBe(!success);
+  },
+);
+
+it.each(['preserve', 'delete', 'partial failure'] as const)('W6 handles incident attachments on confirmed delete (%s)', async scenario => {
+  const args = { id, ...(scenario !== 'preserve' && { delete_attachments: true }) };
+  const { data, result, followUp, requests } = await call('swsd_delete_incident', args, (url, init) => {
+    if (init?.method !== 'DELETE') return json({ ...incident, attachments: liveAttachments });
+    if (url.pathname === path) return json({ deleted_ids: [id] });
+    if (scenario === 'partial failure' && url.pathname.endsWith('/52.json')) return json({}, undefined, 403);
+    return json({ id: Number(url.pathname.match(/\d+/)?.[0]) });
+  }, undefined, undefined, { ...args, confirm: true, confirm_id: id });
+  expect(data).toMatchObject({ confirmation_required: true, attachment_count: 2 });
+  if (scenario === 'preserve') expect(result.content).toMatchObject([{ text: expect.stringContaining('leaves attachments behind') }]);
+  expect(requests.filter(({ method }) => method === 'DELETE').map(({ url }) => url.pathname)).toEqual([
+    ...(scenario === 'preserve' ? [] : ['/attachments/51.json', '/attachments/52.json']),
+    ...(scenario === 'partial failure' ? [] : [path]),
+  ]);
+  expect(followUp?.structuredContent?.deleted).toBe(scenario !== 'partial failure');
+  if (scenario !== 'preserve') expect(followUp?.structuredContent?.attachment_results).toMatchObject([
+    { id: 51, deleted: true }, { id: 52, deleted: scenario !== 'partial failure' },
+  ]);
+});
 
 function capturedPaging(url: URL, total: number, linkPath = url.pathname): HeadersInit {
   const size = Number(url.searchParams.get('per_page'));
@@ -1955,7 +2200,6 @@ it('finds a warranty on a later short headerless page before preparing a dry-run
 
 it.each([
   ['swsd_list_hardware_assets', {}, 'hardware_assets'],
-  ['swsd_list_incident_tasks', { incident_id: id }, 'tasks'],
   ['swsd_list_record_tasks', { record_type: 'problems', record_id: id }, 'tasks'],
 ] as const)('offers a continuation on a short headerless %s page', async (tool, args, key) => {
   const wire: Responder = url => json(pageNumber(url) < 3 ? [{ id: pageNumber(url), name: 'Example task' }] : []);

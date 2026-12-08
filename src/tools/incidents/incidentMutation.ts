@@ -6,6 +6,8 @@ import { toIncidentDetail, type IncidentWriteFields } from '../../swsd/mappers/i
 import { normalizedEmail, record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import type { IncidentDetail } from '../../swsd/types.js';
 import { InputError } from '../../utils/idResolver.js';
+import { mutationRecord } from '../shared/writeResult.js';
+import type { SwsdMutationResult } from '../../swsd/client.js';
 
 const pending = new Map<string, Promise<void>>();
 
@@ -69,6 +71,11 @@ export async function verifyIncidentWrite(
   } catch {
     return null;
   }
+}
+
+export async function readUpdatedIncident(ctx: ToolContext, id: number, response: SwsdMutationResult<unknown>) {
+  return mutationRecord(response, 'incident', toIncidentDetail,
+    { client: ctx.client, id, path: incidentPath(id), query: { layout: 'long' } });
 }
 
 export function validateIncidentEdit(fields: IncidentWriteFields, create = false) {

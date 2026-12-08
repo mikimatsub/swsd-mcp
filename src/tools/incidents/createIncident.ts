@@ -6,6 +6,7 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
 import { incidentEditVerifier, incidentSnapshot, validateIncidentEdit, verifyIncidentWrite } from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { acknowledgedWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerCreateIncident(server: McpServer, ctx: ToolContext): void {
@@ -34,7 +35,7 @@ export function registerCreateIncident(server: McpServer, ctx: ToolContext): voi
           action: 'create incident',
         });
         if (gated) return gated;
-        const { body } = await ctx.client.post<unknown>(path, payload);
+        const { body, status } = await ctx.client.post<unknown>(path, payload);
         const created = incidentSnapshot(body);
         const verify = incidentEditVerifier(input);
         const incident = created && verify
@@ -44,7 +45,7 @@ export function registerCreateIncident(server: McpServer, ctx: ToolContext): voi
             return toolError('Incident creation sent, outcome unverified.',
               'Call swsd_get_incident with id ' + created.id + ' to check the created ticket before retrying.');
           }
-          return toolError('Incident creation sent, outcome unverified. Check SWSD before trying again.');
+          return acknowledgedWrite(status, 'Incident creation accepted');
         }
         const name = typeof incident.name === 'string' ? incident.name : '(no name)';
         return structuredResult(

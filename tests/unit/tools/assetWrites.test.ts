@@ -182,11 +182,17 @@ describe.each(CASES)('$stem asset writes', (spec) => {
     }
 
     it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))(
-      'rejects an unparseable write response: $response', async ({ response }) => {
+      'handles a write response without a usable record: $response', async ({ response }) => {
         const { client, invoke } = setup(name);
         client.setPostResponse(response);
         client.setPutResponse(response);
         const result = await invoke(input);
+        if (response === null) {
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ acknowledged: true });
+          expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
+          return;
+        }
         expect(result.isError).toBe(true);
         expect(JSON.stringify(result.content)).toContain('Could not parse');
         expect(result.structuredContent).toBeUndefined();

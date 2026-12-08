@@ -6,6 +6,7 @@ import { registerTools } from '../../../src/config/toolRegistry.js';
 import { makeCtx, makeFakeClient } from './_helpers/mockClient.js';
 import { publishedOutputs } from './_helpers/publishedOutputs.js';
 
+const taskLists = new Set(['swsd_list_tasks', 'swsd_list_incident_tasks', 'swsd_list_record_tasks']);
 const negotiatedTools = new Set(['swsd_get_group', 'swsd_list_groups', 'swsd_list_tasks', 'swsd_ticket_stats']);
 
 type InputSchema = Awaited<ReturnType<Client['listTools']>>['tools'][number]['inputSchema'];
@@ -32,19 +33,28 @@ it('preserves the input and default output contracts of all 148 tools discovered
   await client.connect(clientTransport);
   try {
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name).sort()).toEqual(Object.keys(publishedOutputs).sort());
-    expect(tools.map(tool => tool.name).sort()).toEqual(Object.keys(publishedInputs).sort());
+    const addedTools = ['swsd_delete_attachment'];
+    expect(tools.map(tool => tool.name).sort()).toEqual([...Object.keys(publishedOutputs), ...addedTools].sort());
+    expect(tools.map(tool => tool.name).sort()).toEqual([...Object.keys(publishedInputs), ...addedTools].sort());
     for (const { name, inputSchema, outputSchema } of tools) {
+      if (addedTools.includes(name)) continue;
       const publishedInput = publishedInputs[name]!;
       const { properties, additionalProperties, ...header } = inputSchema;
       const currentProperties = { ...properties };
       // These optional inputs negotiate additional behavior without changing published fields.
       const additions = name === 'swsd_ticket_stats' ? ['result_format', 'group']
         : negotiatedTools.has(name) ? ['result_format'] : [];
+      if (name === 'swsd_delete_incident') additions.push('delete_attachments');
+      if (taskLists.has(name)) additions.push('include_completed_at');
       for (const key of additions) {
         expect(currentProperties, name).toHaveProperty(key);
         expect(inputSchema.required ?? [], name).not.toContain(key);
         delete currentProperties[key];
+      }
+      if (name === 'swsd_update_task') {
+        const dueAt = currentProperties.due_at as { anyOf: { format: string }[] };
+        expect(dueAt.anyOf.map(branch => branch.format).sort()).toEqual(['date', 'date-time']);
+        currentProperties.due_at = dueAt.anyOf.find(branch => branch.format === 'date-time');
       }
       // Round 1 increased the stats scan defaults to fit the observed tenant population.
       if (name === 'swsd_ticket_stats') {
@@ -63,7 +73,7 @@ it('preserves the input and default output contracts of all 148 tools discovered
 
       let defaultSchema: unknown = outputSchema ?? null;
       // Each explicitly negotiated output declares the published branch first.
-      if (negotiatedTools.has(name)) {
+      if (negotiatedTools.has(name) || taskLists.has(name)) {
         const { anyOf, ...header } = defaultSchema as { anyOf: object[] };
         defaultSchema = { ...header, ...anyOf[0] };
       }

@@ -2,7 +2,7 @@ import { downloadAttachment, type AttachmentDownload } from './attachmentDownloa
 import type { Env } from '../config/env.js';
 import { buildHeaders } from './headers.js';
 import { serializeQuery } from './query.js';
-import { extractPagination, type PaginationMeta } from './pagination.js';
+import { bodyPagination, extractPagination, type PaginationMeta } from './pagination.js';
 import { SwsdDecodeError, SwsdHttpError, SwsdNetworkError } from './errors.js';
 import { redactValue } from '../utils/secrets.js';
 import { record } from './recordShape.js';
@@ -34,9 +34,14 @@ export interface SwsdMutationResult<T> {
   status: number;
 }
 
+interface SwsdGetOptions {
+  detail?: true;
+  pagination?: 'body';
+}
+
 export interface SwsdClient {
   download(path: string, maxBytes: number): Promise<AttachmentDownload>;
-  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string, options?: { detail: true }): Promise<SwsdGetResult<T>>;
+  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string, options?: SwsdGetOptions): Promise<SwsdGetResult<T>>;
   post<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   put<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   delete<T = unknown>(path: string): Promise<SwsdMutationResult<T>>;
@@ -153,7 +158,7 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       path: string,
       params: Record<string, unknown> = {},
       collectionKey?: string,
-      options?: { detail: true },
+      options?: SwsdGetOptions,
     ): Promise<SwsdGetResult<T>> {
       const page = coerceInt(params.page, 1);
       const perPage = coerceInt(params.per_page, DEFAULT_PER_PAGE);
@@ -162,6 +167,9 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       const rows = collectionKey ? record(body)?.[collectionKey] ?? body : body;
       const bodyLength = Array.isArray(rows) ? rows.length : 1;
       const collection = new URL(baseUrl + ensureLeadingSlash(path));
+      if (options?.pagination === 'body') {
+        return { body: body as T, headers, pagination: bodyPagination(page, perPage, bodyLength), collection };
+      }
       const { lastPage, ...pagination } = extractPagination(headers, page, perPage, bodyLength, collection);
       return { body: body as T, pagination, headers, lastPage, collection };
     },

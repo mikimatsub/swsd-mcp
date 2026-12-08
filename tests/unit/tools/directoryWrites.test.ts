@@ -182,12 +182,20 @@ describe.each(CASES)('$kind directory writes', (spec) => {
       }]);
     });
 
-    it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))('rejects an unparseable write response: $response', async ({ response }) => {
+    it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))('handles a write response without a usable record: $response', async ({ response }) => {
       const { client, invoke } = setup(name);
       if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
       client.setPostResponse(response);
       client.setPutResponse(response);
       const result = await invoke(input);
+      if (response === null) {
+        expect(result.isError).toBeUndefined();
+        if (update && spec.kind === 'group') expect(result.structuredContent?.group).toMatchObject({ id: ID });
+        else expect(result.structuredContent).toMatchObject({ acknowledged: true });
+        expect(client.calls.map(call => call.type)).toEqual(update
+          ? [...preflight.map(call => call.type), 'put', 'get'] : ['post']);
+        return;
+      }
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain(spec.kind === 'group' ? 'SWSD acknowledged' : 'Could not parse');
       expect(result.structuredContent).toBeUndefined();
@@ -357,7 +365,7 @@ describe('swsd_add_group_member', () => {
     });
   });
 
-  it.each([null, {}, [], [{ id: 1 }, { id: 2 }], { id: 0 }, { id: true }, { id: 'invalid' }, { id: 1.5 }].map((body) => ({ body })))(
+  it.each([{}, [], [{ id: 1 }, { id: 2 }], { id: 0 }, { id: true }, { id: 'invalid' }, { id: 1.5 }].map((body) => ({ body })))(
     'does not report success without a unique valid membership id: $body', async ({ body }) => {
       const { client, invoke } = setup('swsd_add_group_member');
       client.setRawResponse(body);
@@ -368,6 +376,16 @@ describe('swsd_add_group_member', () => {
       expect(client.calls).toHaveLength(1);
     },
   );
+
+  it('acknowledges a bodyless membership POST without inventing a membership ID', async () => {
+    const { client, invoke } = setup('swsd_add_group_member');
+    client.setRawResponse(null, 204);
+    const result = await invoke(input);
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, status: 204 });
+    expect(result.structuredContent).not.toHaveProperty('membership_id');
+    expect(client.calls).toHaveLength(1);
+  });
 
   it('maps upstream membership creation errors without retrying', async () => {
     const { client, invoke } = setup('swsd_add_group_member');

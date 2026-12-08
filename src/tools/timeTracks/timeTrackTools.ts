@@ -13,6 +13,7 @@ import { fetchAndMap } from '../../swsd/list-helper.js';
 import { buildTimeTrackPayload, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
 import { registerSafeSubresourceDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const TimeTrackOutput = z.object({
@@ -94,9 +95,9 @@ export function registerLogTime(server: McpServer, ctx: ToolContext): void {
         });
         if (gated) return gated;
 
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const timeTrack = toTimeTrack(unwrapTimeTrack(body));
-        if (!timeTrack) return toolError('Could not parse created time-track response from SWSD.');
+        const response = await ctx.client.post(path, payload);
+        const timeTrack = await mutationRecord(response, 'time_track', toTimeTrack);
+        if (!timeTrack) return unresolvedWrite(response, 'created time-track', 'Time entry creation accepted', { object_type, id });
         return structuredResult(
           { time_track: timeTrack },
           `Logged ${String(timeTrack.minutes_parsed ?? minutes_parsed)} minutes on ${object_type} ${String(id)}.`,
@@ -134,11 +135,16 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
         });
         if (gated) return gated;
 
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const timeTrack = toTimeTrack(unwrapTimeTrack(body));
-        if (!timeTrack) return toolError('Could not parse updated time-track response from SWSD.');
+        const response = await ctx.client.put(path, payload);
+        const timeTrack = await mutationRecord(response, 'time_track', toTimeTrack,
+          { client: ctx.client, path, id: time_track_id, readBack: true });
+        if (!timeTrack) return toolError('SWSD acknowledged the time entry update, but the stored entry could not be verified.');
+        if ((name !== undefined && timeTrack.name !== name) ||
+          (minutes_parsed !== undefined && timeTrack.minutes_parsed !== minutes_parsed)) {
+          return toolError('SWSD acknowledged the time entry update, but the stored name or minutes did not match the request.');
+        }
         return structuredResult(
-          { time_track: timeTrack },
+          { time_track: { ...timeTrack, minutes: timeTrack.minutes_parsed } },
           `Updated time entry ${String(timeTrack.id)} on ${object_type} ${String(id)}.`,
         );
       } catch (err) {
@@ -146,11 +152,6 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
       }
     },
   );
-}
-
-function unwrapTimeTrack(raw: unknown): unknown {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-  return 'time_track' in raw ? (raw as { time_track?: unknown }).time_track : raw;
 }
 
 export function registerDeleteTimeTrack(server: McpServer, ctx: ToolContext): void {
@@ -163,14 +164,10 @@ export function registerDeleteTimeTrack(server: McpServer, ctx: ToolContext): vo
     summarize: (raw) => {
       const track = toTimeTrack(raw);
       if (!track) return null;
-      // The API documents minutes; the existing mapper also accepts minutes_parsed.
-      const minutes = raw && typeof raw === 'object' && 'minutes' in raw
-        && (typeof raw.minutes === 'number' || (typeof raw.minutes === 'string' && raw.minutes.trim() !== ''))
-        ? Number(raw.minutes) : track.minutes_parsed;
       return {
         id: track.id,
         name: track.name,
-        minutes: minutes !== undefined && Number.isFinite(minutes) ? minutes : null,
+        minutes: track.minutes_parsed ?? null,
         creator_email: track.creator?.email ?? null,
       };
     },
