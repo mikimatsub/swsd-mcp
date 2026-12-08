@@ -3,7 +3,7 @@ import { PaginationOutput } from '../../schemas/output.js';
 import type { SwsdClient } from '../../swsd/client.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { toGroupSummary } from '../../swsd/mappers/lookup.js';
-import { canContainWholeCollection, canUseRequestedPage, hasPaginationHeaders, pageContinuation, PageWalk, repeatsPage } from '../../swsd/pagination.js';
+import { canContainWholeCollection, canUseRequestedPage, directoryTailProbe, hasPaginationHeaders, pageContinuation, PageWalk, repeatsPage } from '../../swsd/pagination.js';
 import { InputError } from '../../utils/idResolver.js';
 
 const ROW_LIMIT = 10_000;
@@ -54,6 +54,16 @@ export async function listDirectory<T extends { id: number; name: string }>(
     if (observed.incomplete) throw new InputError(inconsistent);
     return { items: observed.items, pagination: observed.pagination };
   }
+  const probe = requested && directoryTailProbe(requested.response, requested.rows.length, size);
+  const tail = probe && await read(probe.page, size);
+  if (requested && probe && tail && tail.rows.length === probe.rows &&
+    tail.response.pagination.total === probe.total && canUseRequestedPage(tail.response, tail.rows.length, size)) {
+    const terminal = new PageWalk(probe.page).observe(probe.page, tail.response, tail.rows);
+    const observed = new PageWalk(input.page).observe(input.page, requested.response, requested.rows);
+    const tailIds = new Set(terminal.items.map(row => row.id));
+    if (terminal.incomplete || observed.incomplete || observed.items.some(row => tailIds.has(row.id))) throw new InputError(inconsistent);
+    return { items: observed.items, pagination: observed.pagination };
+  }
 
   const walk = new PageWalk();
   const items: T[] = [];
@@ -83,9 +93,9 @@ export async function listDirectory<T extends { id: number; name: string }>(
     }
   };
   const rowLimit = () => new InputError('Directory search exceeded its 10,000-row limit. Browse with page and per_page.');
-  let requests = requested ? 1 : 0;
+  let requests = Number(Boolean(requested)) + Number(Boolean(tail));
   for (let page = 1; ; page++) {
-    const cached = page === input.page ? requested : undefined;
+    const cached = page === input.page ? requested : page === probe?.page ? tail : undefined;
     if (!cached && requests++ >= REQUEST_LIMIT) break;
     const { response, rows } = cached ?? await read(page, size);
     const headerless = !hasPaginationHeaders(response.headers);

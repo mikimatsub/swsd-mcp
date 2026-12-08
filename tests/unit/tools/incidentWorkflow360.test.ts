@@ -250,7 +250,7 @@ it.each([
 ] as const)('W5 %s reads due_at %s back as %s (warn=%s)', async (tool, due_at, stored, warn) => {
   const create = tool === 'swsd_create_incident_task';
   const { data, requests } = await call(tool, { incident_id: id, name: 'Task', due_at, ...(!create && { task_id: 42 }) },
-    (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, due_at: stored })
+    (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, name: 'Task', due_at: stored })
       : json(create ? { ...liveTask, due_at } : 'ok'));
   expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
     [create ? 'POST' : 'PUT', create ? writeTaskCollection : writeTaskPath], ['GET', writeTaskPath],
@@ -310,7 +310,7 @@ it.each(['preserve', 'delete', 'partial failure'] as const)('W6 handles incident
     if (url.pathname === path) return json({ deleted_ids: [id] });
     if (scenario === 'partial failure' && url.pathname.endsWith('/52.json')) return json({}, undefined, 403);
     return json({ id: Number(url.pathname.match(/\d+/)?.[0]) });
-  }, undefined, undefined, { ...args, confirm: true, confirm_id: id });
+  }, undefined, undefined, { ...args, confirm: true, confirm_id: id, confirm_attachment_ids: [52, 51] });
   expect(data).toMatchObject({ confirmation_required: true, attachment_count: 2 });
   if (scenario === 'preserve') expect(result.content).toMatchObject([{ text: expect.stringContaining('leaves attachments behind') }]);
   expect(requests.filter(({ method }) => method === 'DELETE').map(({ url }) => url.pathname)).toEqual([
@@ -437,10 +437,10 @@ it('browses 10,001 distinct header-paginated categories above the search ceiling
   const { requests, data } = await call('swsd_list_categories', { page: 2 }, positionedDirectory(10_001));
   expect((data?.categories as { id: number }[]).map(row => row.id)).toEqual(Array.from({ length: 25 }, (_, i) => i + 26));
   expect(data?.pagination).toMatchObject({ total: 10_001, next_page: 3 });
-  expect(requests.map(({ url }) => pageNumber(url))).toEqual([2]);
+  expect(requests.map(({ url }) => pageNumber(url))).toEqual([2, 401]);
 });
 
-it.each([true, false])('follows group pages 100 to 101 and reads the tail with one GET per page (current header=%s)', async current => {
+it.each([true, false])('proves deep group offsets with a bounded tail read (current header=%s)', async current => {
   const wire = positionedDirectory(2_744, '/setup/groups.json');
   const respond: Responder = url => {
     const response = wire(url)!;
@@ -450,7 +450,8 @@ it.each([true, false])('follows group pages 100 to 101 and reads the tail with o
   const { requests, data, followUp } = await call('swsd_list_groups', { page: 100 }, respond,
     undefined, undefined, { page: 101 });
   const tail = await call('swsd_list_groups', { page: 110 }, respond);
-  expect(requests.map(decoded)).toEqual([getPage('/groups.json', 100, 25), getPage('/groups.json', 101, 25)]);
+  expect(requests.map(decoded)).toEqual([getPage('/groups.json', 100, 25), getPage('/groups.json', 110, 25),
+    getPage('/groups.json', 101, 25), getPage('/groups.json', 110, 25)]);
   expect(tail.requests.map(decoded)).toEqual([getPage('/groups.json', 110, 25)]);
   for (const [page, start, size, value] of [[100, 2476, 25, data], [101, 2501, 25, followUp?.structuredContent],
     [110, 2726, 19, tail.data]] as const) {
@@ -714,7 +715,7 @@ it.each([true, false])('keeps malformed SLA data from aborting stats (overdue=%s
   const wire: Responder = url => json([row], capturedPaging(url, 1));
   const legacy = await call('swsd_ticket_stats', statsWindow, wire);
   expect(legacy.data?.totals).toMatchObject({ total: 1, open: 1, breached: overdue ? 1 : 0 });
-  expect(legacy.result._meta?.['swsd/ticketStatsMetricEvidence']).toEqual(
+  expect(legacy.result._meta?.['swsd/ticketStatsMetricEvidence']).toMatchObject(
     overdue ? { resolved_in_window: 'recorded' } : { resolved_in_window: 'recorded', breached: 'lower_bound' },
   );
   const coverage = await callCoverage(statsWindow, wire);
@@ -1896,11 +1897,14 @@ it('#261 sends the uppercase native AND and echoes the requested mode', async ()
 
 it('#262 projects compact fields and matches typed raw row predicates', async () => {
   const scoped = { ...incident, assignee: null, custom_fields_values: [{ name: 'Flag', value: false }] };
+  const assigned = { ...scoped, id: id + 1, assignee: { email } };
   const { data, requests } = await call('swsd_list_incidents', {
     created_by_email: email, unassigned: true, subcategories: ['applications'], origins: ['PORTAL'],
     custom_field: { name: 'flag', value: false }, query: 'adobe china', query_match: 'all',
-  }, url => party(url) ?? json([scoped, { ...scoped, id: id + 1, assignee: undefined }]));
-  expect(requests.at(-1)?.url.searchParams.getAll('created_by[]')).toEqual(['52']);
+  }, url => party(url) ?? (url.pathname === '/incidents.json'
+    ? json([scoped, { ...assigned, assignee: undefined }], capturedPaging(url, 2)) : json({ incident: assigned })));
+  expect(requests.find(({ url }) => url.pathname === '/incidents.json')?.url.searchParams.getAll('created_by[]')).toEqual(['52']);
+  expect(data?.pagination).toMatchObject({ matched_total: 1 });
   expect(data?.incidents).toEqual([expect.objectContaining({
     id, group: 'Help Desk', created_by_email: email, origin: 'Portal', subcategory: 'Applications',
   })]);
@@ -3056,4 +3060,285 @@ it.each([
   const byNumber = await call('swsd_get_incident', { id: rows[1]!.number }, respond);
   expect(byId.data?.incident).toMatchObject({ id: malformed.id });
   expect(byNumber.data?.incident).toMatchObject({ id: valid.id, number: 100 });
+});
+
+it.each([
+  { current: [51, 52], confirm_attachment_ids: [51] },
+  { current: [52], confirm_attachment_ids: [51] },
+  { current: [], confirm_attachment_ids: [51] },
+  { current: [51], confirm_attachment_ids: undefined },
+  { current: [51, 52], confirm_attachment_ids: [51, 51] },
+])('R9 #1 binds cleanup to the previewed set (current=$current; confirmed=$confirm_attachment_ids)', async ({ current, confirm_attachment_ids }) => {
+  let preview = true;
+  const args = { id, delete_attachments: true };
+  const { data, followUp, requests } = await call('swsd_delete_incident', args, (_url, init) => {
+    if (init?.method === 'DELETE') return json({ deleted_ids: [id] });
+    const attachments = preview ? [liveAttachments[0]] : liveAttachments.filter(file => current.some(id => file.id === id));
+    preview = false;
+    return json({ ...incident, attachments });
+  }, undefined, undefined, { ...args, confirm: true, confirm_id: id, ...(confirm_attachment_ids && { confirm_attachment_ids }) });
+  expect(data).toMatchObject({ attachment_ids: [51], attachment_count: 1, confirmation_required: true });
+  expect(followUp?.structuredContent).toMatchObject({
+    attachment_ids: current, attachment_count: current.length, confirmation_required: true,
+  });
+  expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
+});
+
+it('R9 #2 rejects an attachment receipt for a different ID and retains the incident', async () => {
+  const response: Responder = (url, init) => init?.method === 'DELETE'
+    ? json(url.pathname === path ? { deleted_ids: [] } : { id: 52 })
+    : json({ incident: { ...incident, attachments: [liveAttachments[0]] } });
+  const attachment = await call('swsd_delete_attachment',
+    { object_type: 'incidents', id, attachment_id: 51, confirm: true, confirm_id: 51 }, response);
+  expect(attachment.result.isError).toBe(true);
+  expect(attachment.data?.deleted).toBeUndefined();
+  const bulk = await call('swsd_delete_incident',
+    { id, delete_attachments: true, confirm: true, confirm_id: id, confirm_attachment_ids: [51] }, response);
+  expect(bulk.result.isError).toBe(true);
+  expect(bulk.data).toMatchObject({ deleted: false, attachment_results: [{ id: 51, deleted: false }] });
+  expect(bulk.requests.filter(request => request.method === 'DELETE').map(({ url }) => url.pathname)).toEqual(['/attachments/51.json']);
+});
+
+it.each([{ ids: [], success: false }, { ids: [180000008], success: false }, { ids: ['180000007'], success: true }])(
+  'R9 #2 checks incident receipt $ids', async ({ ids, success }) => {
+    const { data, result } = await call('swsd_delete_incident', { id, confirm: true, confirm_id: id, delete_attachments: true,
+      confirm_attachment_ids: [51] }, (url, init) => init?.method === 'DELETE'
+      ? json(url.pathname === path ? { deleted_ids: ids } : { id: '51' })
+      : json({ ...incident, attachments: [liveAttachments[0]] }));
+    expect(Boolean(result.isError)).toBe(!success);
+    expect(data).toMatchObject({ deleted: success, attachment_results: [{ id: 51, deleted: true }] });
+  },
+);
+
+it.each([
+  { tool: 'swsd_update_incident', key: 'incident', args: { id, name: 'New' } },
+  { tool: 'swsd_update_problem', key: 'problem', args: { id, name: 'New' } },
+  { tool: 'swsd_update_change', key: 'change', args: { id, name: 'New' } },
+  { tool: 'swsd_update_release', key: 'release', args: { id, name: 'New' } },
+  { tool: 'swsd_update_comment', key: 'comment', args: { incident_id: id, comment_id: 42, body: 'New' } },
+  { tool: 'swsd_update_task', key: 'task', args: { incident_id: id, task_id: 42, name: 'New', is_complete: true } },
+])('R9 #3 $tool distinguishes a readable no-op from unavailable evidence', async ({ tool, key, args }) => {
+  const target = ['comment', 'task'].includes(key) ? 42 : id;
+  const run = (stored: Record<string, unknown>, status = 200) => call(tool, args, (_url, init) => {
+    if (init?.method === 'PUT') return json('ok');
+    const raw = { id: target, ...stored };
+    return json(key === 'comment' ? [{ comment: raw }] : { [key]: raw }, undefined, status);
+  });
+  const unchanged = await run(key === 'comment' ? { body: 'Old' } : { name: 'Old', completed_at: null });
+  expect(unchanged.result.isError).toBe(true);
+  expect(unchanged.result.content).toMatchObject([{ text: expect.stringContaining('did not match') }]);
+  expect(unchanged.data?.changed_fields).toBeUndefined();
+  for (const unverified of [await run({}), await run({}, 503)]) {
+    expect(unverified.result.isError).toBeUndefined();
+    expect(unverified.data).toMatchObject({ acknowledged: true, verified: false, warning: expect.stringContaining('before repeating') });
+    expect(unverified.data?.changed_fields).toBeUndefined();
+    expect(unverified.requests.filter(request => request.method === 'PUT')).toHaveLength(1);
+  }
+});
+
+it.each([true, false])('R9 #4 completion acknowledges a failed read-back (completed=%s)', async completed => {
+  let stored: boolean | undefined;
+  const { result, data, requests } = await call('swsd_update_task_state', { incident_id: id, task_id: 42, completed },
+    (_url, init) => {
+      if (init?.method === 'PUT') {
+        stored = JSON.parse(String(init.body)).task.is_complete;
+        return json('ok');
+      }
+      return json({}, undefined, 503);
+    });
+  expect(stored).toBe(completed);
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject({ acknowledged: true, verified: false, incident_id: id, task_id: 42,
+    warning: expect.stringContaining('before repeating') });
+  expect(requests.map(request => request.method)).toEqual(['PUT', 'GET', 'GET']);
+});
+
+it.each(['unavailable', 'matching response', 'wrapped collection', 'bare collection'])('R9 #4/#14 verifies or acknowledges time writes via %s', async via => {
+  const args = { object_type: 'changes', id, time_track_id: 42, minutes_parsed: 30 };
+  let minutes = 15;
+  const { data, result, requests } = await call('swsd_update_time_track', args, (url, init) => {
+    if (init?.method === 'PUT') {
+      minutes = JSON.parse(String(init.body)).time_track.minutes_parsed;
+      return via === 'matching response' ? json({ time_track: { id: '42', name: 'Existing', minutes: String(minutes) } })
+        : new Response(null, { status: 204 });
+    }
+    if (via === 'unavailable' || url.pathname.endsWith('/42.json')) return json({}, undefined, 503);
+    const item = { id: 42, name: 'Existing', minutes: String(minutes) };
+    return json(via === 'wrapped collection' ? [{ time_track: item }] : [item], capturedPaging(url, 1));
+  });
+  expect(minutes).toBe(30);
+  expect(result.isError).toBeUndefined();
+  expect(requests.map(request => request.method)).toEqual(via === 'matching response' ? ['PUT'] : ['PUT', 'GET', 'GET']);
+  if (via === 'unavailable') expect(data).toMatchObject({ acknowledged: true, verified: false, time_track_id: 42, id,
+    warning: expect.stringContaining('before repeating') });
+  else expect(data).toMatchObject({ time_track: { id: 42, minutes: 30, minutes_parsed: 30 } });
+});
+
+it('R9 #5 preserves positive continuation, effective size and total on both incident task pages', async () => {
+  const args = { incident_id: id, per_page: 25 };
+  const { data, followUp } = await call('swsd_list_incident_tasks', args, url => {
+    const effective = new URL(url);
+    effective.searchParams.set('per_page', '2');
+    return json(pageNumber(url) === 1 ? [liveTask, { ...liveTask, id: 43 }] : [{ ...liveTask, id: 44 }],
+      capturedPaging(effective, 3));
+  }, undefined, undefined, { ...args, page: 2 });
+  expect(data?.pagination).toMatchObject({ per_page: 2, total: 3, has_more: true, next_page: 2 });
+  expect(followUp?.structuredContent).toMatchObject({ tasks: [{ id: 44 }], pagination: { per_page: 2, total: 3, has_more: false } });
+  const contradiction = await call('swsd_list_incident_tasks', args, () =>
+    json([liveTask], { 'x-total-count': '0', 'x-total-pages': '1' }));
+  expect(contradiction.result.isError).toBe(true);
+});
+
+it('R9 #6 yields each group exactly once through a short first page and three full pages', async () => {
+  let next: number | undefined = 1;
+  const found: number[] = [];
+  for (let calls = 0; next !== undefined && calls < 6; calls++) {
+    const { data, result } = await call('swsd_list_groups', { per_page: 2, page: next }, url => {
+      const rows = [[1], [2, 3], [4, 5], [6, 7]][pageNumber(url) - 1] ?? [];
+      return json(rows.map(id => ({ id, name: 'Group ' + id })), capturedPaging(url, 7, '/setup/groups.json'));
+    });
+    expect(result.isError).toBeUndefined();
+    found.push(...(data?.groups as { id: number }[]).map(row => row.id));
+    next = PaginationOutput.parse(data?.pagination).next_page;
+  }
+  expect(next).toBeUndefined();
+  expect(found).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
+it('R9 #7 rechecks a text match when detail supplies the missing date but replaces the description', async () => {
+  const { data, requests } = await call('swsd_list_incidents', { query: 'needle', updated_from: '2026-11-03T00:00:00Z' }, url =>
+    url.pathname === path ? json({ incident: { ...incident, name: 'After', description: 'Cleared' } })
+      : json([{ ...incident, name: 'Before', description: 'needle', updated_at: undefined }], capturedPaging(url, 1)));
+  expect(requests.map(({ url }) => url.pathname)).toEqual(['/incidents.json', path]);
+  expect(data).toMatchObject({ incidents: [], pagination: { matched_total: 0 } });
+});
+
+it.each(['swsd_my_queue', 'swsd_sla_risk'])('R9 #7 %s computes current risk and qualifies conflicting scope', async tool => {
+  const args = { assigned_to_group: queue, updated_from: '2026-11-03T00:00:00Z' };
+  const run = (group: number) => call(tool, args, url => url.pathname === path
+    ? json({ incident: { ...incident, name: 'After', group_assignee: { id: group },
+      due_at: '2026-12-16T15:00:00Z', sla_violations: [{ violation_type: 'not_commented' }] } })
+    : json([{ ...incident, name: 'Before', updated_at: undefined, due_at: null, sla_violations: [] }], capturedPaging(url, 1)));
+  const matches = await run(queue);
+  expect(matches.data).toMatchObject({ incidents: [{ id, name: 'After', risk: 'breached', due_at: '2026-12-16T15:00:00Z' }],
+    pagination: { matched_total: 1 } });
+  if (tool === 'swsd_sla_risk') expect(matches.data?.scan).toMatchObject({ incomplete: false, truncated: false });
+  const moved = await run(queue + 1);
+  if (tool === 'swsd_sla_risk') expect(moved.data?.scan).toMatchObject({ incomplete: true, truncated: true });
+  else expect(moved.result._meta).toMatchObject({ 'swsd/incomplete': true });
+  expect(moved.data).toMatchObject({ incidents: [], pagination: { matched_total: null } });
+});
+
+it.each([
+  { filter: { unassigned: true }, key: 'assignee', matches: null, rejects: { id: 8, email }, empty: { id: 8 } },
+  { filter: { subcategories: ['Access'] }, key: 'sub_category', matches: { name: 'Access' }, rejects: { name: 'Network' }, empty: null },
+  { filter: { origins: ['Portal'] }, key: 'origin', matches: 'Portal', rejects: 'Email', empty: '' },
+  { filter: { custom_field: { name: 'Office', value: 'North' } }, key: 'custom_fields_values',
+    matches: [{ name: 'Office', value: 'North' }], rejects: [{ name: 'Office', value: 'South' }], empty: [] },
+])('R9 #8 verifies omitted $key once and respects nonmatching and empty values', async ({ filter, key, matches, rejects, empty }) => {
+  const row = { id, name: 'Example incident', state: 'Assigned' };
+  const run = (value: unknown, detail: boolean, error = false) => call('swsd_list_incidents', filter, url => url.pathname === path
+    ? json({ incident: { ...row, [key]: value } }, undefined, error ? 503 : 200)
+    : json([detail ? row : { ...row, [key]: value }], capturedPaging(url, 1)));
+  const matching = await run(matches, true);
+  expect(matching.data?.pagination).toMatchObject({ matched_total: 1 });
+  expect(matching.requests.map(({ url }) => url.pathname)).toEqual(['/incidents.json', path]);
+  for (const value of [rejects, empty]) {
+    const rejected = await run(value, false);
+    expect(rejected.data?.pagination).toMatchObject({ matched_total: 0 });
+    expect(rejected.requests).toHaveLength(1);
+  }
+  expect((await run(matches, true, true)).data?.pagination).toMatchObject({ matched_total: null });
+});
+
+it('R9 #9 verifies task membership on both preview and confirm when detail is unsupported', async () => {
+  const args = { incident_id: id, task_id: 42 };
+  const { data, followUp, requests } = await call('swsd_delete_task', args, (url, init) => {
+    if (init?.method === 'DELETE') return json({ messages: { message: 'Deleted task' } });
+    return url.pathname === writeTaskCollection ? liveTaskPage([liveTask]) : json({}, undefined, 404);
+  }, undefined, undefined, { ...args, confirm: true, confirm_id: 42 });
+  expect(data?.would_delete).toMatchObject({ id: 42 });
+  expect(followUp?.structuredContent?.deleted).toBe(true);
+  expect(requests.map(request => request.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'DELETE']);
+});
+
+it.each([true, false])('R9 #9 sends no DELETE when membership is absent (exhausted=%s)', async exhausted => {
+  const args = { incident_id: id, task_id: 42, confirm: true, confirm_id: 42 };
+  const { result, requests } = await call('swsd_delete_task', args, url => {
+    if (url.pathname === writeTaskPath) return json({}, undefined, 405);
+    if (exhausted) return liveTaskPage([]);
+    const effective = new URL(url);
+    effective.searchParams.set('per_page', '1');
+    return json([{ id: pageNumber(url), name: 'Another task' }], capturedPaging(effective, 21));
+  });
+  expect(result.isError).toBe(true);
+  expect(result.content).toMatchObject([{ text: expect.stringContaining(exhausted ? 'not found on incident' : 'within the list page limit') }]);
+  expect(requests.every(request => request.method === 'GET')).toBe(true);
+  expect(requests).toHaveLength(exhausted ? 2 : 21);
+});
+
+it('R9 #10 distinguishes an invalid completion timestamp from a trimmed legacy completed state', async () => {
+  const missing = { id: 42, name: 'Task', completed_at: '' };
+  const state = { id: 43, name: 'Task', state: ' completed ' };
+  const { data } = await call('swsd_list_incident_tasks', { incident_id: id, include_completed_at: true },
+    () => liveTaskPage([missing, state]));
+  expect(data?.tasks).toMatchObject([{ id: 42, completed: false }, { id: 43, completed: true }]);
+  expect(data?.tasks).not.toContainEqual(expect.objectContaining({ completed_at: '' }));
+  const completion = await call('swsd_update_task_state', { incident_id: id, task_id: 42, completed: true },
+    (_url, init) => init?.method === 'PUT' ? json('ok') : liveTaskDetail(missing));
+  expect(completion.data).toMatchObject({ acknowledged: true, verified: false });
+  const legacy = await call('swsd_list_tasks', { assignee_email: liveEmail, states: ['Completed'] }, url =>
+    liveParty(url) ?? (url.pathname === '/tasks.json' ? json([{ ...state, assignee: livePersonalGroup }], capturedPaging(url, 1)) : undefined));
+  expect(legacy.data?.tasks).toMatchObject([{ id: 43, completed: true }]);
+});
+
+it.each(['problems', 'changes', 'releases'].flatMap(record_type => [
+  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T22:00:00.000-05:00', warn: true },
+  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T10:00:00.000-05:00', warn: false },
+  { due: '2026-12-16', stored: '2026-12-16T12:00:00.000-05:00', warn: false },
+  { due: '2026-12-16T15:00:00Z', stored: undefined, warn: true },
+].map(test => ({ record_type, ...test }))))('R9 #11 verifies $record_type due date $due against $stored', async ({ record_type, due, stored, warn }) => {
+  const create = { record_type, record_id: id, name: 'Task', due_at: due };
+  const { data, result, requests } = await call('swsd_create_record_task', create, (url, init) => {
+    if (init?.method === 'POST') return json({ id: 42, name: 'Task', due_at: due });
+    return stored ? json([{ task: { id: 42, name: 'Task', due_at: stored } }], capturedPaging(url, 1)) : json({}, undefined, 503);
+  });
+  expect(result.isError).toBeUndefined();
+  expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
+  expect(JSON.parse(String(requests[0]?.body))).toMatchObject({ task: { due_at: due } });
+  if (!stored) {
+    expect(data).toMatchObject({ acknowledged: true, verified: false, task_id: 42, warning: expect.stringContaining('before repeating') });
+  } else {
+    expect(data?.task).toMatchObject({ id: 42, due_at: stored });
+    if (warn) expect(data?.warning).toContain(stored);
+    else expect(data?.warning).toBeUndefined();
+  }
+});
+
+it.each(['Current', 'Old', undefined])('R9 #12 discards the wrong warranty response and checks the requested warranty (%s)', async service => {
+  const { data, result, requests } = await call('swsd_update_hardware_warranty', { hardware_id: id, warranty_id: 42, service: 'Current' },
+    (url, init) => init?.method === 'PUT' ? json({ warranty: { id: 43, service: 'Other' } })
+      : service ? json([{ warranty: { id: 42, service } }], capturedPaging(url, 1)) : json({}, undefined, 503));
+  expect(requests.map(request => request.method)).toEqual(['PUT', 'GET']);
+  expect(Boolean(result.isError)).toBe(service === 'Old');
+  if (service === 'Current') expect(data?.warranty).toMatchObject({ id: 42, service });
+  if (service === undefined) expect(data).toMatchObject({ acknowledged: true, verified: false, warranty_id: 42, hardware_id: id });
+});
+
+it.each([{ id: 9 }, { id: '9', name: '' }, undefined, null])('R9 #13 reserves Uncategorized for verified empty categories (%j)', async category => {
+  const { data, result, followUp } = await call('swsd_ticket_stats', statsWindow,
+    url => json([{ ...incident, category }], capturedPaging(url, 1)), undefined, undefined, { ...statsWindow, result_format: 'coverage' });
+  const breakdown = [{ category: category === null ? 'Uncategorized' : 'Unknown', count: 1 }];
+  expect(data).toMatchObject({ totals: { total: 1 }, by_category: breakdown });
+  expect(followUp?.structuredContent).toMatchObject({ totals: { total: 1 }, scanned: { by_category: breakdown } });
+  if (category !== null) expect(result._meta).toMatchObject({ 'swsd/ticketStatsMetricEvidence': { by_category: 'unresolved_labels' } });
+});
+
+it.each([true, false])('R9 #14 validates published and bare time track list rows (wrapped=%s)', async wrapped => {
+  const track = { id: 42, name: 'Existing', minutes: '30' };
+  const run = (total: number) => call('swsd_list_time_tracks', { object_type: 'changes', id },
+    url => json([wrapped ? { time_track: track } : track], capturedPaging(url, total)));
+  const valid = await run(1);
+  expect(valid.data).toMatchObject({ time_tracks: [{ id: 42, name: 'Existing', minutes_parsed: 30 }], pagination: { total: 1 } });
+  expect((await run(2)).result.isError).toBe(true);
 });

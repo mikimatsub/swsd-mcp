@@ -10,7 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add guarded attachment deletion in Operations and Full. Incident deletion
-  previews attached files and can delete them first with `delete_attachments: true`.
+  previews attachment IDs. To delete those files first, pass
+  `delete_attachments: true` and confirm the exact previewed set.
+- Pass `include_completed_at: true` to include verified completion timestamps
+  on task lists.
 - Opt in to ticket stats coverage with `result_format: "coverage"` for
   per-query scan details, observed breakdowns and nullable exact totals.
 - Opt in to group identity details with `result_format: "identity"` on group
@@ -33,8 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recognize bodyless SWSD write acknowledgments and read back updated records
   where an identity is available. Verify task completion and time-track edits
   from stored values.
-- Page incident sub-tasks by returned rows and use task detail to verify
-  deletion. Add an optional completion timestamp to task lists.
+- Honor incident task pagination headers except for the captured zero-count
+  signature. Verify task deletion through detail or the bounded parent list.
+- Verify deletion receipt identities and preserve acknowledged update outcomes
+  when the resulting record cannot be read. Report stored values that disagree
+  with requested edits.
+- Reconcile incident filters and SLA risk after detail hydration. Report
+  unreadable category labels under Unknown in ticket stats.
+- Keep directory continuations aligned when upstream pages vary in length.
+- Accept wrapped time-track list entries and verify due dates for tasks created
+  on problems, changes, and releases.
 - Report the stored task due date and warn when SWSD changes a requested
   instant. Accept date-only values for both task creation and updates.
 - Restore personal assignee lookups for incidents, queues, SLA risk, and

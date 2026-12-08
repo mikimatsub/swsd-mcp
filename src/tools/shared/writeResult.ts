@@ -1,7 +1,18 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { SwsdClient, SwsdMutationResult } from '../../swsd/client.js';
-import { unwrapRecord } from '../../swsd/recordShape.js';
+import { normalizedEmail, record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
+import { compareIncidentTimestamps, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
+
+/** Empty and message-only receipts are supported. Reported identities must agree with the target. */
+export function deletionReceiptMatches(value: unknown, id: number) {
+  const receipt = record(value);
+  if (!receipt) return true;
+  if (Object.hasOwn(receipt, 'id') && wireId(receipt.id) !== id) return false;
+  return !Object.hasOwn(receipt, 'deleted_ids') ||
+    (Array.isArray(receipt.deleted_ids) && receipt.deleted_ids.length === 1 && wireId(receipt.deleted_ids[0]) === id);
+}
 
 export function isWriteAcknowledgement({ body, status }: SwsdMutationResult<unknown>) {
   return status === 204 || status === 205 || body == null ||
@@ -13,13 +24,11 @@ export async function mutationRecord<T extends { id: number }>(
   response: SwsdMutationResult<unknown>,
   key: string,
   map: (raw: Record<string, unknown> | undefined) => T | null,
-  target?: { client: SwsdClient; path: string; id: number; query?: Record<string, unknown>; readBack?: true },
+  target?: { client: SwsdClient; path: string; id: number; query?: Record<string, unknown> },
 ): Promise<T | null> {
-  if (!target?.readBack) {
-    const projected = map(unwrapRecord(response.body, key));
-    if (!target || projected?.id === target.id) return projected;
-  }
-  if (!target || (!target.readBack && !isWriteAcknowledgement(response))) return null;
+  const projected = map(unwrapRecord(response.body, key));
+  if (!target || projected?.id === target.id) return projected;
+  if (!isWriteAcknowledgement(response)) return null;
   try {
     const { body } = await target.client.get(target.path, target.query, undefined, { detail: true });
     const current = map(unwrapRecord(body, key));
@@ -32,7 +41,88 @@ export async function mutationRecord<T extends { id: number }>(
 /** Never invite a duplicate write when SWSD has already acknowledged it. */
 export function acknowledgedWrite(status: number, action: string, fields: Record<string, unknown> = {}) {
   const warning = 'SWSD acknowledged the write. The resulting record could not be verified. Check SWSD before repeating the operation.';
-  return structuredResult({ ...fields, acknowledged: true, status, warning }, `${action}. ${warning}`);
+  return structuredResult({ ...fields, acknowledged: true, verified: false, status, warning }, `${action}. ${warning}`);
+}
+
+function compareField(key: string, expected: unknown, actual: unknown): boolean | undefined {
+  if (actual === undefined) return undefined;
+  if (isDeepStrictEqual(expected, actual)) return true;
+  if (key === 'email' && typeof expected === 'string') {
+    return typeof actual === 'string' ? normalizedEmail(actual) === normalizedEmail(expected) : actual === null ? false : undefined;
+  }
+  if (key === 'id' && wireId(expected) !== undefined) return wireId(expected) === wireId(actual);
+  if (key.endsWith('_at')) {
+    const left = parseIncidentTimestamp(expected);
+    const right = parseIncidentTimestamp(actual);
+    if (left && right) return compareIncidentTimestamps(left, right) === 0;
+  }
+  if (key === 'custom_fields_values') {
+    const wanted = record(expected)?.custom_fields_value;
+    const stored = record(actual)?.custom_fields_value ?? actual;
+    if (Array.isArray(wanted) && Array.isArray(stored)) {
+      const checks = wanted.map(value => {
+        const field = record(value);
+        return compareField('value', field?.value, record(stored.find(item => record(item)?.name === field?.name))?.value);
+      });
+      return combineChecks(checks);
+    }
+  }
+  const fields = record(expected);
+  if (fields) {
+    if (actual === null) return fields.name === '' && Object.keys(fields).length === 1;
+    const stored = record(actual);
+    if (stored) return combineChecks(Object.entries(fields).map(([field, value]) => compareField(field, value, stored[field])));
+    if (typeof actual === 'string' && Object.keys(fields).length === 1 && typeof fields.name === 'string') {
+      return compareField('name', fields.name, actual);
+    }
+    return undefined;
+  }
+  return actual === null || typeof expected === typeof actual ? false : undefined;
+}
+
+function combineChecks(checks: (boolean | undefined)[]) {
+  return checks.includes(false) ? false : checks.includes(undefined) ? undefined : true;
+}
+
+export async function readWriteDetail(client: SwsdClient, path: string, query?: Record<string, unknown>) {
+  return (await client.get(path, query, undefined, { detail: true })).body;
+}
+
+/** Compare requested values with one identity-checked projection. Missing values are not proof of a no-op. */
+export async function verifyUpdate(
+  response: SwsdMutationResult<unknown>, key: string, id: number, fields: Record<string, unknown>,
+  read: () => Promise<unknown>, options: {
+    readBack?: boolean;
+    stored?: (row: Record<string, unknown>, field: string) => unknown;
+  } = {},
+) {
+  const inspect = (body: unknown) => {
+    const raw = unwrapRecord(body, key);
+    if (!raw || wireId(raw.id) !== id) return undefined;
+    const checks = Object.entries(fields).map(([field, expected]) =>
+      [field, compareField(field, expected, options.stored ? options.stored(raw, field) : raw[field])] as const);
+    return { raw, mismatched: checks.filter(([, match]) => match === false).map(([field]) => field),
+      missing: checks.filter(([, match]) => match === undefined).map(([field]) => field) };
+  };
+  const returned = inspect(response.body);
+  if (!options.readBack && returned && !returned.mismatched.length && !returned.missing.length) return returned;
+  try {
+    return inspect(await read());
+  } catch {
+    return undefined;
+  }
+}
+
+export function unverifiedUpdate(
+  response: SwsdMutationResult<unknown>, label: string, ids: Record<string, unknown>,
+  evidence: Awaited<ReturnType<typeof verifyUpdate>>,
+) {
+  if (evidence?.mismatched.length) {
+    return toolError(`SWSD acknowledged the ${label} update, but the stored ${evidence.mismatched.join(', ')} did not match the request.`,
+      'Check SWSD before repeating the operation.');
+  }
+  if (!evidence || evidence.missing.length) return acknowledgedWrite(response.status, `${label} update accepted`, ids);
+  return undefined;
 }
 
 export function unresolvedWrite(response: SwsdMutationResult<unknown>, shape: string, action: string, fields?: Record<string, unknown>) {

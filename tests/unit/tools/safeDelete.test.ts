@@ -93,7 +93,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
       would_delete: RECORD,
       request: { method: 'DELETE', path },
       hint: expect.stringContaining(`confirm_id:${String(ID)}`),
-      ...(kind === 'incident' && { attachment_count: 0, delete_attachments: false }),
+      ...(kind === 'incident' && { attachment_count: 0, attachment_ids: [], delete_attachments: false }),
     });
     expect(JSON.stringify(result.content)).toContain('Ask the user');
     expect(JSON.stringify(result.content)).toContain('confirm:true');
@@ -122,7 +122,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
       would_delete: RECORD,
       request: { method: 'DELETE', path },
       hint: expect.stringContaining(`confirm_id:${String(ID)}`),
-      ...(kind === 'incident' && { attachment_count: 0, delete_attachments: false }),
+      ...(kind === 'incident' && { attachment_count: 0, attachment_ids: [], delete_attachments: false }),
     });
     expect(JSON.stringify(result.content)).toContain('Ask the user');
     expect(JSON.stringify(result.content)).toContain('confirm:true');

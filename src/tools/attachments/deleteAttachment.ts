@@ -7,6 +7,7 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { attachmentPath, parentAttachments, readAttachmentParent } from '../../swsd/recordAttachments.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { deletionReceiptMatches } from '../shared/writeResult.js';
 
 export function registerDeleteAttachment(server: McpServer, ctx: ToolContext): void {
   server.registerTool('swsd_delete_attachment', {
@@ -35,7 +36,10 @@ export function registerDeleteAttachment(server: McpServer, ctx: ToolContext): v
         return structuredResult({ ...(gated ? { dry_run: true } : { confirmation_required: true }),
           would_delete: record, request, hint }, `${gated ? 'Dry run' : 'Confirmation required'} to delete attachment ${attachment_id}. ${hint}`);
       }
-      await ctx.client.delete(request.path);
+      const receipt = await ctx.client.delete(request.path);
+      if (!deletionReceiptMatches(receipt.body, attachment_id)) {
+        return toolError('SWSD returned a contradictory attachment deletion receipt.', 'Check SWSD before repeating the operation.');
+      }
       return structuredResult({ deleted: true, record, request }, `Deleted attachment ${attachment_id} from ${object_type} ${id}.`);
     } catch (err) {
       return mapSwsdError(err);

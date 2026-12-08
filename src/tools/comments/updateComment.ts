@@ -6,7 +6,8 @@ import { toCommentSummary } from '../../swsd/mappers/comment.js';
 import { findListItem } from '../../swsd/list-helper.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { isWriteAcknowledgement, mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { record, wireId } from '../../swsd/recordShape.js';
+import { unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateComment(server: McpServer, ctx: ToolContext): void {
@@ -34,18 +35,18 @@ export function registerUpdateComment(server: McpServer, ctx: ToolContext): void
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        let comment = await mutationRecord(response, 'comment', toCommentSummary);
-        if (comment?.id !== comment_id && isWriteAcknowledgement(response)) {
-          try {
-            const found = await findListItem(ctx.client, `/incidents/${resolvedIncidentId}/comments.json`,
-              'comments', 'comment', comment_id, toCommentSummary);
-            comment = found.item ?? null;
-          } catch {
-            comment = null;
-          }
-        }
-        if (comment?.id !== comment_id) return unresolvedWrite(response, 'updated-comment', 'Comment update accepted',
-          { incident_id: resolvedIncidentId, comment_id });
+        const verify = await verifyUpdate(response, 'comment', comment_id, payload.comment, async () => {
+          const found = await findListItem(ctx.client, `/incidents/${resolvedIncidentId}/comments.json`,
+            'comments', 'comment', comment_id, value => {
+              const raw = record(value);
+              const id = wireId(raw?.id);
+              return id === undefined ? null : { ...raw, id };
+            });
+          return found.item;
+        });
+        const unverified = unverifiedUpdate(response, 'Comment', { incident_id: resolvedIncidentId, comment_id }, verify);
+        if (unverified) return unverified;
+        const comment = toCommentSummary(verify!.raw);
         return structuredResult(
           { comment },
           `Updated comment ${String(comment_id)} on incident ${String(resolvedIncidentId)}.`,

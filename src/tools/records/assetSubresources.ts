@@ -13,7 +13,7 @@ import { unwrapRecord } from '../../swsd/recordShape.js';
 import { findListItem } from '../../swsd/list-helper.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { isWriteAcknowledgement, mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { isWriteAcknowledgement, mutationRecord, unresolvedWrite, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
 
 const InternalId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Label = z.string().min(1).max(MAX_LABEL_CHARS);
@@ -139,16 +139,19 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
         if (gated) return gated;
         const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
         const map = (raw: unknown) => readRecord(raw, cfg.root);
-        let record = await mutationRecord(response, cfg.root, map);
-        if (update && record?.id !== input[cfg.child] && isWriteAcknowledgement(response)) {
-          try {
-            const found = await findListItem(ctx.client, collectionPath(cfg, input[cfg.parent] as number) + '.json',
-              cfg.children, cfg.root, input[cfg.child] as number, map);
-            record = found.item ?? null;
-          } catch {
-            record = null;
-          }
+        if (update && !map(response.body) && !isWriteAcknowledgement(response)) {
+          return unresolvedWrite(response, `updated-${cfg.root}`, `${cfg.kind} update accepted`);
         }
+        const parentId = input[cfg.parent] as number;
+        const childId = input[cfg.child] as number;
+        const verify = update ? await verifyUpdate(response, cfg.root, childId, fields, async () =>
+          (await findListItem(ctx.client, collectionPath(cfg, parentId) + '.json',
+            cfg.children, cfg.root, childId, map)).item) : undefined;
+        if (update) {
+          const unverified = unverifiedUpdate(response, cfg.kind, { [cfg.parent]: parentId, [cfg.child]: childId }, verify);
+          if (unverified) return unverified;
+        }
+        const record = update ? map(verify!.raw) : await mutationRecord(response, cfg.root, map);
         if (!record) return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.root}`,
           `${cfg.kind} ${update ? 'update' : 'creation'} accepted`);
         return structuredResult(

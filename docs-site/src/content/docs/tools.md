@@ -209,7 +209,7 @@ Time entries are scoped to a parent `incident`, `problem`, `change`, or `release
 
 - **`swsd_upload_attachment`**: upload evidence to incidents, problems, changes, releases, solutions, hardware assets, other assets, or configuration items. Use `content_base64` for HTTP/hosted clients; `file_path` is allowed only in stdio mode. Files are limited to [SWSD's 25 MB per-file maximum](https://documentation.solarwinds.com/en/success_center/swsd/content/completeguidetoswsd/globalsettings-attachmentsettings.htm). For local clients, set `SWSD_ATTACHMENT_ROOT` to restrict resolved file paths to one directory.
 - **`swsd_delete_attachment`**: preview deletion with `object_type`, the internal parent `id` and `attachment_id`. Confirm with the same parent and `confirm_id` set to the attachment ID. The tool checks the parent on both calls.
-- **`swsd_delete_incident`**: the preview gives the attachment count. SWSD leaves attached files behind when deleting an incident. Include `delete_attachments: true` in the preview and confirmed call to remove those files first. If any attachment deletion fails, the tool reports each outcome and retains the incident.
+- **`swsd_delete_incident`**: the preview gives the attachment count. SWSD leaves attached files behind when deleting an incident. Include `delete_attachments: true` in the preview and confirmed call to remove those files first. If any attachment deletion fails, the tool reports each outcome and retains the incident. Copy the preview’s `attachment_ids` into `confirm_attachment_ids` on confirmation. If membership changes, the tool returns a fresh preview for approval and sends no DELETE requests.
 
 ---
 

@@ -149,7 +149,9 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
 
   it('posts a task with the task envelope and nested assignee', async () => {
     const { client, invoke } = setup('swsd_create_record_task');
-    client.setPostResponse({ id: '11', name: NAME, state: 'New', assignee: { email: EMAIL }, due_at: DUE_AT });
+    const created = { id: '11', name: NAME, state: 'New', assignee: { email: EMAIL }, due_at: DUE_AT };
+    client.setPostResponse(created);
+    client.setLookupBody([{ task: created }]);
 
     const result = await invoke({ ...ref, name: NAME, assignee_email: EMAIL, due_at: DUE_AT });
 
@@ -158,6 +160,7 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         type: 'post', path: basePath + '/tasks.json',
         body: { task: { name: NAME, assignee: { email: EMAIL }, due_at: DUE_AT } },
       },
+      { type: 'get', path: basePath + '/tasks.json', params: { page: 1, per_page: 100 } },
     ]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({

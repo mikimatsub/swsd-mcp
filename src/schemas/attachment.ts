@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 /** SWSD limits each uploaded file to 25 MB. */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const MAX_INCIDENT_ATTACHMENTS = 1_000;
 export const MAX_ATTACHMENT_BASE64_CHARS = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4;
 export const MAX_ATTACHMENT_FILE_NAME_CHARS = 255;
 export const MAX_ATTACHMENT_PATH_CHARS = 4_096;

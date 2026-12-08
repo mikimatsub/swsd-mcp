@@ -37,7 +37,7 @@ export function registerListIncidentTasks(server: McpServer, ctx: ToolContext): 
         const observed = await readIncidentTaskPage(ctx.client, resolvedIncidentId, page, per_page, new PageWalk(page));
         const tasks = observed.items.map(raw => toListedTask(raw, include_completed_at)).filter(task => task !== null);
         const { pagination } = observed;
-        if (observed.complete) pagination.total = tasks.length;
+        if (observed.complete && pagination.total === undefined) pagination.total = tasks.length;
         return structuredResult(
           { tasks, count: tasks.length, pagination, incident_id: resolvedIncidentId },
           `Returned ${String(tasks.length)} task${tasks.length === 1 ? '' : 's'} on incident ${String(resolvedIncidentId)}.` +

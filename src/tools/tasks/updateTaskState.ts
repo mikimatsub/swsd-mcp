@@ -1,13 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { UpdateTaskStateInput } from '../../schemas/task.js';
 import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { buildTaskWritePayload, completionTimestamp, taskCompletion, toTask } from '../../swsd/mappers/task.js';
 import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import { taskReadBack } from './taskWrite.js';
+import { unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateTaskState(server: McpServer, ctx: ToolContext): void {
@@ -34,17 +34,19 @@ export function registerUpdateTaskState(server: McpServer, ctx: ToolContext): vo
           action: `set task ${String(task_id)} on incident ${String(resolvedIncidentId)} to ${state}`,
         });
         if (gated) return gated;
-        await ctx.client.put(path, payload);
-        const raw = await taskReadBack(ctx.client, resolvedIncidentId, task_id);
-        const task = toTask(raw);
-        const timestamp = raw && completionTimestamp(raw);
-        const verified = timestamp === undefined ? raw && taskCompletion(raw) : timestamp !== null;
-        if (!task || verified === undefined) return toolError('SWSD acknowledged the task update, but completion could not be verified.');
-        if (verified !== completed || task.completed !== completed) {
-          return toolError('SWSD acknowledged the task update, but the stored completion did not match the request.');
-        }
+        const response = await ctx.client.put(path, payload);
+        const verify = await verifyUpdate(response, 'task', task_id, { completion: completed },
+          () => taskReadBack(ctx.client, resolvedIncidentId, task_id), {
+            stored: raw => {
+              const timestamp = completionTimestamp(raw);
+              if (timestamp !== undefined && (timestamp !== null) !== completed) return !completed;
+              return taskCompletion(raw);
+            },
+          });
+        const unverified = unverifiedUpdate(response, 'Task', { incident_id: resolvedIncidentId, task_id }, verify);
+        if (unverified) return unverified;
         return structuredResult(
-          { task },
+          { task: toTask(verify!.raw) },
           `Task ${String(task_id)} on incident ${String(resolvedIncidentId)} is ${state}.`,
         );
       } catch (err) {

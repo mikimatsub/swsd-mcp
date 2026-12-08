@@ -5,25 +5,24 @@ import { hydrateFilterRecord } from './verifiedFilterRecord.js';
 
 export async function verifyIncidentPredicates(
   client: SwsdClient, id: number, row: Record<string, unknown>, cutoff: IncidentTimestamp | undefined,
-  matchText?: (row: Record<string, unknown>) => boolean | undefined,
+  predicate?: (row: Record<string, unknown>) => boolean | undefined,
+  scope?: (row: Record<string, unknown>) => void,
 ) {
-  const updatedAt = typeof row.updated_at === 'string' ? row.updated_at : undefined;
-  const date = passesUpdatedCutoff(updatedAt, cutoff);
-  if (date === false) return { match: false };
-  const text = matchText ? matchText(row) : true;
-  if (text === false) return { match: false };
-  if (date && text) return { match: true, updatedAt };
+  const evaluate = (current: Record<string, unknown>) => {
+    const date = passesUpdatedCutoff(current.updated_at, cutoff);
+    const matches = predicate ? predicate(current) : true;
+    return date === false || matches === false ? false : date && matches;
+  };
+  const match = evaluate(row);
+  if (match !== undefined) return { match, row };
 
   const hydrated = { ...row };
   try {
     await hydrateFilterRecord(client, hydrated, id, { collection: 'incidents', key: 'incident' }, { layout: 'long' });
+    scope?.(hydrated);
+    return { match: evaluate(hydrated), row: hydrated };
   } catch {
     // Keep the observed candidates and report the exact match count as unknown.
-    return { match: undefined };
+    return { match: undefined, row };
   }
-  const verifiedUpdate = date === undefined && typeof hydrated.updated_at === 'string' ? hydrated.updated_at : updatedAt;
-  const verifiedDate = date ?? passesUpdatedCutoff(verifiedUpdate, cutoff);
-  const verifiedText = text ?? matchText?.(hydrated);
-  const match = verifiedDate === false || verifiedText === false ? false : verifiedDate && verifiedText;
-  return { match, updatedAt: verifiedUpdate };
 }

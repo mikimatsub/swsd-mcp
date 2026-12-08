@@ -9,7 +9,9 @@ import { toGenericRecordSummary } from '../../swsd/mappers/record.js';
 import { unwrapRecord } from '../../swsd/recordShape.js';
 import { findListItem } from '../../swsd/list-helper.js';
 import { attachmentPath, parentAttachments, readAttachmentParent } from '../../swsd/recordAttachments.js';
+import { deletionReceiptMatches } from './writeResult.js';
 import { ListIncidentTasksInput } from '../../schemas/task.js';
+import { MAX_INCIDENT_ATTACHMENTS } from '../../schemas/attachment.js';
 import { RECORD_REFERENCE_DESCRIPTION, resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from './writeMode.js';
 
@@ -32,6 +34,8 @@ interface SafeDeleteConfig {
 const DeleteIncidentInput = SafeDeleteInput.extend({
   delete_attachments: z.boolean().optional()
     .describe('Preview and, after confirmation, delete the incident’s attached files before deleting the incident.'),
+  confirm_attachment_ids: z.array(SafeDeleteInput.shape.id).max(MAX_INCIDENT_ATTACHMENTS).optional()
+    .describe('Exact attachment_ids from the preview, including an empty array when there are no files. Required to confirm attachment cleanup.'),
 });
 
 export function registerSafeDelete(
@@ -50,8 +54,8 @@ export function registerSafeDelete(
         'First call without confirmation to preview the record. Ask the user to confirm, ' +
         'then re-call with confirm:true and confirm_id equal to the previewed internal id. ' +
         'Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests.' +
-        (incidentAttachments ? ' The preview includes the attachment count. SWSD leaves attachments behind. ' +
-          'Pass delete_attachments:true in preview and confirmation to delete them first.' : ''),
+        (incidentAttachments ? ' The preview includes the attachment count and IDs. SWSD leaves attachments behind. ' +
+          'Pass delete_attachments:true in preview and confirmation and copy attachment_ids to confirm_attachment_ids.' : ''),
       inputSchema: incidentAttachments ? DeleteIncidentInput : SafeDeleteInput,
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: true },
     },
@@ -93,21 +97,36 @@ export function registerSafeDelete(
         if (gated?.isError) return gated;
         const attachments = incidentAttachments && raw ? parentAttachments(raw) : undefined;
         const deleteAttachments = 'delete_attachments' in input && input.delete_attachments === true;
+        if (deleteAttachments && attachments && attachments.size > MAX_INCIDENT_ATTACHMENTS) {
+          return toolError(`This incident exceeds the ${MAX_INCIDENT_ATTACHMENTS}-attachment cleanup limit. No DELETE request was sent.`);
+        }
+        const attachmentIds = attachments && [...attachments.keys()].sort((a, b) => a - b);
+        const confirmedIds = 'confirm_attachment_ids' in input ? input.confirm_attachment_ids : undefined;
+        const sameAttachments = Array.isArray(confirmedIds) && attachmentIds &&
+          new Set(confirmedIds).size === confirmedIds.length &&
+          confirmedIds.length === attachmentIds.length && confirmedIds.every(id => attachments?.has(id));
+        const confirmRecord = input.confirm === true && input.confirm_id === id;
+        if (!gated && confirmRecord && deleteAttachments && !attachments) {
+          return toolError('Could not verify the incident attachments. No DELETE request was sent.');
+        }
         const attachmentNotice = !incidentAttachments ? '' :
           ` ${attachments ? `Attached files: ${attachments.size}.` : 'Attachment count is unavailable.'} ` +
           (deleteAttachments ? 'The confirmed operation deletes verified attachments first.' : 'SWSD leaves attachments behind when it deletes the incident.');
-        if (gated || input.confirm !== true || input.confirm_id !== id) {
+        if (gated || !confirmRecord || (deleteAttachments && !sameAttachments)) {
           const hint =
             `Ask the user to confirm deletion of this ${kind}, then re-call with ` +
             `confirm:true and confirm_id:${String(id)} (the internal id).` +
-            (deleteAttachments ? ' Include delete_attachments:true after confirming deletion of the attached files.' : '');
+            (deleteAttachments ? attachmentIds
+              ? ' Include delete_attachments:true and copy attachment_ids to confirm_attachment_ids after confirming the attached files.'
+              : ' Preview the attached files again before confirming cleanup.' : '');
           return structuredResult(
             {
               ...(gated ? { dry_run: true } : { confirmation_required: true }),
               would_delete: record,
               request,
               hint,
-              ...(incidentAttachments && { attachment_count: attachments?.size ?? null, delete_attachments: deleteAttachments }),
+              ...(incidentAttachments && { attachment_count: attachments?.size ?? null, attachment_ids: attachmentIds ?? null,
+                delete_attachments: deleteAttachments }),
             },
             `${gated ? 'Dry run' : 'Confirmation required'}: would delete ${kind} ${String(id)}: ${record.name}. ` +
               `No DELETE request was sent. ${hint}${attachmentNotice}`,
@@ -115,25 +134,32 @@ export function registerSafeDelete(
         }
 
         let attachment_results;
-        if (deleteAttachments) {
-          if (!attachments) return toolError('Could not verify the incident attachments. No DELETE request was sent.');
+        if (deleteAttachments && attachmentIds) {
           attachment_results = [];
-          for (const attachmentId of attachments.keys()) {
+          for (const attachmentId of attachmentIds) {
             try {
-              await ctx.client.delete(attachmentPath(attachmentId));
-              attachment_results.push({ id: attachmentId, deleted: true });
+              const receipt = await ctx.client.delete(attachmentPath(attachmentId));
+              const deleted = deletionReceiptMatches(receipt.body, attachmentId);
+              attachment_results.push({ id: attachmentId, deleted,
+                ...(!deleted && { acknowledged: true, verified: false, error: 'SWSD returned a contradictory attachment deletion receipt.' }) });
+              if (!deleted) break;
             } catch (error) {
               attachment_results.push({ id: attachmentId, deleted: false, error: mapSwsdError(error).content[0] });
             }
           }
           if (attachment_results.some(result => !result.deleted)) {
             const result = structuredResult({ deleted: false, record, request, attachment_results },
-              'At least one attachment could not be deleted. The incident remains in SWSD.');
+              'Deletion could not be verified for at least one attachment. The incident remains in SWSD. Check SWSD before repeating.');
             return { ...result, isError: true };
           }
         }
         try {
-          await ctx.client.delete(path);
+          const receipt = await ctx.client.delete(path);
+          if (!deletionReceiptMatches(receipt.body, id)) {
+            const result = structuredResult({ deleted: false, record, request, ...(attachment_results && { attachment_results }) },
+              'SWSD returned a contradictory deletion receipt. Check SWSD before repeating the operation.');
+            return { ...result, isError: true };
+          }
         } catch (error) {
           if (!attachment_results) throw error;
           const result = mapSwsdError(error);
@@ -157,7 +183,7 @@ interface SafeSubresourceDeleteConfig {
   idField: 'comment_id' | 'task_id' | 'time_track_id';
   envelopeKey: 'comment' | 'task' | 'time_track';
   summarize: (raw: unknown) => ({ id: number } & Record<string, unknown>) | null;
-  read?: (client: SwsdClient, incidentId: number, id: number) => Promise<unknown>;
+  read?: (client: SwsdClient, incidentId: number, id: number) => Promise<{ item?: unknown; exhausted: boolean }>;
 }
 
 /** Verify a sub-record through its parent using the supported detail or collection read. */
@@ -198,8 +224,9 @@ export function registerSafeSubresourceDelete(
         const { id: incidentId } = await resolveIncidentRef(incidentRef, ctx.client);
         const parentPath = `/incidents/${String(incidentId)}/${collection}`;
         const request = { method: 'DELETE' as const, path: `${parentPath}/${String(id)}.json` };
-        const { item, exhausted } = read
-          ? { item: summarize(await read(ctx.client, incidentId, id)), exhausted: true }
+        const found = read ? await read(ctx.client, incidentId, id) : undefined;
+        const { item, exhausted } = found
+          ? { item: summarize(found.item), exhausted: found.exhausted }
           : await findListItem(ctx.client, `${parentPath}.json`, collection, envelopeKey, id, summarize);
         if (item?.id !== id) {
           return exhausted
@@ -227,7 +254,10 @@ export function registerSafeSubresourceDelete(
               `No DELETE request was sent. ${hint}`,
           );
         }
-        await ctx.client.delete(request.path);
+        const receipt = await ctx.client.delete(request.path);
+        if (!deletionReceiptMatches(receipt.body, id)) {
+          return toolError('SWSD returned a contradictory deletion receipt.', 'Check SWSD before repeating the operation.');
+        }
         return structuredResult(
           { deleted: true, record, request },
           `Deleted ${kind} ${String(id)} on incident ${String(incidentId)}.`,

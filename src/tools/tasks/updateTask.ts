@@ -3,11 +3,12 @@ import { UpdateTaskInput } from '../../schemas/task.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
+import { buildTaskWritePayload, taskCompletion, toTask } from '../../swsd/mappers/task.js';
 import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { acknowledgedWrite, mutationRecord } from '../shared/writeResult.js';
+import { unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
+import { parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 import { taskDueWarning, taskReadBack } from './taskWrite.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -40,17 +41,25 @@ export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        const projection = await mutationRecord(response, 'task', toTask);
-        const returned = projection?.id === task_id ? projection : null;
-        const readBack = due_at !== undefined || !returned
-          ? toTask(await taskReadBack(ctx.client, resolvedIncidentId, task_id)) : null;
-        const task = readBack ?? returned;
-        const summary = `Updated task ${task_id} on incident ${resolvedIncidentId} (${changed.join(', ')}).`;
-        if (!task) return acknowledgedWrite(response.status, `Task ${task_id} update accepted`,
-          { task_id, incident_id: resolvedIncidentId, changed_fields: changed });
-        const warning = taskDueWarning(due_at, readBack?.due_at);
+        const verify = await verifyUpdate(response, 'task', task_id, payload.task,
+          () => taskReadBack(ctx.client, resolvedIncidentId, task_id), {
+            readBack: due_at !== undefined,
+            stored: (raw, field) => {
+              if (field === 'is_complete') return taskCompletion(raw);
+              if (field === 'due_at') return parseIncidentTimestamp(raw.due_at) ? due_at : raw.due_at === null ? null : undefined;
+              return raw[field];
+            },
+          });
+        const unverified = unverifiedUpdate(response, 'Task', { task_id, incident_id: resolvedIncidentId }, verify);
+        if (unverified) return unverified;
+        const task = toTask(verify!.raw)!;
+        const warning = taskDueWarning(due_at, task.due_at);
+        const verifiedFields = warning ? changed.filter(field => field !== 'due_at') : changed;
+        const summary = warning && !verifiedFields.length
+          ? `SWSD acknowledged the due date update for task ${task_id} on incident ${resolvedIncidentId}.`
+          : `Updated task ${task_id} on incident ${resolvedIncidentId} (${verifiedFields.join(', ')}).`;
         return structuredResult(
-          { task: { ...task, is_complete: task.completed }, changed_fields: changed, ...(warning && { warning }) },
+          { task: { ...task, is_complete: task.completed }, changed_fields: verifiedFields, ...(warning && { warning }) },
           warning ? `${summary} ${warning}` : summary,
         );
       } catch (err) {

@@ -156,11 +156,13 @@ describe.each(CASES)('$stem writes', (spec) => {
     it('sends only provided supported fields and reports exactly changed fields', async () => {
       const { client, invoke } = setup(name);
       client.setPostResponse({ id: ID });
-      client.setPutResponse({ id: ID });
       const fields = update ? spec.partial : spec.minimal;
+      client.setPutResponse({ id: ID, ...fields });
       const result = await invoke({ ...ref, ...fields, unknown: 'ignored', qty: 9, price: 12, notes: 'ignored' });
       expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: { [spec.root]: spec.api(fields) } }]);
-      expect(result.structuredContent).toEqual({ [spec.root]: { id: ID }, ...(update ? { changed_fields: Object.keys(fields) } : {}) });
+      expect(result.structuredContent).toEqual({
+        [spec.root]: { id: ID, ...(update ? fields : {}) }, ...(update ? { changed_fields: Object.keys(fields) } : {}),
+      });
     });
 
     it.each([null, [], 'invalid', {}, { id: 0 }, { id: -1 }, { id: 1.5 }, { id: Number.MAX_SAFE_INTEGER + 1 }, { id: 'no-id' }].map((body) => ({ body })))(

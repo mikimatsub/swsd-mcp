@@ -1,9 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateRecordTaskInput } from '../../schemas/recordCommentsTasks.js';
-import { structuredResult } from '../../mcp/output.js';
-import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
+import { buildTaskWritePayload } from '../../swsd/mappers/task.js';
+import { nestedTaskPath } from '../../swsd/incidentTasks.js';
+import { createdTaskResult } from './taskWrite.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -26,7 +26,7 @@ export function registerCreateRecordTask(server: McpServer, ctx: ToolContext): v
           due_at,
           assignee_email,
         });
-        const path = `/${record_type}/${String(record_id)}/tasks.json`;
+        const path = nestedTaskPath(record_type, record_id);
         const gated = checkWriteMode(ctx, {
           method: 'POST',
           path,
@@ -35,12 +35,7 @@ export function registerCreateRecordTask(server: McpServer, ctx: ToolContext): v
         });
         if (gated) return gated;
         const response = await ctx.client.post(path, payload);
-        const task = await mutationRecord(response, 'task', toTask);
-        if (!task) return unresolvedWrite(response, 'created-task', 'Task creation accepted', { record_type, record_id });
-        return structuredResult(
-          { task },
-          `Created task ${String(task.id)} on ${record_type} record ${String(record_id)}: ${task.name || '(no name)'}`,
-        );
+        return await createdTaskResult(ctx.client, response, record_type, record_id, due_at);
       } catch (err) {
         return mapSwsdError(err);
       }

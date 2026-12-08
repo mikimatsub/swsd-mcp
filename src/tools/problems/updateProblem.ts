@@ -9,7 +9,7 @@ import {
 } from '../../swsd/mappers/problem.js';
 import { resolveProblemRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { readWriteDetail, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateProblem(server: McpServer, ctx: ToolContext): void {
@@ -45,10 +45,11 @@ export function registerUpdateProblem(server: McpServer, ctx: ToolContext): void
         if (gated) return gated;
         const changed = Object.keys(payload.problem);
         const response = await ctx.client.put(path, payload);
-        const problem = await mutationRecord(response, 'problem', toProblemDetail,
-          { client: ctx.client, path, id: resolvedId });
-        if (!problem) return unresolvedWrite(response, 'updated-problem', 'Problem update accepted',
-          { problem_id: resolvedId, changed_fields: changed });
+        const verify = await verifyUpdate(response, 'problem', resolvedId, payload.problem,
+          () => readWriteDetail(ctx.client, path));
+        const unverified = unverifiedUpdate(response, 'Problem', { problem_id: resolvedId }, verify);
+        if (unverified) return unverified;
+        const problem = toProblemDetail(verify!.raw);
         return structuredResult(
           { problem, changed_fields: changed },
           `Updated problem ${String(resolvedId)} (${changed.join(', ')}).`,

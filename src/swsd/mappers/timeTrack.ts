@@ -1,4 +1,4 @@
-import { wireId } from '../recordShape.js';
+import { unwrapRecord, wireId } from '../recordShape.js';
 
 export interface TimeTrackSummary {
   id: number;
@@ -9,14 +9,20 @@ export interface TimeTrackSummary {
   updated_at?: string;
 }
 
-export function toTimeTrack(raw: unknown): TimeTrackSummary | null {
-  if (!isPlainObject(raw)) return null;
-  const id = wireId(raw.id);
+export function timeTrackRecord(value: unknown): (Record<string, unknown> & { id: number; minutes_parsed?: number }) | null {
+  const raw = unwrapRecord(value, 'time_track');
+  const id = wireId(raw?.id);
   if (id === undefined) return null;
+  return { ...raw, id, minutes_parsed: numberOrUndefined(raw?.minutes) ?? numberOrUndefined(raw?.minutes_parsed) };
+}
+
+export function toTimeTrack(value: unknown): TimeTrackSummary | null {
+  const raw = timeTrackRecord(value);
+  if (!raw) return null;
   return {
-    id,
+    id: raw.id,
     name: typeof raw.name === 'string' ? raw.name : '',
-    minutes_parsed: numberOrUndefined(raw.minutes) ?? numberOrUndefined(raw.minutes_parsed),
+    minutes_parsed: raw.minutes_parsed,
     creator: nestedPerson(raw.creator),
     created_at: stringOrUndefined(raw.created_at),
     updated_at: stringOrUndefined(raw.updated_at),

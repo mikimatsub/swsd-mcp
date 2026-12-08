@@ -14,5 +14,16 @@ export async function hydrateFilterRecord(
     delete row.description;
     delete row.description_no_html;
   }
+  if (resource.key === 'incident') {
+    if (Object.hasOwn(detail, 'subcategory') || Object.hasOwn(detail, 'sub_category')) {
+      delete row.subcategory;
+      delete row.sub_category;
+    }
+    // A detail that updates SLA evidence may leave its companion field unreadable.
+    if (Object.hasOwn(detail, 'due_at') || Object.hasOwn(detail, 'sla_violations')) {
+      delete row.due_at;
+      delete row.sla_violations;
+    }
+  }
   Object.assign(row, detail);
 }

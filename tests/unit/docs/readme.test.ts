@@ -70,6 +70,33 @@ it('R2-17 documents the stats compatibility path in both changelogs', () => {
   expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
 });
 
+it('R9 #15 documents the pinned Windows profile counts and the candidate alias', () => {
+  const quickstart = readFileSync(resolve('docs-site/src/content/docs/quickstart.md'), 'utf8');
+  const windows = readFileSync(resolve('docs-site/src/content/docs/windows.mdx'), 'utf8');
+  const catalog = JSON.parse(readFileSync(resolve('plugins/swsd/assets/tool-catalog.json'), 'utf8')) as
+    { profiles: string[]; unreleased?: boolean }[];
+  for (const label of ['Triage', 'Agent', 'Knowledge', 'Operations']) {
+    const count = catalog.filter(tool => !tool.unreleased && tool.profiles.includes(label.toLowerCase())).length;
+    for (const doc of [README, quickstart]) {
+      expect(doc).toContain(`**${label}** (${count}${label === 'Triage' ? ' tools' : ''})`);
+    }
+    expect(windows).toContain(`| ${label} | ${count} |`);
+  }
+  expect(windows).toContain(`${PROFILE_TOOLS.operations.length} tools in Operations and its Full alias`);
+  for (const doc of [README, windows]) expect(doc).toMatch(/screenshots[^\n]*companion 3\.3\.0/);
+});
+
+it('R9 #16 classifies optional completion timestamps under Added in both changelogs', () => {
+  const root = readFileSync(resolve('CHANGELOG.md'));
+  expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
+  const unreleased = root.toString().split(/^## /m).find(section => section.startsWith('[Unreleased]')) ?? '';
+  const added = unreleased.split(/^### Added\r?\n/m)[1]?.split(/^### /m)[0];
+  const fixed = unreleased.split(/^### Fixed\r?\n/m)[1]?.split(/^### /m)[0];
+  expect(added).toContain('include_completed_at');
+  expect(fixed).toMatch(/incident (?:sub-)?task pagination/);
+  expect(fixed).not.toContain('include_completed_at');
+});
+
 it('documents stats errors for incomplete populations or contradictory evidence and success for sparse fields', () => {
   expect(TOOLS_DOC).toContain('Incomplete population scans or contradictory evidence for required metrics return an incomplete-result error');
   expect(TOOLS_DOC).toContain('When both scans verify the ticket population, the default succeeds with sparse optional fields');

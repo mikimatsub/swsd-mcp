@@ -106,8 +106,9 @@ describe('swsd_update_task', () => {
 
   it('sends the exact live payload and reports changed_fields', async () => {
     const { client, tool, invoke, path } = setupUpdate();
-    client.setPutResponse({ task: { id: SUB_ID, name: input.name, is_complete: false, due_at: input.due_at } });
-    client.setLookupBody({ task: { id: SUB_ID, name: input.name, is_complete: false, due_at: input.due_at } });
+    const stored = { id: SUB_ID, name: input.name, is_complete: false, due_at: input.due_at, assignee: { email: input.assignee_email } };
+    client.setPutResponse({ task: stored });
+    client.setLookupBody({ task: stored });
     const result = await invoke(input);
     expect(result.isError).toBeUndefined();
     expect(client.calls).toEqual([{ type: 'put', path, body: payload }, { type: 'get', path, params: {} }]);
@@ -140,6 +141,7 @@ describe('swsd_update_task', () => {
       { id: INCIDENT_ID + 1, number: INCIDENT_NUMBER + 1, name: 'Substring collision 4501' },
       { id: INCIDENT_ID, number: INCIDENT_NUMBER },
     ]);
+    client.setPutResponse({ task: { id: SUB_ID, name: input.name } });
     const result = await invoke({ incident_id: INCIDENT_NUMBER, task_id: SUB_ID, name: input.name });
     expect(result.isError).toBeUndefined();
     expect(client.calls).toEqual([
@@ -250,12 +252,15 @@ describe.each(DELETES)('$name', (config) => {
   it('returns not-found without DELETE when the sub-record is absent', async () => {
     const { client, invoke, listCall } = setupDelete(config);
     const wrongItem = { ...config.raw, id: SUB_ID + 1 };
-    client.setLookupBody(config.kind === 'task' ? { task: wrongItem } : [wrongItem]);
+    client.setLookupBody([wrongItem]);
+    const taskList = `/incidents/${INCIDENT_ID}/tasks.json`;
+    if (config.kind === 'task') client.setBodyForPath(path => path === listCall.path, { task: wrongItem });
     const result = await invoke({ confirm: true, confirm_id: SUB_ID });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('not found on incident');
     expect(result.structuredContent).toBeUndefined();
-    expect(client.calls).toEqual([listCall]);
+    expect(client.calls).toEqual([listCall,
+      ...(config.kind === 'task' ? [{ type: 'get', path: taskList, params: { page: 1, per_page: 100 } }] : [])]);
   });
 
   it('verifies the record and sends one confirmed DELETE with an audit-friendly result', async () => {
@@ -338,7 +343,10 @@ describe.each(DELETES)('$name HTTP outcomes', (config) => {
     const result = await invoke({ confirm: true, confirm_id: SUB_ID });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('Not found: Synthetic missing incident');
-    if (config.kind === 'task') expect(get).toHaveBeenCalledExactlyOnceWith(listPath, undefined, undefined, { detail: true });
+    if (config.kind === 'task') expect(get.mock.calls).toEqual([
+      [listPath, undefined, undefined, { detail: true }],
+      [`/incidents/${INCIDENT_ID}/tasks.json`, { page: 1, per_page: 100 }, 'tasks', { pagination: 'body' }],
+    ]);
     else expect(get).toHaveBeenCalledExactlyOnceWith(listPath, { page: 1, per_page: 100 });
     expect(client.calls).toEqual([]);
   });

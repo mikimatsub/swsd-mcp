@@ -24,7 +24,7 @@ describe('swsd_create_incident_task', () => {
 
   it('posts all provided fields under the `task` envelope and returns the new task', async () => {
     // 9-digit id → no resolver lookup; POST goes straight through.
-    client.setPostResponse({
+    const created = {
       id: 22222,
       name: 'Run rollback playbook',
       description: 'See runbook 4.2',
@@ -34,7 +34,9 @@ describe('swsd_create_incident_task', () => {
       due_at: '2026-06-15T17:00:00Z',
       created_at: '2026-05-08T00:00:00Z',
       updated_at: '2026-05-08T00:00:00Z',
-    });
+    };
+    client.setPostResponse(created);
+    client.setLookupBody({ task: created });
 
     const result = (await tool.handler(
       {

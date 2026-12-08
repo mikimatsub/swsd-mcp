@@ -1,5 +1,6 @@
 import type { TaskSummary } from '../types.js';
 import { record, wireId } from '../recordShape.js';
+import { parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 
 /**
  * Wire shape for SWSD incident sub-tasks (from `/incidents/{id}/tasks.json`,
@@ -21,12 +22,14 @@ import { record, wireId } from '../recordShape.js';
  */
 export function taskCompletion(raw: Record<string, unknown>): boolean | undefined {
   if (typeof raw.is_complete === 'boolean') return raw.is_complete;
-  if (typeof raw.state === 'string' && raw.state.trim()) return raw.state === 'Completed';
+  if (typeof raw.state === 'string' && raw.state.trim()) return raw.state.trim().toLowerCase() === 'completed';
   return completionTimestamp(raw) === undefined ? undefined : raw.completed_at != null;
 }
 
 export function completionTimestamp(raw: Record<string, unknown>): string | null | undefined {
-  return raw.completed_at === null ? null : stringOrUndefined(raw.completed_at);
+  const value = raw.completed_at;
+  if (value === null) return null;
+  return typeof value === 'string' && value.includes('T') && parseIncidentTimestamp(value) ? value : undefined;
 }
 
 export function toTask(value: unknown): TaskSummary | null {
@@ -37,7 +40,7 @@ export function toTask(value: unknown): TaskSummary | null {
   const rawState = stringOrEmpty(raw.state);
   const completed = taskCompletion(raw) ?? false;
   const state = typeof raw.is_complete === 'boolean'
-    ? completed ? 'Completed' : rawState && rawState !== 'Completed' ? rawState : 'New'
+    ? completed ? 'Completed' : rawState && rawState.trim().toLowerCase() !== 'completed' ? rawState : 'New'
     : rawState || (completed ? 'Completed' : '');
   return {
     id,

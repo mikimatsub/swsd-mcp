@@ -25,7 +25,7 @@ import {
   type LifecycleWriteFields,
 } from '../../swsd/mappers/record.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { mutationRecord, readWriteDetail, unresolvedWrite, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const PersonOutput = z
@@ -607,10 +607,13 @@ function registerUpdateTool(
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        const record = await mutationRecord(response, cfg.root, toGenericRecordDetail, { client: ctx.client, path, id });
-        if (!record) return unresolvedWrite(response, `updated-${cfg.root}`, `${cfg.labelSingular} update accepted`, { id });
-        const name = typeof record.name === 'string' ? `: ${record.name}` : '';
-        return structuredResult({ [cfg.root]: record }, `Updated ${cfg.labelSingular} ${String(record.id)}${name}`);
+        const verify = await verifyUpdate(response, cfg.root, id, payload[cfg.root]!,
+          () => readWriteDetail(ctx.client, path));
+        const unverified = unverifiedUpdate(response, cfg.labelSingular, { id }, verify);
+        if (unverified) return unverified;
+        const detail = toGenericRecordDetail(verify!.raw)!;
+        const name = typeof detail.name === 'string' ? `: ${detail.name}` : '';
+        return structuredResult({ [cfg.root]: detail }, `Updated ${cfg.labelSingular} ${String(detail.id)}${name}`);
       } catch (err) {
         return mapSwsdError(err);
       }

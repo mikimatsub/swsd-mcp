@@ -44,7 +44,7 @@ it('preserves the input and default output contracts of all 148 tools discovered
       // These optional inputs negotiate additional behavior without changing published fields.
       const additions = name === 'swsd_ticket_stats' ? ['result_format', 'group']
         : negotiatedTools.has(name) ? ['result_format'] : [];
-      if (name === 'swsd_delete_incident') additions.push('delete_attachments');
+      if (name === 'swsd_delete_incident') additions.push('delete_attachments', 'confirm_attachment_ids');
       if (taskLists.has(name)) additions.push('include_completed_at');
       for (const key of additions) {
         expect(currentProperties, name).toHaveProperty(key);

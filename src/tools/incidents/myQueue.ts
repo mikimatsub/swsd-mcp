@@ -16,7 +16,7 @@ import { record } from '../../swsd/recordShape.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
 import { planIncidentDates } from '../../utils/incidentDates.js';
 import { verifyIncidentPredicates } from '../../utils/incidentPredicates.js';
-import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
+import { assignmentParams, requireAssignmentScope, requireIncidentLabels } from '../../utils/incidentScope.js';
 import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -109,13 +109,16 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         let unreadableUpdate = false;
         const withRisk = [];
         for (const { incident, row } of observed?.items ?? []) {
-          const raw = record(row)!;
-          const { match, updatedAt } = await verifyIncidentPredicates(ctx.client, incident.id, raw, updated.cutoff);
+          const { match, row: current } = await verifyIncidentPredicates(ctx.client, incident.id, record(row)!, updated.cutoff, undefined,
+            hydrated => {
+              requireAssignmentScope(hydrated, input.assigned_to_group, assignee);
+              requireIncidentLabels(hydrated, input);
+            });
           unreadableUpdate ||= match === undefined;
           if (!match) continue;
-          const risk = computeSlaRisk(raw.due_at, raw.sla_violations, 24, now);
+          const risk = computeSlaRisk(current.due_at, current.sla_violations, 24, now);
           if (!risk) unreadableRisk++;
-          else withRisk.push({ ...incident, updated_at: updatedAt, ...risk });
+          else withRisk.push({ ...toIncidentSummary(current)!, ...risk });
         }
 
         const clientFilterApplied = assignee !== null && (updated.cutoff !== undefined || unreadableRisk > 0);

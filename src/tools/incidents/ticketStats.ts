@@ -52,7 +52,8 @@ function individualAssignment(value: unknown): boolean | undefined {
 }
 
 function categoryLabel(value: unknown): string | null | undefined {
-  if (value === null || (typeof value === 'string' && !value.trim())) return null;
+  if (value === null) return null;
+  if (typeof value === 'string') return value.trim() || null;
   const category = record(value);
   if (typeof category?.name !== 'string') return undefined;
   return category.name.trim() || (wireId(category.id) === undefined ? null : undefined);
@@ -192,6 +193,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
       let conflictingMetrics = false;
       let conflictingProjections = 0;
       let conflictingCategories = 0;
+      let unresolvedCategories = 0;
       const states = new Map<string, number>();
       const priorities = new Map<string, number>();
       const assignees = new Map<string, number>();
@@ -212,6 +214,7 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
             email: assigned ? normalizedEmail(summary.assignee_email) : undefined,
             assigneeId: assigned ? wireId(record(detail.assignee)?.id) : undefined,
             category: categoryLabel(detail.category),
+            categoryId: wireId(record(detail.category)?.id),
           };
         });
         for (const stream of [createdStream, updatedStream]) {
@@ -277,8 +280,14 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
           else unresolvedAssigneeIdentity++;
         }
         const category = agreed('category');
-        if (category.conflict) conflictingCategories++;
-        increment(categories, category.value ?? (category.conflict ? 'Unknown' : 'Uncategorized'));
+        const categoryId = agreed('categoryId');
+        if (category.conflict || categoryId.conflict || (category.value === null && categoryId.value !== undefined)) {
+          conflictingCategories++;
+          increment(categories, 'Unknown');
+        } else if (category.value === undefined) {
+          unresolvedCategories++;
+          increment(categories, 'Unknown');
+        } else increment(categories, category.value ?? 'Uncategorized');
         if (projectionConflict) conflictingProjections++;
       }
       for (const { coverage } of inconsistentStreams) {
@@ -327,16 +336,20 @@ export function registerTicketStats(server: McpServer, ctx: ToolContext): void {
         ...(unresolvedBreachStatus ? { breached: 'lower_bound' } : {}),
         ...(missingResolvedAt ? { resolved_in_window: 'recorded' } : {}),
         ...(incompleteBreakdown ? { by_assignee: 'lower_bound' } : {}),
+        ...(conflictingCategories || unresolvedCategories ? { by_category: 'unresolved_labels' } : {}),
       };
       const breakdownNote = incompleteBreakdown
         ? ` The assignee breakdown is incomplete for ${incompleteBreakdown} tickets with unresolved assignee data. Displayed assignee counts are lower bounds.`
         : '';
       const categoryNote = conflictingCategories
         ? ` Tickets with conflicting category projections (${conflictingCategories}) were counted under Unknown.` : '';
+      const missingCategoryNote = unresolvedCategories
+        ? ` Tickets with unreadable or missing category labels (${unresolvedCategories}) were counted under Unknown.` : '';
       const summary = `Ticket stats found ${counts.total} qualifying tickets across ${pagesScanned} pages${team ? ` for ${team.name}` : ''}.` +
         (exact ? '' : ' The exact ticket total is unknown.') +
         ` Among scanned tickets, ${counts.open} were open and ${counts.breached} showed an SLA breach.` +
-        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.` + breakdownNote + categoryNote;
+        ` Resolution timestamps were missing or unreadable on ${missingResolvedAt} scanned tickets.` +
+        breakdownNote + categoryNote + missingCategoryNote;
       const metricMeta = Object.keys(evidence).length ? { 'swsd/ticketStatsMetricEvidence': evidence } : undefined;
       if (input.result_format === 'coverage') return structuredResult(result, summary, metricMeta);
       if (!exact || conflictingMetrics) return toolError(

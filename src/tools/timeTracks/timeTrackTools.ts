@@ -9,11 +9,11 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { fetchAndMap } from '../../swsd/list-helper.js';
-import { buildTimeTrackPayload, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
+import { fetchAndMap, findListItem } from '../../swsd/list-helper.js';
+import { buildTimeTrackPayload, timeTrackRecord, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
 import { registerSafeSubresourceDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { mutationRecord, readWriteDetail, unresolvedWrite, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const TimeTrackOutput = z.object({
@@ -136,13 +136,21 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
         if (gated) return gated;
 
         const response = await ctx.client.put(path, payload);
-        const timeTrack = await mutationRecord(response, 'time_track', toTimeTrack,
-          { client: ctx.client, path, id: time_track_id, readBack: true });
-        if (!timeTrack) return toolError('SWSD acknowledged the time entry update, but the stored entry could not be verified.');
-        if ((name !== undefined && timeTrack.name !== name) ||
-          (minutes_parsed !== undefined && timeTrack.minutes_parsed !== minutes_parsed)) {
-          return toolError('SWSD acknowledged the time entry update, but the stored name or minutes did not match the request.');
-        }
+        const verify = await verifyUpdate(response, 'time_track', time_track_id, payload.time_track, async () => {
+          try {
+            const current = timeTrackRecord(await readWriteDetail(ctx.client, path));
+            if (current?.id === time_track_id && Object.keys(payload.time_track).some(field => current[field] !== undefined)) {
+              return current;
+            }
+          } catch {
+            // Some parents only expose the collection GET.
+          }
+          return (await findListItem(ctx.client, collectionPath(object_type, id),
+            'time_tracks', 'time_track', time_track_id, timeTrackRecord)).item;
+        }, { stored: (raw, field) => field === 'minutes_parsed' ? timeTrackRecord(raw)?.minutes_parsed : raw[field] });
+        const unverified = unverifiedUpdate(response, 'Time entry', { object_type, id, time_track_id }, verify);
+        if (unverified) return unverified;
+        const timeTrack = toTimeTrack(verify!.raw)!;
         return structuredResult(
           { time_track: { ...timeTrack, minutes: timeTrack.minutes_parsed } },
           `Updated time entry ${String(timeTrack.id)} on ${object_type} ${String(id)}.`,

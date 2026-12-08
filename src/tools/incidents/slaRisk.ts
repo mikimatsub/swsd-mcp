@@ -18,7 +18,7 @@ import { record } from '../../swsd/recordShape.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import { planIncidentDates } from '../../utils/incidentDates.js';
 import { verifyIncidentPredicates } from '../../utils/incidentPredicates.js';
-import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
+import { assignmentParams, requireAssignmentScope, requireIncidentLabels } from '../../utils/incidentScope.js';
 import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -125,13 +125,16 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
           pagesScanned++;
           candidatesScanned += raw.length;
           for (const { incident: inc, row } of observed.items) {
-            const raw = record(row)!;
-            const { match, updatedAt } = await verifyIncidentPredicates(ctx.client, inc.id, raw, updatedPlan.cutoff);
+            const { match, row: current } = await verifyIncidentPredicates(ctx.client, inc.id, record(row)!, updatedPlan.cutoff, undefined,
+              hydrated => {
+                requireAssignmentScope(hydrated, input.assigned_to_group, assignee);
+                requireIncidentLabels(hydrated, input);
+              });
             unreadableUpdate ||= match === undefined;
             if (!match) continue;
-            const risk = computeSlaRisk(raw.due_at, raw.sla_violations, atRiskHours, now);
+            const risk = computeSlaRisk(current.due_at, current.sla_violations, atRiskHours, now);
             if (!risk) unreadableRisk++;
-            else if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...inc, updated_at: updatedAt, ...risk });
+            else if (includeNoDue || risk.risk !== 'no_due_date') kept.push({ ...toIncidentSummary(current)!, ...risk });
           }
           if (observed.nextPage === undefined || input.max_results === undefined || kept.length >= input.max_results ||
             pagesScanned >= 10) break;

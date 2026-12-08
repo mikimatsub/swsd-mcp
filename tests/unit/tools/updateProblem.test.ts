@@ -79,7 +79,9 @@ describe('swsd_update_problem', () => {
 
   it('preserves explicit empty text while omitting absent fields', async () => {
     const { client, invoke } = setup();
-    const result = await invoke({ id: ID, root_cause: '', symptoms: '', workaround: '' });
+    const fields = { root_cause: '', symptoms: '', workaround: '' };
+    client.setPutResponse({ ...RECORD, ...fields });
+    const result = await invoke({ id: ID, ...fields });
     expect(client.calls).toEqual([{
       type: 'put', path: PATH,
       body: { problem: { root_cause: '', symptoms: '', workaround: '' } },
@@ -93,6 +95,7 @@ describe('swsd_update_problem', () => {
       { id: ID + 1, number: 4502, name: 'Contains 4501 in its text' },
       RECORD,
     ]);
+    client.setPutResponse({ ...RECORD, state: 'Resolved' });
     await invoke({ id: 4501, state: 'Resolved' });
     expect(client.calls).toEqual([
       { type: 'get', path: '/problems.json', params: { per_page: 100 } },

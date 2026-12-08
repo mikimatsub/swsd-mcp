@@ -1,12 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateIncidentTaskInput } from '../../schemas/task.js';
-import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
+import { buildTaskWritePayload } from '../../swsd/mappers/task.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { acknowledgedWrite, mutationRecord } from '../shared/writeResult.js';
-import { taskDueWarning, taskReadBack } from './taskWrite.js';
+import { createdTaskResult } from './taskWrite.js';
 import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -41,16 +39,7 @@ export function registerCreateIncidentTask(server: McpServer, ctx: ToolContext):
         });
         if (gated) return gated;
         const response = await ctx.client.post(path, payload);
-        const created = await mutationRecord(response, 'task', toTask);
-        if (!created) return acknowledgedWrite(response.status, 'Task creation accepted', { incident_id: resolvedIncidentId });
-        const readBack = due_at === undefined ? null : toTask(await taskReadBack(ctx.client, resolvedIncidentId, created.id));
-        const task = readBack ?? created;
-        const warning = taskDueWarning(due_at, readBack?.due_at);
-        const summary = `Created task ${task.id} on incident ${resolvedIncidentId}: ${task.name || '(no name)'}`;
-        return structuredResult(
-          { task, ...(warning && { warning }) },
-          warning ? `${summary}. ${warning}` : summary,
-        );
+        return await createdTaskResult(ctx.client, response, 'incidents', resolvedIncidentId, due_at);
       } catch (err) {
         return mapSwsdError(err);
       }
