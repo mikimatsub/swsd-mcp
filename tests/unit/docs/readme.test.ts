@@ -57,14 +57,14 @@ it('3.6.0 classifies restored SWSD filters as fixes and ships identical release 
   expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
 });
 
-it('R2-16 documents the upcoming directory limits and named SLA scope', () => {
-  expect(TOOLS_DOC).toMatch(/Upcoming group, role, and category name searches allow up to 10,000 directory rows and 101 requests/);
-  expect(TOOLS_DOC).toMatch(/swsd_sla_risk_review[^\n]*\r?\n[^\n]*Upcoming .*unique exact assignment team name/);
+it('R2-16 documents the 3.6.1 directory limits and named SLA scope', () => {
+  expect(TOOLS_DOC).toMatch(/Since 3\.6\.1, group, role, and category name searches allow up to 10,000 directory rows and 101 requests/);
+  expect(TOOLS_DOC).toMatch(/swsd_sla_risk_review[^\n]*\r?\n[^\n]*Since 3\.6\.1, .*unique exact assignment team name/);
 });
 
 it('R2-17 documents the stats compatibility path in both changelogs', () => {
   const root = readFileSync(resolve('CHANGELOG.md'));
-  const unreleased = root.toString().split(/^## /m).find(section => section.startsWith('[Unreleased]')) ?? '';
+  const unreleased = root.toString().split(/^## /m).find(section => section.startsWith('[3.6.1] - ')) ?? '';
   expect(unreleased).toContain('result_format: "coverage"');
   expect(unreleased).toMatch(/retain the 3\.6\.0\s+integer totals, top-level breakdowns, median, and scan fields/);
   expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
@@ -89,7 +89,7 @@ it('R9 #15 documents the pinned Windows profile counts and the candidate alias',
 it('R9 #16 classifies optional completion timestamps under Added in both changelogs', () => {
   const root = readFileSync(resolve('CHANGELOG.md'));
   expect(readFileSync(resolve('plugins/swsd/assets/CHANGELOG.md')).equals(root)).toBe(true);
-  const unreleased = root.toString().split(/^## /m).find(section => section.startsWith('[Unreleased]')) ?? '';
+  const unreleased = root.toString().split(/^## /m).find(section => section.startsWith('[3.6.1] - ')) ?? '';
   const added = unreleased.split(/^### Added\r?\n/m)[1]?.split(/^### /m)[0];
   const fixed = unreleased.split(/^### Fixed\r?\n/m)[1]?.split(/^### /m)[0];
   expect(added).toContain('include_completed_at');

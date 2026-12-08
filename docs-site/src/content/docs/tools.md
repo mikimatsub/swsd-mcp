@@ -93,7 +93,7 @@ Use the reference accepted by each tool's input schema; an asset, directory, cat
   - Select the upcoming response with `result_format: "coverage"`. The default keeps the 3.6.0 fields and integer totals. Incomplete population scans or contradictory evidence for required metrics return an incomplete-result error with instructions for requesting coverage. The Windows companion offers this behavior after its runtime pin is updated to a supporting release.
   - When both scans verify the ticket population, the default succeeds with sparse optional fields. The text and widget label lower bounds for open, unassigned, and breached counts and identify counts based on recorded resolution timestamps. The median uses verified durations. It is unavailable if a recorded resolution lacks a verified duration. Coverage reports unknown exact metrics as `null`.
   - An independently verified overdue deadline or recorded violation can establish a breach. When contradictory SLA evidence leaves the breach undecidable, coverage reports a null exact breach count and the default returns the incomplete-result error. A verified creation time from either scan can establish a resolution duration.
-- **Upcoming list filter behavior.** Problem, catalog item, and solution filters apply to each candidate page. Follow `pagination.next_page` even after a page with zero matches. When `total_scope` is `upstream`, the reported count covers all candidates. A null `matched_total` means the exact number of matches is unknown. Group lookup uses the assignment group ID, with `user_id` reported separately when SWSD supplies both IDs.
+- **List filter behavior (since 3.6.1).** Problem, catalog item, and solution filters apply to each candidate page. Follow `pagination.next_page` even after a page with zero matches. When `total_scope` is `upstream`, the reported count covers all candidates. A null `matched_total` means the exact number of matches is unknown. Group lookup uses the assignment group ID, with `user_id` reported separately when SWSD supplies both IDs.
 - Published open input objects accept unrelated extension properties such as `client_reference`, which are ignored. Use the tool's documented scope keys. For example, `assigned_to_grop` returns an input error with the correct `assigned_to_group` spelling.
 - **`swsd_my_queue`**: work-queue view for the authenticated user (or a given assignee/group). Defaults to open incidents assigned to you, sorted by `due_at` ascending. Each row includes a computed SLA risk level for at-a-glance triage. Supports `assignee_email` override (verified personal group), `assigned_to_group` (Group Assignment queue), `states`/`priorities` filters, and `sort_by` options (`due_at`, `updated_at`, `priority`, `created_at`). Reuses the `incident-list` widget.
   - Queue and SLA Risk mark the result incomplete and leave the matched total
@@ -170,7 +170,7 @@ New comments do not request notification callbacks by default. On either add-com
 Incident task tools take `incident_id` (internal id or human-facing number) and, for updates/deletes, an internal `task_id`. The record-task tools instead take `record_type` (`problems`, `changes`, or `releases`) and an internal `record_id`.
 
 - **`swsd_list_tasks`**: tasks assigned to an explicit `assignee_email` across tickets. Supports `states` and returns the parent record when SWSD includes it.
-  - Upcoming support for tenants where the newer task endpoint returns 404 uses the legacy task collection. Parent records can include an `href`. If a legacy row omits the state needed to verify a filter, the tool asks you to retry without `states`.
+  - Since 3.6.1, support for tenants where the newer task endpoint returns 404 uses the legacy task collection. Parent records can include an `href`. If a legacy row omits the state needed to verify a filter, the tool asks you to retry without `states`.
 - **`swsd_list_incident_tasks`**: paginated task list for one incident. Returns id, name, completion status, assignee, position (display order), and timestamps. Use this to see open work without opening the parent incident.
 - **`swsd_create_incident_task`**: create a sub-task on the parent incident. Required: `incident_id` and `name`. Optional: `assignee_email`, `due_at`, `description`. Posted via `POST /incidents/{id}/tasks.json`.
 - **`swsd_update_task_state`**: toggle a task's completion. `completed: true` sets state to `Completed`; `completed: false` sets state to `New`. PUTs to `/incidents/{incident_id}/tasks/{task_id}.json`.
@@ -411,7 +411,7 @@ Use `result_format: "identity"` with `swsd_list_groups` or `swsd_get_group` to i
 
 User text search uses SolarWinds. Group, role, and category searches scan up to 2,000 rows and paginate the case-insensitive name matches. Site and department searches use their existing SWSD name filters.
 
-Upcoming group, role, and category name searches allow up to 10,000 directory rows and 101 requests. Ordinary browse follows SWSD pagination when the response includes valid pagination headers.
+Since 3.6.1, group, role, and category name searches allow up to 10,000 directory rows and 101 requests. Ordinary browse follows SWSD pagination when the response includes valid pagination headers.
 
 When page boundaries are unclear, directory browse verifies offsets across upstream pages. Follow the tool's `pagination.next_page` to retain those offsets. A group detail with duplicate or unreadable membership IDs returns an error. If SWSD acknowledges a group write and the verification read fails, use the suggested `swsd_get_group` call with `result_format: "identity"` and verify the returned `group.id` and `group.is_user: false`.
 
@@ -458,7 +458,7 @@ Built-in MCP prompts (`prompts/list`, `prompts/get`). A prompt is offered only w
 
 - **`swsd_morning_triage`**: start-of-day brief of my queue. Arguments: `group` (group name), `since_hours` (1-168, default 16).
 - **`swsd_sla_risk_review`**: at-risk incidents grouped by risk level with a next action per ticket. Arguments: `within_hours` (1-168, default 24), `group` (positive numeric group ID).
-  - Upcoming `group` also accepts a unique exact assignment team name. The prompt resolves it to an assignment queue ID before querying SLA risk.
+  - Since 3.6.1, `group` also accepts a unique exact assignment team name. The prompt resolves it to an assignment queue ID before querying SLA risk.
 - **`swsd_weekly_change_review`**: the change calendar for one week, with overlaps, unapproved changes and missing plans. Argument: `week_start` (ISO date; default the next 7 days).
 
 ---
