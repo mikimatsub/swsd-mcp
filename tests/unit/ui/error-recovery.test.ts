@@ -24,7 +24,7 @@ const cases = [
   { widget: 'catalog-item-form', data: { item: { ...record, variables: [] } }, marker: name },
   { widget: 'comment-thread', data: { comments: [{ id: 1234567, body: name, is_private: false, author_email: 'alex@example.test' }] }, marker: name },
   { widget: 'audit-timeline', data: { audits: [{ uuid: 'synthetic-audit', message: name, action: 'Updated' }] }, marker: name },
-  { widget: 'ticket-stats', data: { totals: { total: 0 } }, marker: 'No incidents match this window and group.' },
+  { widget: 'ticket-stats', data: { totals: { total: 0 } }, marker: 'No incidents match this window and scope.' },
 ];
 
 beforeEach(() => {

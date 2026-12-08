@@ -111,6 +111,8 @@ export interface UserSummary {
 
 export interface GroupSummary {
   id: number;
+  is_user?: boolean;
+  user_id?: number;
   name: string;
   description?: string;
   disabled: boolean;

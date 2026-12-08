@@ -1,11 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { SearchSolutionsInput } from '../../schemas/solution.js';
-import { PaginationOutput } from '../../schemas/output.js';
+import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toSolutionSummary } from '../../swsd/mappers/solution.js';
-import { fetchAndMap } from '../../swsd/list-helper.js';
+import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
+import { record } from '../../swsd/recordShape.js';
+import { InputError } from '../../utils/idResolver.js';
+import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage } from '../shared/filteredList.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const SolutionSummaryOutput = z.object({
@@ -31,31 +34,41 @@ export function registerSearchSolutions(server: McpServer, ctx: ToolContext): vo
         'Search SWSD knowledge-base solution articles. Pass `query` for free-text ' +
         'search across titles and descriptions; pass `category` to filter to a ' +
         'category name. Returns compact summaries with truncated excerpts (240 chars). ' +
-        'Use swsd_get_solution for the full HTML body of any one result. ' +
-        'NOTE: search is asynchronously indexed — articles created or updated in the ' +
-        'last few minutes (sometimes hours) may not appear yet. To verify a just-created ' +
-        'article, use swsd_get_solution with the ID returned by swsd_create_solution.',
+        'Filters are applied on each fetched page. Use swsd_get_solution for the full HTML body.',
       inputSchema: SearchSolutionsInput,
       outputSchema: z.object({
         solutions: z.array(SolutionSummaryOutput),
-        pagination: PaginationOutput,
+        pagination: PaginationWithScopeOutput,
+        scan: CandidateScanOutput,
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
     async (input) => {
       try {
-        const params: Record<string, unknown> = { page: input.page, per_page: input.per_page };
-        if (input.query) params.query = input.query;
-        if (input.category) params.category = input.category;
-        const { items, pagination } = await fetchAndMap(
-          ctx.client,
-          '/solutions.json',
-          toSolutionSummary,
-          params,
+        const query = input.query?.trim();
+        const category = input.category?.trim() && foldLabel(input.category);
+        const match = !query && !category ? undefined : async (row: Record<string, unknown>, id: number) => {
+          const matchesText = () => !query || matchesRecordText(row, query);
+          const needsText = !matchesText() && !hasRecordDescription(row);
+          if (!needsText && !matchesText()) return false;
+          const categoryName = () => typeof row.category === 'string' ? row.category : record(row.category)?.name;
+          if (needsText || (category && row.category !== null && typeof categoryName() !== 'string')) {
+            await hydrateFilterRecord(ctx.client, row, id, { collection: 'solutions', key: 'solution' }, { layout: 'long' });
+          }
+          if (!matchesText()) return false;
+          if (!category) return true;
+          if (row.category === null) return false;
+          const name = categoryName();
+          if (typeof name !== 'string') throw new InputError('SWSD omitted the category needed to verify the solution filter.');
+          return foldLabel(name) === category;
+        };
+        const { items: solutions, pagination, scan } = await readFilteredPage(ctx.client,
+          { path: '/solutions.json', key: 'solution', map: toSolutionSummary }, input, match);
+        return structuredResult(
+          { solutions, pagination, scan },
+          `Returned ${solutions.length} ${match ? 'matching ' : ''}solutions on candidate page ${pagination.page}.` +
+          (scan.unscanned_candidates_remain ? ' More candidate pages remain.' : ''),
         );
-        const filterNote = input.query ? ` matching "${input.query}"` : '';
-        const summary = `Returned ${String(items.length)} solutions${filterNote} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`;
-        return structuredResult({ solutions: items, pagination }, summary);
       } catch (err) {
         return mapSwsdError(err);
       }

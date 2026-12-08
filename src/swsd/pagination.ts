@@ -14,7 +14,7 @@ export function hasUnscannedCandidates(pagination: Pick<PaginationMeta, 'has_mor
   return pagination.has_more || pagination.page_limit_reached === true;
 }
 
-function pageContinuation(next: number | undefined, limited = false) {
+export function pageContinuation(next: number | undefined, limited = false) {
   if (limited || (next !== undefined && next > MAX_PAGE)) {
     return { has_more: false, page_limit_reached: true as const };
   }
@@ -56,21 +56,25 @@ function nonnegativeInteger(value: string | null): number | undefined {
   return Number.isSafeInteger(number) ? number : undefined;
 }
 
+function paginationResource(path: string): string {
+  const resource = path.replace(/\.(json|xml)$/, '');
+  return resource === '/setup/users' ? '/users' : resource;
+}
+
 function linkPage(link: string | undefined, collection?: URL): number | undefined {
   if (!link) return undefined;
   try {
     const url = new URL(link, collection ?? 'https://pagination.invalid/');
-    const resourcePath = (path: string) => path.replace(/\.(json|xml)$/, '');
-    if (collection && (url.origin !== collection.origin || resourcePath(url.pathname) !== resourcePath(collection.pathname))) {
+    if (collection && (url.origin !== collection.origin || paginationResource(url.pathname) !== paginationResource(collection.pathname))) {
       return undefined;
     }
-    return nonnegativeInteger(url.searchParams.get('page')) || undefined;
+    return nonnegativeInteger(url.searchParams.get('page'));
   } catch {
     return undefined;
   }
 }
 
-function pageEvidence(headers: Headers, page: number, collection?: URL) {
+function pageEvidence(headers: Headers, page: number, bodyLength: number, collection?: URL) {
   const count = nonnegativeInteger(headers.get('x-total-count'));
   const alternateCount = nonnegativeInteger(headers.get('x-total'));
   const size = nonnegativeInteger(headers.get('x-per-page')) || undefined;
@@ -79,16 +83,20 @@ function pageEvidence(headers: Headers, page: number, collection?: URL) {
   const next = linkPage(links.get('next'), collection);
   const last = linkPage(links.get('last'), collection);
   const prev = linkPage(links.get('prev'), collection);
+  const first = linkPage(links.get('first'), collection);
+  const emptySentinel = page === 1 && bodyLength === 0 && (count ?? 0) === 0 && (alternateCount ?? 0) === 0 &&
+    (pages ?? 0) <= 1 && (last ?? 0) <= 1 && !links.has('next');
   const conflict = (count !== undefined && alternateCount !== undefined && count !== alternateCount) ||
     (pages !== undefined && last !== undefined && pages !== last) ||
     (headers.has('x-total-count') && count === undefined) || (headers.has('x-total') && alternateCount === undefined) ||
     (headers.has('x-per-page') && size === undefined) || (headers.has('x-total-pages') && pages === undefined) ||
-    (links.has('last') && last === undefined) || (links.has('next') && (next === undefined || next <= page)) ||
-    (links.has('prev') && prev !== page - 1);
+    (links.has('last') && !last) || (links.has('next') && next !== page + 1) ||
+    (links.has('first') && first !== 1 && !(first === 0 && emptySentinel)) ||
+    (links.has('prev') && (prev !== page - 1 || (prev === 0 && !emptySentinel)));
   return {
     total: count ?? alternateCount, size, lastPage: pages ?? last,
     next: next !== undefined && next > page ? next : undefined,
-    terminal: !links.has('next') && prev === page - 1,
+    terminal: !links.has('next') && prev === page - 1 && (prev !== 0 || emptySentinel),
     conflict,
   };
 }
@@ -108,7 +116,7 @@ export function extractPagination(
   bodyLength: number,
   collection?: URL,
 ): PaginationMeta & { lastPage?: number } {
-  const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, collection);
+  const { total, size, lastPage, next, terminal, conflict } = pageEvidence(responseHeaders, page, bodyLength, collection);
   const effectiveSize = size ?? perPage;
   const inferredMore = total === undefined ? bodyLength >= effectiveSize
     : page === 1 ? bodyLength < total
@@ -125,6 +133,16 @@ interface PageResponse {
   headers: Headers;
   lastPage?: number;
   collection?: URL;
+}
+
+export function hasPaginationHeaders(headers: Headers): boolean {
+  return ['x-total-count', 'x-total', 'x-total-pages', 'x-per-page', 'x-current-page', 'link']
+    .some(header => headers.has(header));
+}
+
+export function repeatsPage<T extends { id: number }>(first: readonly T[], next: readonly (T | null)[]): boolean {
+  return first.length > 0 && first.length === next.length &&
+    first.every((row, index) => row.id === next[index]?.id);
 }
 
 /** One instance per sequential collection, including each independent date stream. */
@@ -144,10 +162,10 @@ export class PageWalk {
 
   /** Supply one entry per wire row, with null for unreadable identities. */
   observe<T extends { id: number }>(
-    page: number, response: PageResponse, rows: readonly (T | null | undefined)[], { inferFromSize = true } = {},
+    page: number, response: PageResponse, rows: readonly (T | null | undefined)[], { probeToEnd = false } = {},
   ) {
     const { pagination, headers, collection } = response;
-    const evidence = pageEvidence(headers, page, collection);
+    const evidence = pageEvidence(headers, page, rows.length, collection);
     const total = evidence.total ?? pagination.total;
     const last = evidence.lastPage ?? response.lastPage;
     const { min = 0, max = Infinity, total: expectedTotal = min === max ? min : undefined } = this.expectedCount;
@@ -180,14 +198,15 @@ export class PageWalk {
     const clientPagination = collection === undefined ? pagination : undefined;
     const clientNext = clientPagination?.has_more ? clientPagination.next_page ?? page + 1 : undefined;
     const explicitNext = evidence.next ?? clientNext;
-    const fullPage = inferFromSize && (this.size !== undefined || collection !== undefined) && rows.length >= size;
+    const fullPage = (this.size !== undefined || collection !== undefined) && rows.length >= size;
     // A count from this walk can imply continuation. A count from an earlier
     // probe only limits the fallback and constrains the final reconciliation.
-    const inferredMore = this.total === undefined ? fullPage && (expectedTotal === undefined || this.rowsRead < expectedTotal)
+    const inferredMore = this.total === undefined ? (fullPage || (probeToEnd && rows.length > 0)) &&
+      (expectedTotal === undefined || this.rowsRead < expectedTotal)
       : fromBeginning ? distinct < this.total
         : partialWalkHasMore(rows.length, distinct, this.startPage - 1, conflict ? undefined : this.size, this.total);
     const hasMore = explicitNext !== undefined || (lastPage !== undefined ? page < lastPage
-      : !evidence.terminal && clientPagination?.has_more !== false && inferredMore);
+      : !evidence.terminal && (probeToEnd || clientPagination?.has_more !== false) && inferredMore);
     const next = hasMore ? explicitNext ?? page + 1 : undefined;
     const continuation = pageContinuation(next, clientPagination?.page_limit_reached);
     const exhausted = !hasUnscannedCandidates(continuation);

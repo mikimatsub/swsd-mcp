@@ -9,7 +9,7 @@ import {
   RELATIVE_TIME_DESCRIPTION,
 } from './limits.js';
 
-export const SlaRiskInput = z.object({
+export const SlaRiskInput = z.strictObject({
   states: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)

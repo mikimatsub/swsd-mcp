@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Refresh the Windows plugin and companion source candidate to 3.4.5 with the
   published 3.6.0 runtime, matching launcher path and bundled release notes.
+- Ticket stats accepts an assignment team name or queue ID and scans up to ten
+  pages of 100 tickets by default. The response and widget show date-query
+  coverage, scanned results, and which exact totals are available.
+
+### Fixed
+
+- Restore personal assignee lookups for incidents, queues, SLA risk, and
+  tasks when SWSD returns users pagination links or user-shaped group details.
+- Paginate unpaged category lists without repeating entries, and search larger
+  group and role directories with verified match counts.
+- Apply problem, catalog item, and solution filters to fetched records and
+  preserve continuation when a page has zero matches.
+- Report incomplete pages and distinguish displayed SLA counts from scan
+  coverage. Reject unsupported scope inputs that could broaden results.
+- Verify the team identity before updating or deleting an assignment group.
 
 ## [3.6.0] - 2026-12-07
 

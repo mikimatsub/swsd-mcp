@@ -270,6 +270,11 @@ describe('sla-risk renderPayload -- title and chips', () => {
     expect(targets.title?.textContent).toBe(`SLA Risk (1 shown, ${has_more ? 'more pages available, ' : ''}incomplete results)`);
   });
 
+  it('shows the page limit when it prevents continuation', () => {
+    renderPayload(targets, { ...payload([inc()]), pagination: { has_more: false, page_limit_reached: true } });
+    expect(targets.title?.textContent).toBe('SLA Risk (1 shown, page limit reached)');
+  });
+
   it('shows the incident count in the title', () => {
     renderPayload(targets, payload([inc({ id: 1 }), inc({ id: 2 })]));
     expect(targets.title?.textContent).toBe('SLA Risk (2)');

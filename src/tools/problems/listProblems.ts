@@ -4,7 +4,10 @@ import { ListProblemsInput } from '../../schemas/problem.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
+import { normalizedEmail, record } from '../../swsd/recordShape.js';
+import { InputError } from '../../utils/idResolver.js';
+import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage } from '../shared/filteredList.js';
 import { toProblemSummary } from '../../swsd/mappers/problem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -40,6 +43,14 @@ const ProblemSummaryOutput = z.object({
     .describe('SWSD UI URL for this problem (from href_account_domain).'),
 });
 
+function readLabel(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+function stateLabel(label: string): string {
+  return foldLabel(label).replace(/[_\s]+/g, ' ').trim();
+}
+
 export function registerListProblems(server: McpServer, ctx: ToolContext): void {
   server.registerTool(
     'swsd_list_problems',
@@ -48,13 +59,14 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
         'List SWSD problems (ITIL problem records) with structured filters and ' +
         'pagination. Returns compact summaries (id, name, state, priority, category, ' +
         'requester, assignee, updated_at) — call swsd_get_problem for the full ' +
-        'detail of any one row. Filters use SWSD repeated-key array semantics ' +
+        'detail of any one row. Filters apply to each fetched page ' +
         '(multiple values within a filter are OR-ed). Use this when investigating ' +
         'recurring incidents or identifying root causes that span multiple tickets.',
       inputSchema: ListProblemsInput,
       outputSchema: z.object({
         problems: z.array(ProblemSummaryOutput),
         pagination: PaginationWithScopeOutput,
+        scan: CandidateScanOutput,
         applied_filters: z
           .record(z.string(), z.unknown())
           .describe(
@@ -65,58 +77,47 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
     },
     async (input) => {
       try {
-        const params: Record<string, unknown> = {
-          page: input.page,
-          per_page: input.per_page,
+        const { page, per_page, ...filters } = input;
+        const query = filters.query?.trim();
+        const states = new Set(filters.state?.map(stateLabel));
+        const excluded = new Set(filters.state_is_not?.map(stateLabel));
+        const priorities = new Set(filters.priority?.map(foldLabel));
+        const assignee = normalizedEmail(filters.assignee_email);
+        const requester = normalizedEmail(filters.requester_email);
+        const applied_filters = Object.fromEntries(Object.entries({ ...filters, query })
+          .filter(([, value]) => Array.isArray(value) ? value.length > 0 : Boolean(value)));
+        const match = !Object.keys(applied_filters).length ? undefined : async (row: Record<string, unknown>, id: number) => {
+          const personMissing = (field: 'assignee' | 'requester') =>
+            row[field] !== null && !normalizedEmail(record(row[field])?.email);
+          const unreadable = () => ((states.size || excluded.size) && !readLabel(row.state)) ||
+            (priorities.size && !readLabel(row.priority)) || (assignee && personMissing('assignee')) ||
+            (requester && personMissing('requester'));
+          const hydrate = async () => {
+            await hydrateFilterRecord(ctx.client, row, id, { collection: 'problems', key: 'problem' });
+            if (unreadable()) throw new InputError('SWSD omitted fields needed to verify the problem filters.');
+          };
+          const matchesScope = () => {
+            const state = stateLabel(readLabel(row.state) ?? '');
+            return (!states.size || states.has(state)) && !excluded.has(state) &&
+              (!priorities.size || priorities.has(foldLabel(readLabel(row.priority) ?? ''))) &&
+              (!assignee || normalizedEmail(record(row.assignee)?.email) === assignee) &&
+              (!requester || normalizedEmail(record(row.requester)?.email) === requester);
+          };
+          const missingScope = Boolean(unreadable());
+          if (missingScope) await hydrate();
+          if (!matchesScope()) return false;
+          if (!query || matchesRecordText(row, query)) return true;
+          if (missingScope || hasRecordDescription(row)) return false;
+          await hydrate();
+          return matchesScope() && matchesRecordText(row, query);
         };
-        if (input.state?.length) params.state = input.state;
-        if (input.state_is_not?.length) params.state_is_not = input.state_is_not;
-        if (input.priority?.length) params.priority = input.priority;
-        if (input.assignee_email) params.assignee_email = input.assignee_email;
-        if (input.requester_email) params.requester_email = input.requester_email;
-        const query = input.query?.trim();
-        if (query) params.query = query;
-
-        const { body, pagination } = await ctx.client.get<unknown>('/problems.json', params);
-        const raw = requireListArray(body);
-        const problems = raw
-          .map(toProblemSummary)
-          .filter((x): x is NonNullable<typeof x> => x !== null);
-
-        const applied_filters: Record<string, unknown> = {};
-        if (input.state?.length) applied_filters.state = input.state;
-        if (input.state_is_not?.length) applied_filters.state_is_not = input.state_is_not;
-        if (input.priority?.length) applied_filters.priority = input.priority;
-        if (input.assignee_email) applied_filters.assignee_email = input.assignee_email;
-        if (input.requester_email) applied_filters.requester_email = input.requester_email;
-        if (query) applied_filters.query = query;
-
-        const hasAnyFilter = Object.keys(applied_filters).length > 0;
-        const total_scope: 'filtered' | 'tenant' | 'unknown' =
-          pagination.total === undefined
-            ? 'unknown'
-            : hasAnyFilter
-              ? 'filtered'
-              : 'tenant';
-
-        const filterDescription = hasAnyFilter
-          ? `matching your filters (${Object.entries(applied_filters)
-              .slice(0, 3)
-              .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : String(v)}`)
-              .join(', ')}${Object.keys(applied_filters).length > 3 ? ', ...' : ''})`
-          : 'tenant-wide';
-        const totalNote =
-          pagination.total !== undefined ? ` of ${String(pagination.total)}` : '';
-        const moreNote = pagination.has_more ? ', more available' : '';
-        const summary = `Returned ${String(problems.length)}${totalNote} ${filterDescription} problems (page ${String(pagination.page)}${moreNote}).`;
-
+        const { items: problems, pagination, scan } = await readFilteredPage(
+          ctx.client, { path: '/problems.json', key: 'problem', map: toProblemSummary }, { page, per_page }, match,
+        );
         return structuredResult(
-          {
-            problems,
-            pagination: { ...pagination, total_scope },
-            applied_filters,
-          },
-          summary,
+          { problems, pagination, applied_filters, scan },
+          `Returned ${problems.length} ${match ? 'matching ' : ''}problems on candidate page ${pagination.page}.` +
+          (scan.unscanned_candidates_remain ? ' More candidate pages remain.' : ''),
         );
       } catch (err) {
         return mapSwsdError(err);

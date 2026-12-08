@@ -10,7 +10,7 @@ const TEXT_BOUNDARIES = new Set([
 ]);
 const HIDDEN_ELEMENTS = new Set(['script', 'style', 'template', 'noscript', 'title']);
 
-function plainDescription(row: Record<string, unknown>): string {
+export function plainDescription(row: Record<string, unknown>): string {
   if (typeof row.description_no_html === 'string') return row.description_no_html;
   if (typeof row.description !== 'string') return '';
   const stack: Array<DefaultTreeAdapterTypes.ChildNode | ' '> = parseFragment(row.description).childNodes.slice().reverse();

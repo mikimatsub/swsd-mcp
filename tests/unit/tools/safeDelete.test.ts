@@ -45,7 +45,7 @@ type Mode = 'live' | 'dry-run' | 'disabled';
 function setup(kind: Kind, mode: Mode = 'live') {
   const client = makeFakeClient();
   const path = `/${kind === 'category' ? 'categories' : `${kind}s`}/${String(ID)}.json`;
-  client.setBodyForPath((p) => p === path, { ...RECORD, private_metadata: TOKEN });
+  client.setBodyForPath((p) => p === path, { ...RECORD, private_metadata: TOKEN, ...(kind === 'group' ? { is_user: false } : {}) });
   client.setDeleteResponse({ deleted_ids: [String(ID)] });
   const ctx = makeCtx(client, { SWSD_WRITE_MODE: mode });
   ctx.token = TOKEN;
@@ -144,7 +144,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
   it('accepts a named API envelope and numeric-string identity fields', async () => {
     const { client, invoke, path } = setup(kind);
     vi.spyOn(client, 'get').mockResolvedValue({
-      body: { [kind]: { ...RECORD, id: String(ID), number: String(NUMBER) } },
+      body: { [kind]: { ...RECORD, id: String(ID), number: String(NUMBER), ...(kind === 'group' ? { is_user: false } : {}) } },
       pagination: { page: 1, per_page: 25, has_more: false },
       headers: new Headers(),
     });
@@ -158,7 +158,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
   it('previews absent optional identity fields explicitly as null', async () => {
     const { client, invoke } = setup(kind);
     vi.spyOn(client, 'get').mockResolvedValue({
-      body: { id: ID, name: RECORD.name },
+      body: { id: ID, name: RECORD.name, ...(kind === 'group' ? { is_user: false } : {}) },
       pagination: { page: 1, per_page: 25, has_more: false },
       headers: new Headers(),
     });
@@ -191,7 +191,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('Not found.');
-    expect(get).toHaveBeenCalledExactlyOnceWith(path);
+    expect(get).toHaveBeenCalledExactlyOnceWith(path, ...(kind === 'group' ? [undefined, undefined, { detail: true }] : []));
     expect(client.calls).toEqual([]);
   });
 
@@ -247,7 +247,7 @@ describe.each(['incident', 'problem', 'solution'] as const)('%s number resolutio
     });
     expect(result.structuredContent?.hint).toContain(`confirm_id:${String(ID)}`);
     expect(client.calls).toEqual([
-      { type: 'get', path: `/${kind}s.json`, params: { query: NUMBER, per_page: 25 } },
+      { type: 'get', path: `/${kind}s.json`, params: kind === 'problem' ? { per_page: 100 } : { query: NUMBER, per_page: 25 } },
       { type: 'get', path, params: {} },
     ]);
   });
@@ -260,7 +260,7 @@ describe.each(['incident', 'problem', 'solution'] as const)('%s number resolutio
       deleted: true, record: RECORD, request: { method: 'DELETE', path },
     });
     expect(client.calls).toEqual([
-      { type: 'get', path: `/${kind}s.json`, params: { query: NUMBER, per_page: 25 } },
+      { type: 'get', path: `/${kind}s.json`, params: kind === 'problem' ? { per_page: 100 } : { query: NUMBER, per_page: 25 } },
       { type: 'get', path, params: {} },
       { type: 'delete', path },
     ]);
@@ -272,7 +272,7 @@ describe.each(['incident', 'problem', 'solution'] as const)('%s number resolutio
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain(`No ${kind} found with number ${String(NUMBER)}`);
     expect(client.calls).toEqual([
-      { type: 'get', path: `/${kind}s.json`, params: { query: NUMBER, per_page: 25 } },
+      { type: 'get', path: `/${kind}s.json`, params: kind === 'problem' ? { per_page: 100 } : { query: NUMBER, per_page: 25 } },
     ]);
   });
 });

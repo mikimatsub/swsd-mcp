@@ -42,7 +42,7 @@ function makeFakeClient(): FakeClient {
         page,
         per_page,
         total,
-        has_more: false,
+        has_more: total !== undefined && Array.isArray(body) && body.length < total,
         next_page: undefined,
       },
       headers: new Headers(),
@@ -99,7 +99,7 @@ interface ToolStructuredOutput {
     page: number;
     per_page: number;
     total?: number;
-    total_scope: 'filtered' | 'tenant' | 'unknown';
+    total_scope: 'upstream' | 'filtered' | 'tenant' | 'unknown';
     has_more: boolean;
   };
   applied_filters: Record<string, unknown>;
@@ -163,7 +163,7 @@ describe('swsd_list_catalog_items', () => {
     expect(struct?.pagination.total_scope).toBe('unknown');
   });
 
-  it('with state filter, applied_filters.state is set and total_scope is "filtered"', async () => {
+  it('with state filter, applied_filters.state is set and total_scope is "upstream"', async () => {
     client.setBody([SAMPLE_ITEM]);
     client.setTotal(1);
 
@@ -173,14 +173,14 @@ describe('swsd_list_catalog_items', () => {
     )) as StructuredCallToolResult;
     const struct = result.structuredContent as ToolStructuredOutput | undefined;
     expect(struct?.applied_filters.state).toBe('Approved');
-    expect(struct?.pagination.total_scope).toBe('filtered');
+    expect(struct?.pagination).toMatchObject({ total_scope: 'upstream', matched_total: 1 });
 
-    expect(client.calls[0]?.params).toMatchObject({ state: 'Approved' });
+    expect(client.calls[0]?.params).toEqual({ page: 1, per_page: 25 });
   });
 
-  it('the `query` input maps to the SWSD `name` query param', async () => {
-    client.setBody([]);
-    client.setTotal(0);
+  it('matches catalog text locally without sending name or query', async () => {
+    client.setBody([SAMPLE_ITEM]);
+    client.setTotal(1);
 
     const result = (await tool.handler(
       { page: 1, per_page: 25, query: 'onboarding' },
@@ -189,38 +189,35 @@ describe('swsd_list_catalog_items', () => {
     const struct = result.structuredContent as ToolStructuredOutput | undefined;
     expect(struct?.applied_filters.query).toBe('onboarding');
 
-    // Crucial: query → name on the wire (SWSD's catalog endpoint uses `name`).
-    expect(client.calls[0]?.params).toMatchObject({ name: 'onboarding' });
-    expect(client.calls[0]?.params).not.toHaveProperty('query');
+    expect(struct?.items).toHaveLength(1);
+    expect(client.calls[0]?.params).toEqual({ page: 1, per_page: 25 });
   });
 
-  it('passes department and site filters through', async () => {
-    client.setBody([]);
-    client.setTotal(0);
+  it('matches department substrings and exact site names locally', async () => {
+    client.setBody([{ ...SAMPLE_ITEM, site: { name: 'Example Site' }, department: { name: 'Platform Engineering' } },
+      { ...SAMPLE_ITEM, id: 101, site: null, department: { name: 'Engineering' } }]);
+    client.setTotal(2);
 
-    await tool.handler(
+    const result = await tool.handler(
       {
         page: 1,
         per_page: 25,
         department: 'Engineering',
-        site: 'NYC',
+        site: 'Example Site',
       },
       {},
     );
-    expect(client.calls[0]?.params).toMatchObject({
-      department: 'Engineering',
-      site: 'NYC',
-    });
+    expect((result as StructuredCallToolResult).structuredContent?.items).toEqual([expect.objectContaining({ id: 100 })]);
+    expect(client.calls[0]?.params).toEqual({ page: 1, per_page: 25 });
   });
 
-  it('filters out non-object rows from a malformed response body', async () => {
+  it('rejects malformed rows with an explicit error', async () => {
     client.setBody([SAMPLE_ITEM, null, 'oops', { name: 'no-id-row' }]);
     const result = (await tool.handler(
       { page: 1, per_page: 25 },
       {},
     )) as StructuredCallToolResult;
-    const struct = result.structuredContent as ToolStructuredOutput | undefined;
-    expect(struct?.items).toHaveLength(1);
+    expect(result.isError).toBe(true);
   });
 
   it('rejects a non-array body as a decode error', async () => {
@@ -234,7 +231,7 @@ describe('swsd_list_catalog_items', () => {
     expect(result.content?.[0]?.text).toMatch(/decode/i);
   });
 
-  it('summary text includes count, total, and scope', async () => {
+  it('summary text labels its page count and continuation', async () => {
     client.setBody([SAMPLE_ITEM]);
     client.setTotal(14);
     const result = (await tool.handler(
@@ -243,7 +240,7 @@ describe('swsd_list_catalog_items', () => {
     )) as StructuredCallToolResult;
     const text = result.content?.[0]?.text;
     expect(text).toContain('1');
-    expect(text).toContain('14');
-    expect(text).toContain('tenant-wide');
+    expect(text).toContain('candidate page 1');
+    expect(text).toContain('More candidate pages remain');
   });
 });

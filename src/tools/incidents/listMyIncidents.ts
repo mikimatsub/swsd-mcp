@@ -52,7 +52,8 @@ export function registerListMyIncidents(server: McpServer, ctx: ToolContext): vo
           ? ' This user has available_for_assignment=false; existing assignments may still appear. For group scope, use swsd_list_incidents with assigned_to_group=<group_id>.' : '';
         return structuredResult({ ...result, role, ...identity },
           `Found ${result.incidents.length} tickets ${role === 'requester' ? 'requested by' : 'assigned to'} you (${me.email}) ` +
-          `on page ${result.pagination.page}. Total: ${result.pagination.total ?? 'unknown'} (${result.pagination.total_scope}).${caveat}`);
+          `on page ${result.pagination.page}. Total: ${result.pagination.total ?? 'unknown'} (${result.pagination.total_scope}).${caveat}` +
+          (result.scan.incomplete ? ' SWSD returned incomplete results.' : ''));
       } catch (err) {
         return mapSwsdError(err);
       }

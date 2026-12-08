@@ -84,7 +84,7 @@ export function registerCreateServiceRequest(
             );
           }
           const usersResult = await ctx.client.get<unknown>(
-            `/users/${String(userId)}.json`,
+            `/users/${String(userId)}.json`, undefined, undefined, { detail: true },
           );
           const me = toUserMeRecord(usersResult.body);
           if (me === null || me.email === undefined) {

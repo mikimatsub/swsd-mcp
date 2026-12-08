@@ -131,12 +131,41 @@ describe('extractPagination', () => {
 });
 
 describe('PageWalk', () => {
-  function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}, requestedSize = 25) {
+  function observe(walk: PageWalk, page: number, ids: number[], init: HeadersInit = {}, requestedSize = 25,
+    path = '/incidents.json') {
     const headers = new Headers(init);
-    const collection = new URL('https://pagination.invalid/incidents.json');
+    const collection = new URL(path, 'https://pagination.invalid');
     const pagination = extractPagination(headers, page, requestedSize, ids.length, collection);
     return walk.observe(page, { pagination, headers, collection }, ids.map(id => ({ id })));
   }
+
+  it('reconciles the exact same-origin users alias after format normalization', () => {
+    expect(observe(new PageWalk(), 1, [10], {
+      'x-total-count': '1', 'x-total-pages': '1', 'x-current-page': '1', 'x-per-page': '100',
+      link: '<https://pagination.invalid/setup/users.json?email=user%40example.com&page=1&per_page=100>; rel="first", ' +
+        '<https://pagination.invalid/setup/users.json?email=user%40example.com&page=1&per_page=100>; rel="last"',
+    }, 100, '/users.json')).toMatchObject({ complete: true, pagination: { total: 1 } });
+  });
+
+  it('accepts the zero sentinel only for a consistent empty first page', () => {
+    const link = '</setup/users.json?page=0>; rel="first", </setup/users.json?page=0>; rel="prev"';
+    expect(observe(new PageWalk(), 1, [], { 'x-total-count': '0', 'x-total-pages': '0', link }, 100, '/users.json'))
+      .toMatchObject({ complete: true, pagination: { total: 0, has_more: false } });
+    expect(observe(new PageWalk(), 1, [1], { link }, 100, '/users.json')).toMatchObject({ incomplete: true });
+    expect(observe(new PageWalk(), 1, [], { link, 'x-total-count': '1' }, 100, '/users.json')).toMatchObject({ incomplete: true });
+  });
+
+  it.each([
+    { target: 'https://foreign.example.com/setup/users.json?page=1', rel: 'last' },
+    { target: '/users/active.json?page=1', rel: 'last' },
+    { target: '/setup/users.json?page=3', rel: 'next' },
+    { target: '/setup/users.json?page=0', rel: 'next' },
+    { target: '/setup/users.json?page=2', rel: 'last' },
+  ])('still rejects a contradictory users link (%j)', ({ target, rel }) => {
+    expect(observe(new PageWalk(), 1, [10], {
+      'x-total-count': '1', 'x-total-pages': '1', link: `<${target}>; rel="${rel}"`,
+    }, 100, '/users.json')).toMatchObject({ complete: false, incomplete: true });
+  });
 
   it.each([
     { 'X-Total-Pages': '3', 'X-Per-Page': '1' },

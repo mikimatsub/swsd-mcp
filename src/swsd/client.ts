@@ -36,7 +36,7 @@ export interface SwsdMutationResult<T> {
 
 export interface SwsdClient {
   download(path: string, maxBytes: number): Promise<AttachmentDownload>;
-  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string): Promise<SwsdGetResult<T>>;
+  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string, options?: { detail: true }): Promise<SwsdGetResult<T>>;
   post<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   put<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   delete<T = unknown>(path: string): Promise<SwsdMutationResult<T>>;
@@ -153,10 +153,11 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       path: string,
       params: Record<string, unknown> = {},
       collectionKey?: string,
+      options?: { detail: true },
     ): Promise<SwsdGetResult<T>> {
       const page = coerceInt(params.page, 1);
       const perPage = coerceInt(params.per_page, DEFAULT_PER_PAGE);
-      const merged = { ...params, page, per_page: perPage };
+      const merged = options?.detail ? params : { ...params, page, per_page: perPage };
       const { body, headers } = await rawRequest(path, { method: 'GET', query: merged });
       const rows = collectionKey ? record(body)?.[collectionKey] ?? body : body;
       const bodyLength = Array.isArray(rows) ? rows.length : 1;

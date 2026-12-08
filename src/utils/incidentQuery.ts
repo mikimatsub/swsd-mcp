@@ -95,6 +95,7 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
     scan: {
       candidates_scanned: rows.length, matches_in_page: incidents.length,
       unscanned_candidates_remain: hasUnscannedCandidates(observed.pagination), client_filter_applied: local,
+      ...(observed.incomplete ? { incomplete: true as const } : {}),
     },
   };
 }

@@ -15,7 +15,7 @@ export const DetailLevelInput = z
   .default('short')
   .describe('Use "long" when SWSD documents layout=long for this endpoint.');
 
-export const ListRecordsInput = PaginationParams.extend({
+export const ListRecordsInput = PaginationParams.strict().extend({
   detail_level: DetailLevelInput.optional(),
 });
 

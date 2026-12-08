@@ -11,7 +11,7 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
-import { PageWalk } from '../../swsd/pagination.js';
+import { hasPaginationHeaders, PageWalk, repeatsPage } from '../../swsd/pagination.js';
 import { toCustomFieldSummary } from '../../swsd/mappers/customField.js';
 import { loadUiResource } from '../../mcp/uiResources.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -78,32 +78,48 @@ export function registerDescribeCustomFields(
         const probe = await ctx.client.get<unknown>(path, { per_page: 1 });
         const probeRows = requireListArray(probe.body);
         if (probeRows.length > FIELD_LIMIT) throw new InputError('The custom field list exceeds the 2,000-field scan limit.');
-        const first = new PageWalk().observe(1, probe, probeRows.map(toCustomFieldSummary), {
-          inferFromSize: probeRows.length <= 1 || probe.headers.has('x-per-page'),
-        });
+        const probeWalk = new PageWalk();
+        const first = probeWalk.observe(1, probe, probeRows.map(toCustomFieldSummary), { probeToEnd: true });
         let allFields = first.items;
         let complete = first.complete;
-        if (!first.incomplete && first.nextPage !== undefined) {
+        let probeItems = first.items;
+        if (!first.incomplete && first.nextPage !== undefined && !hasPaginationHeaders(probe.headers)) {
+          const next = await ctx.client.get<unknown>(path, { page: 2, per_page: 1 });
+          const rows = requireListArray(next.body).map(toCustomFieldSummary);
+          if (first.items.length > 1 && !hasPaginationHeaders(next.headers) && repeatsPage(first.items, rows)) {
+            complete = true;
+          } else {
+            const second = probeWalk.observe(2, next, rows, { probeToEnd: true });
+            if (second.incomplete) throw new InputError('Could not verify consistent custom field pages.');
+            probeItems = [...probeItems, ...second.items];
+            allFields = probeItems;
+            complete = second.complete;
+          }
+        }
+        if (!complete && !first.incomplete && first.nextPage !== undefined) {
           // Page numbers from the size-one probe cannot be reused at size 100.
           // Convert that evidence to row bounds before restarting at page one.
-          const min = first.distinct + Math.max(first.explicitNext === undefined ? 0 : 1, (first.lastPage ?? 1) - 1);
+          const min = Math.max(probeItems.length, first.distinct +
+            Math.max(first.explicitNext === undefined ? 0 : 1, (first.lastPage ?? 1) - 1));
           const max = first.lastPage === undefined || first.advertisedSize === undefined
             ? undefined : first.lastPage * first.advertisedSize;
           const walk = new PageWalk(1, { min, max, total: first.advertisedTotal });
           allFields = [];
-          for (let page = 1; min <= FIELD_LIMIT && (first.advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 20; page++) {
+          for (let page = 1; min <= FIELD_LIMIT && (first.advertisedTotal ?? 0) <= FIELD_LIMIT && page <= 21; page++) {
             const response = await ctx.client.get<unknown>(path, { page, per_page: 100 });
             const rows = requireListArray(response.body);
             if (rows.length > FIELD_LIMIT) break;
-            const observed = walk.observe(page, response, rows.map(toCustomFieldSummary));
-            if (observed.incomplete || observed.distinct > FIELD_LIMIT || (observed.advertisedTotal ?? 0) > FIELD_LIMIT) break;
+            const observed = walk.observe(page, response, rows.map(toCustomFieldSummary), { probeToEnd: true });
+            if (observed.incomplete || observed.distinct > FIELD_LIMIT || (observed.advertisedTotal ?? 0) > FIELD_LIMIT ||
+              (observed.explicitNext !== undefined && max !== undefined && observed.distinct >= max)) break;
             allFields.push(...observed.items);
             complete = observed.complete;
             if (observed.nextPage === undefined) break;
           }
-          complete &&= first.items.every(field => allFields.some(current => current.id === field.id));
+          const ids = new Set(allFields.map(field => field.id));
+          complete &&= probeItems.every(field => ids.has(field.id));
         }
-        if (!complete) throw new InputError('Could not verify a complete custom field list within the scan limit.');
+        if (!complete || allFields.length > FIELD_LIMIT) throw new InputError('Could not verify a complete custom field list within the scan limit.');
 
         let filtered = allFields;
         if (input.active_only) filtered = filtered.filter((f) => f.active);

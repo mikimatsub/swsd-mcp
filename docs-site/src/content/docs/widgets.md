@@ -99,6 +99,11 @@ Bound to `swsd_sla_risk`. Header with color-coded risk-count chips (breached/cri
 
 Bound to `swsd_ticket_stats`. Summary tiles show total scanned, open, created, resolved, breached and unassigned counts, followed by the median resolution time. A notice appears when the scan stops before all pages are read. Breakdown tables list state, priority, the top 10 assignees and the top 10 categories with a share bar. Follows host light/dark theme.
 
+In the upcoming widget, a headline tile shows **Unknown** when the scan cannot
+establish an exact count and labels the number observed in the fetched tickets.
+Breakdown shares use the number of observed tickets. The widget also shows how
+many scanned tickets lack resolution timestamps or SLA violation data.
+
 ### `comment-thread`
 
 ![comment-thread widget rendered with Acme Corp example data, dark theme](/widgets/comment-thread-dark.png)

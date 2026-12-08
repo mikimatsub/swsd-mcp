@@ -3,7 +3,7 @@ import { EmailInput, IsoDateOrDateTimeInput, MAX_FILTER_ITEMS, MAX_LABEL_CHARS, 
 
 const Kind = z.enum(['change', 'release']);
 
-export const ChangeCalendarInput = z.object({
+export const ChangeCalendarInput = z.strictObject({
   kinds: z.array(Kind).min(1).max(2).default(['change', 'release'])
     .describe('Record kinds to scan; duplicates are ignored.'),
   from: IsoDateOrDateTimeInput.optional().describe('Inclusive window start: ISO date (UTC midnight) or datetime with timezone. Defaults to today at UTC midnight.'),

@@ -61,35 +61,40 @@ export function registerListTasks(server: McpServer, ctx: ToolContext): void {
       try {
         const email = input.assignee_email.trim().toLowerCase();
         const assignee = await resolvePersonalGroup(ctx.client, email);
+        const states = new Set(input.states?.map(state => state.toLowerCase()));
+        // Assigned is the task state filter with a live positive control.
+        const nativeState = states.size === 1 && states.has('assigned');
+        const localState = states.size > 0 && !nativeState;
         const applied_filters = { assignee_email: email, ...(input.states?.length ? { states: input.states } : {}) };
         const response = assignee
           ? await ctx.client.get<unknown>('/tasksv2.json', {
-            assigned_to: [assignee.id], ...(input.states?.length ? { state: input.states } : {}),
+            assigned_to: [assignee.id], ...(nativeState ? { state: ['Assigned'] } : {}),
             layout: 'long', page: input.page, per_page: input.per_page,
           })
           : undefined;
         const rows = response ? requireListArray(response.body) : [];
-        const states = new Set(input.states?.map(state => state.toLowerCase()));
         const mapped = rows.map(value => {
           const raw = record(value);
           const id = wireId(raw?.id);
           const task = toTask(raw);
           if (!raw || !id || !task || !assignee || !matchesPersonalGroup(raw.assignee, assignee) ||
-            (states.size && !states.has(task.state.trim().toLowerCase()))) {
+            (states.size && !task.state.trim()) || (nativeState && !states.has(task.state.trim().toLowerCase()))) {
             throw new InputError('SWSD returned an unreadable task or a task outside the requested assignee or state scope.');
           }
           return { id, name: task.name.slice(0, MAX_LABEL_CHARS), state: task.state.slice(0, MAX_LABEL_CHARS),
             completed: task.completed, due_at: task.due_at, parent: projectParent(raw.parent) };
         });
         const observed = response && new PageWalk(input.page).observe(input.page, response, mapped);
-        const tasks = observed?.items ?? [];
-        const pagination = observed ? withTotalScope(observed.pagination, false, true, tasks.length, observed.complete)
+        const tasks = (observed?.items ?? []).filter(task => !localState || states.has(task.state.trim().toLowerCase()));
+        const pagination = observed ? withTotalScope(observed.pagination, localState, true, tasks.length, observed.complete)
           : emptyPagination(input.page, input.per_page);
         return structuredResult({
           tasks, pagination, applied_filters,
           scan: { candidates_scanned: rows.length, matches_in_page: tasks.length,
-            unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: false },
-        }, `Returned ${tasks.length} assigned tasks on page ${pagination.page}.`);
+            unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: localState,
+            ...(observed?.incomplete ? { incomplete: true as const } : {}) },
+        }, `Returned ${tasks.length} assigned tasks on page ${pagination.page}.` +
+          (observed?.incomplete ? ' SWSD returned incomplete results.' : ''));
       } catch (error) {
         return mapSwsdError(error);
       }

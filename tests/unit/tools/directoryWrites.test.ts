@@ -90,6 +90,7 @@ function responseFor(kind: string): Record<string, unknown> {
   if (kind !== 'user') {
     for (const key of ['site', 'department', 'role']) delete response[key];
   }
+  if (kind === 'group') response.is_user = false;
   return response;
 }
 
@@ -117,6 +118,7 @@ describe.each(CASES)('$kind directory writes', (spec) => {
     const path = `/${spec.collection}${update ? `/${String(ID)}` : ''}.json`;
     const fields = { ...spec.fields, ...(update && spec.kind === 'user' ? { disabled: false } : {}) };
     const input = { ...fields, ...(update ? { id: ID } : {}) };
+    const preflight = update && spec.kind === 'group' ? [{ type: 'get', path, params: {} }] : [];
     const payload = { [spec.kind]: { ...spec.payload, ...(update && spec.kind === 'user' ? { disabled: false } : {}) } };
 
     it('declares all write annotations', () => {
@@ -145,16 +147,17 @@ describe.each(CASES)('$kind directory writes', (spec) => {
 
     it.each(['flat', 'envelope'])('sends the exact live payload and maps the %s response', async (shape) => {
       const { client, invoke } = setup(name);
+      if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
       const raw = responseFor(spec.kind);
       const response = shape === 'flat' ? raw : { [spec.kind]: raw };
       client.setPostResponse(response);
       client.setPutResponse(response);
       const result = await invoke(input);
-      expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: payload }]);
+      expect(client.calls).toEqual([...preflight, { type: update ? 'put' : 'post', path, body: payload }]);
       expect(result.isError).toBeUndefined();
       const changed = Object.keys(payload[spec.kind]).filter((key) => key !== 'is_user');
       expect(result.structuredContent).toEqual({
-        [spec.kind]: spec.mapped, ...(update ? { changed_fields: changed } : {}),
+        [spec.kind]: { ...spec.mapped, ...(spec.kind === 'group' ? { is_user: false } : {}) }, ...(update ? { changed_fields: changed } : {}),
       });
       expect(JSON.stringify(result)).not.toContain(SECRET);
       expect(result.content).toEqual([{
@@ -167,12 +170,13 @@ describe.each(CASES)('$kind directory writes', (spec) => {
 
     it('sends only provided fields and preserves required group identity', async () => {
       const { client, invoke } = setup(name);
+      if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
       client.setPostResponse(responseFor(spec.kind));
       client.setPutResponse(responseFor(spec.kind));
       const minimal = update ? { id: ID, name: 'Renamed' } : spec.minimal;
       await invoke({ ...minimal, unknown_field: SECRET });
       const expected = update ? { name: 'Renamed' } : spec.minimal;
-      expect(client.calls).toEqual([{
+      expect(client.calls).toEqual([...preflight, {
         type: update ? 'put' : 'post', path,
         body: { [spec.kind]: { ...expected, ...(spec.kind === 'group' ? { is_user: false } : {}) } },
       }]);
@@ -180,17 +184,19 @@ describe.each(CASES)('$kind directory writes', (spec) => {
 
     it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))('rejects an unparseable write response: $response', async ({ response }) => {
       const { client, invoke } = setup(name);
+      if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
       client.setPostResponse(response);
       client.setPutResponse(response);
       const result = await invoke(input);
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain('Could not parse');
       expect(result.structuredContent).toBeUndefined();
-      expect(client.calls).toHaveLength(1);
+      expect(client.calls).toHaveLength(preflight.length + 1);
     });
 
     it('maps upstream errors without retrying', async () => {
       const { client, invoke } = setup(name);
+      if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
       const call = vi.spyOn(client, update ? 'put' : 'post').mockRejectedValue(new SwsdHttpError(403, {}));
       const result = await invoke(input);
       expect(result.isError).toBe(true);
@@ -272,6 +278,26 @@ describe.each(CASES)('$kind directory writes', (spec) => {
 });
 
 describe('user and group update semantics', () => {
+  it('verifies an unlabeled group response by its canonical ID without repeating the write', async () => {
+    const { client, invoke } = setup('swsd_create_group');
+    client.setPostResponse({ group: { id: ID, name: NAME } });
+    client.setLookupBody({ group: { id: ID, name: NAME, is_user: false } });
+    const result = await invoke({ name: NAME });
+    expect(result.structuredContent?.group).toMatchObject({ id: ID, is_user: false });
+    expect(client.calls.map(({ type, path }) => [type, path])).toEqual([
+      ['post', '/groups.json'], ['get', '/groups/42.json'],
+    ]);
+  });
+
+  it('rejects a group update response that points at a different team', async () => {
+    const { client, invoke } = setup('swsd_update_group');
+    client.setLookupBody({ id: ID, name: NAME, is_user: false });
+    client.setPutResponse({ id: ID + 1, name: NAME, is_user: false });
+    const result = await invoke({ id: ID, name: NAME });
+    expect(result.isError).toBe(true);
+    expect(client.calls.map(({ type }) => type)).toEqual(['get', 'put']);
+  });
+
   it.each([true, false])('preserves disabled=%s as the only user update', async (disabled) => {
     const { client, invoke, schema } = setup('swsd_update_user');
     client.setPutResponse({ ...RESPONSE, disabled });
@@ -284,9 +310,10 @@ describe('user and group update semantics', () => {
 
   it('sends an empty group description as a change while forcing is_user false', async () => {
     const { client, invoke } = setup('swsd_update_group');
-    client.setPutResponse({ ...RESPONSE, description: '' });
+    client.setLookupBody({ ...RESPONSE, is_user: false });
+    client.setPutResponse({ ...RESPONSE, description: '', is_user: false });
     const result = await invoke({ id: ID, description: '', is_user: true });
-    expect(client.calls).toEqual([{
+    expect(client.calls).toEqual([{ type: 'get', path: '/groups/42.json', params: {} }, {
       type: 'put', path: '/groups/42.json', body: { group: { description: '', is_user: false } },
     }]);
     expect(result.structuredContent?.changed_fields).toEqual(['description']);
@@ -493,7 +520,7 @@ describe('swsd_get_role', () => {
     const { client, invoke } = setup('swsd_get_role');
     const get = vi.spyOn(client, 'get').mockRejectedValue(new SwsdHttpError(404, {}));
     expect((await invoke({ id: ID })).isError).toBe(true);
-    expect(get).toHaveBeenCalledExactlyOnceWith('/roles/42.json');
+    expect(get).toHaveBeenCalledExactlyOnceWith('/roles/42.json', undefined, undefined, { detail: true });
   });
 });
 

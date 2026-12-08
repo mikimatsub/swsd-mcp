@@ -43,10 +43,10 @@ describe('swsd_get_problem', () => {
       {},
     )) as CallToolResult;
 
-    // 1) Resolver lookup hits /problems.json with query=4421
+    // 1) Resolver scans /problems.json for display number 4421
     const lookup = client.calls.find((c) => c.path === '/problems.json');
     expect(lookup).toBeDefined();
-    expect(lookup?.type === 'get' ? lookup.params : {}).toMatchObject({ query: 4421 });
+    expect(lookup?.type === 'get' ? lookup.params : {}).toEqual({ per_page: 100 });
 
     // 2) Detail fetch uses the RESOLVED 9-digit id, NOT the input number
     const fetched = client.calls.find((c) => c.path === '/problems/195000001.json');

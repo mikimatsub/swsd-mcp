@@ -21,11 +21,9 @@ const GroupArg = z
   .regex(/^[^\r\n<>`]+$/, 'Group name must be plain single-line text.')
   .optional();
 
-const GroupIdArg = z
-  .string()
-  .regex(/^[1-9]\d*$/, 'Use a positive numeric group ID.')
-  .refine((v) => Number.isSafeInteger(Number(v)), 'Group ID must be a safe integer.')
-  .optional();
+const TeamScopeArg = GroupArg.refine(value => value === undefined ||
+  !/^[+-]?\d+(?:[.eE][+-]?\d+)?$/.test(value) ||
+  (/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))), 'Use a positive numeric group ID or a team name.');
 
 const WeekStartArg = z
   .string()
@@ -43,7 +41,17 @@ interface PromptDef {
   description: string;
   requires: readonly string[];
   argsSchema: z.ZodObject<z.ZodRawShape>;
-  build: (args: Record<string, string | undefined>) => string;
+  build: (args: Record<string, string | undefined>, enabled: ReadonlySet<string>) => string;
+}
+
+function resolvePromptTeam(enabled: ReadonlySet<string>): string {
+  if (enabled.has('swsd_list_groups')) {
+    return 'Resolve the team with swsd_list_groups. Require is_user=false and a unique exact name match across all match pages.';
+  }
+  if (enabled.has('swsd_ticket_stats')) {
+    return 'Call swsd_ticket_stats with the exact team name in group and max_pages=1. Use scope.assigned_to_group as the verified team ID.';
+  }
+  return 'Ask for the verified numeric Group Assignment team ID before querying incidents.';
 }
 
 function addDaysIso(date: string, days: number): string {
@@ -63,17 +71,20 @@ export const PROMPTS: readonly PromptDef[] = [
       group: GroupArg.describe('Optional assignment group name to focus on instead of all my groups.'),
       since_hours: HoursArg.describe('Look-back window for new tickets, in hours (1-168). Default 16.'),
     }),
-    build: ({ group, since_hours }) => {
+    build: ({ group, since_hours }, enabled) => {
       const hours = since_hours ?? '16';
       const scope = group ? `the "${group}" group` : 'me and my groups';
       return [
         `Run my morning SWSD triage for ${scope}.`,
         '1. Call swsd_get_me to learn my user id, email, and group memberships.',
-        `2. Call swsd_my_queue to get open work for ${scope}. Note tickets created or updated in the last ${hours} hours.`,
+        `2. Call swsd_my_queue to get open work for ${scope}. ` +
+          (group ? `${resolvePromptTeam(enabled)} Pass its id as assigned_to_group. If the team cannot be verified, report that and stop. ` : '') +
+          `Note tickets created or updated in the last ${hours} hours.`,
         '3. Call swsd_sla_risk for the same scope to find breached and critical tickets.',
         '4. Produce a short brief: (a) breached or critical first, with number, title, priority, and time to breach; ' +
           '(b) new since the look-back window; (c) unassigned tickets in my groups; (d) a suggested pick-up order of at most 5 tickets with one-line reasons.',
         'Show times in my local time zone. Link each ticket by its URL when the tool returns one.',
+        'Label counts using the queue and SLA scan coverage. Follow candidate continuation where needed and call out incomplete results or display caps.',
         READ_ONLY_RULE,
       ].join('\n');
     },
@@ -85,17 +96,21 @@ export const PROMPTS: readonly PromptDef[] = [
     requires: ['swsd_sla_risk'],
     argsSchema: z.object({
       within_hours: HoursArg.describe('Treat tickets due within this many hours as at risk (1-168). Default 24.'),
-      group: GroupIdArg.describe('Optional positive numeric group ID to limit the review (not a group name).'),
+      group: TeamScopeArg.describe('Optional assignment team name or positive numeric group ID.'),
     }),
-    build: ({ within_hours, group }) => {
+    build: ({ within_hours, group }, enabled) => {
       const hours = within_hours ?? '24';
+      const numericGroup = group && /^[1-9]\d*$/.test(group) && Number.isSafeInteger(Number(group));
       return [
-        `Review SWSD SLA risk${group ? ` for group ID ${group}` : ''}.`,
-        `1. Call swsd_sla_risk with at_risk_within_hours=${hours}${group ? ` and assigned_to_group=${group}` : ''}.`,
+        `Review SWSD SLA risk${group ? ` for group ${group}` : ''}.`,
+        ...(group && !numericGroup ? [
+          resolvePromptTeam(enabled) + ' If the team cannot be verified, report that and stop.',
+        ] : []),
+        `1. Call swsd_sla_risk with at_risk_within_hours=${hours}${group ? ` and assigned_to_group=${numericGroup ? group : 'the verified team ID'}` : ''}.`,
         '2. Group the results by risk level: breached, critical, warning.',
         '3. For each breached or critical ticket give number, title, priority, assignee, due time, and one concrete next action (for example reassign, escalate, or update the requester).',
         '4. Call out tickets with no assignee and patterns such as one assignee holding several at-risk tickets.',
-        '5. End with counts per risk level and the single most urgent ticket.',
+        '5. End with counts per risk level for the displayed rows and the single most urgent ticket. Report scan coverage and any earlier, remaining or incomplete candidate pages or display cap.',
         'Show times in my local time zone.',
         READ_ONLY_RULE,
       ].join('\n');
@@ -136,7 +151,7 @@ export function registerPrompts(server: McpServer, enabledTools: readonly string
       p.name,
       { title: p.title, description: p.description, argsSchema: p.argsSchema },
       (args: Record<string, unknown>) => ({
-        messages: [{ role: 'user' as const, content: { type: 'text' as const, text: p.build(args as Record<string, string | undefined>) } }],
+        messages: [{ role: 'user' as const, content: { type: 'text' as const, text: p.build(args as Record<string, string | undefined>, enabled) } }],
       }),
     );
     registered.push(p.name);

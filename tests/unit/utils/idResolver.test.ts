@@ -276,7 +276,7 @@ describe('resolveProblemRef', () => {
   });
 
   describe('when input is treated as a human-facing number (<=6 digits)', () => {
-    it('issues GET /problems.json with query=N and per_page>=10', async () => {
+    it('scans GET /problems.json without an unverified query', async () => {
       const client = makeFakeClient();
       client.setBody([{ id: 195000001, number: 4421, name: 'Recurring database lag' }]);
       const result = await resolveProblemRef(4421, client);
@@ -284,7 +284,7 @@ describe('resolveProblemRef', () => {
       expect(client.calls).toHaveLength(1);
       const call = client.calls[0];
       expect(call?.path).toBe('/problems.json');
-      expect(call?.params).toMatchObject({ query: 4421 });
+      expect(call?.params).toEqual({ per_page: 100 });
       expect((call?.params.per_page as number) ?? 0).toBeGreaterThanOrEqual(10);
     });
 

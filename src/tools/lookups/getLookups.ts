@@ -16,6 +16,7 @@ import {
   toUserSummary,
 } from '../../swsd/mappers/lookup.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
+import { GroupSummaryOutput } from './listGroups.js';
 
 const READ_ANNOTATIONS = {
   readOnlyHint: true,
@@ -44,12 +45,7 @@ const GroupMemberOutput = z.object({
   email: z.string().optional(),
 });
 
-const GroupOutput = z.object({
-  id: z.number().int(),
-  name: z.string(),
-  description: z.string().optional(),
-  disabled: z.boolean(),
-  member_count: z.number().int().optional(),
+const GroupOutput = GroupSummaryOutput.extend({
   members: z.array(GroupMemberOutput),
 });
 
@@ -108,6 +104,7 @@ function registerGetLookup<T extends Record<string, unknown>>(
       try {
         const { body } = await ctx.client.get<unknown>(
           `/${spec.collection}/${String(input.id)}.json`,
+          undefined, undefined, { detail: true },
         );
         const record = spec.map(unwrapRecord(body, spec.key));
         if (!record || record.id !== input.id) {
@@ -163,7 +160,7 @@ export function registerGetGroup(server: McpServer, ctx: ToolContext): void {
       const group = toGroupSummary(raw);
       if (!group) return null;
       const members = toGroupMembers(raw);
-      return { ...group, member_count: members.length, members };
+      return { ...group, members };
     },
   });
 }

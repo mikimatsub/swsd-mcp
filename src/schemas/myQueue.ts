@@ -9,7 +9,7 @@ import {
   RELATIVE_TIME_DESCRIPTION,
 } from './limits.js';
 
-export const MyQueueInput = z.object({
+export const MyQueueInput = z.strictObject({
   assignee_email: EmailInput
     .optional()
     .describe(

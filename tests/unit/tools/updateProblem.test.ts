@@ -95,7 +95,7 @@ describe('swsd_update_problem', () => {
     ]);
     await invoke({ id: 4501, state: 'Resolved' });
     expect(client.calls).toEqual([
-      { type: 'get', path: '/problems.json', params: { query: 4501, per_page: 25 } },
+      { type: 'get', path: '/problems.json', params: { per_page: 100 } },
       { type: 'put', path: PATH, body: { problem: { state: 'Resolved' } } },
     ]);
   });
@@ -112,7 +112,7 @@ describe('swsd_update_problem', () => {
       },
     });
     expect(client.calls).toEqual([
-      { type: 'get', path: '/problems.json', params: { query: 4501, per_page: 25 } },
+      { type: 'get', path: '/problems.json', params: { per_page: 100 } },
     ]);
   });
 
@@ -138,7 +138,7 @@ describe('swsd_update_problem', () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('No problem found with number 4501');
     expect(client.calls).toEqual([
-      { type: 'get', path: '/problems.json', params: { query: 4501, per_page: 25 } },
+      { type: 'get', path: '/problems.json', params: { per_page: 100 } },
     ]);
   });
 

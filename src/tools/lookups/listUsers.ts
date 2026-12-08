@@ -62,11 +62,13 @@ export function registerListUsers(server: McpServer, ctx: ToolContext): void {
           (!localQuery || item.name.toLowerCase().includes(localQuery) ||
             (item.email?.toLowerCase().includes(localQuery) ?? false)));
         const scope = withTotalScope(pagination, local, Boolean(email || query), filtered.length, observed.complete);
-        const scan = local ? { candidates_scanned: rows.length, matches_in_page: filtered.length,
-          unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: true } : undefined;
+        const scan = local || observed.incomplete ? { candidates_scanned: rows.length, matches_in_page: filtered.length,
+          unscanned_candidates_remain: hasUnscannedCandidates(pagination), client_filter_applied: local,
+          ...(observed.incomplete ? { incomplete: true as const } : {}) } : undefined;
         return structuredResult(
           { users: filtered, pagination: scope, ...(scan ? { scan } : {}) },
-          `Returned ${String(filtered.length)} users (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}${input.available_for_assignment_only ? ', filtered to assignable' : ''}).`,
+          `Returned ${String(filtered.length)} users (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}${input.available_for_assignment_only ? ', filtered to assignable' : ''}).` +
+          (observed.incomplete ? ' SWSD returned incomplete results.' : ''),
         );
       } catch (err) {
         return mapSwsdError(err);

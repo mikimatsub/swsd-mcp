@@ -29,11 +29,11 @@ describe('ticket stats widget logic', () => {
   });
   it('accepts only nonnegative safe integer counts', () => {
     expect(countValue(10)).toBe(10);
-    for (const value of [-1, 1.5, null, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) expect(countValue(value)).toBe(0);
+    for (const value of [-1, 1.5, null, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) expect(countValue(value)).toBeNull();
   });
   it('extracts valid breakdown rows without mutating input and bounds top tens', () => {
-    const values = [{ email: 'jane.doe@acme.example', count: 5 }, null, { email: 'alex.kim@acme.example', count: -1 }, { count: 2 }];
-    expect(breakdownRows(values, 'email')).toEqual([{ label: 'jane.doe@acme.example', count: 5 }, { label: 'alex.kim@acme.example', count: 0 }]);
+    const values = [{ email: 'agent1@example.com', count: 5 }, null, { email: 'agent2@example.com', count: -1 }, { count: 2 }];
+    expect(breakdownRows(values, 'email')).toEqual([{ label: 'agent1@example.com', count: 5 }]);
     expect(breakdownRows(values, 'email', 1)).toHaveLength(1);
     expect(values).toHaveLength(4);
     expect(breakdownRows(null, 'email')).toEqual([]);

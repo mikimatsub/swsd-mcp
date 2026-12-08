@@ -160,7 +160,7 @@ export function registerSlaRisk(server: McpServer, ctx: ToolContext): void {
         const breachedCount = String(counts['breached'] ?? 0);
         const totalCount = String(capped.length);
         const summary =
-          `SLA risk scan: ${totalCount} incidents (${breachedCount} breached, ` +
+          `SLA risk scan: ${totalCount} displayed incidents (${breachedCount} breached, ` +
           `${String(counts['critical'] ?? 0)} critical, ${String(counts['warning'] ?? 0)} warning, ` +
           `${String(counts['ok'] ?? 0)} ok, ${String(counts['no_due_date'] ?? 0)} no due date) ` +
           `from ${String(candidatesScanned)} candidates across ${String(pagesScanned)} page(s)` +

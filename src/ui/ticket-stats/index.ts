@@ -22,46 +22,53 @@ mountApp<Payload>({
 export function renderPayload(target: HTMLElement, data: Payload | null | undefined): void {
   clear(target);
   const total = countValue(data?.totals?.total);
+  const scanned = data?.scanned;
+  const scannedTotal = countValue(scanned?.counts?.total) ?? 0;
   const from = formatWindowDate(data?.window?.from);
   const to = formatWindowDate(data?.window?.to);
   target.appendChild(el('header', undefined, [
     el('h1', undefined, ['Ticket Stats']),
     el('p', { id: 'window', title: from + ' – ' + to }, [from + ' – ' + to]),
+    ...(data?.scope ? [el('p', undefined, [data.scope.group ?? ('Group ID ' + String(data.scope.assigned_to_group))])] : []),
   ]));
   const tiles = el('div', { class: 'kpis', 'aria-label': 'Ticket totals' });
   const metrics = [
-    ['Total scanned', total, ''],
-    ['Open', countValue(data?.totals?.open), ''],
-    ['Created', countValue(data?.totals?.created_in_window), ''],
-    ['Resolved', countValue(data?.totals?.resolved_in_window), ''],
-    ['Breached', countValue(data?.totals?.breached), 'breached'],
-    ['Unassigned', countValue(data?.totals?.unassigned), ''],
+    ['Total', 'total', ''],
+    ['Open', 'open', ''],
+    ['Created', 'created_in_window', ''],
+    ['Resolved', 'resolved_in_window', ''],
+    ['Breached', 'breached', 'breached'],
+    ['Unassigned', 'unassigned', ''],
   ] as const;
   const numberFormat = new Intl.NumberFormat();
-  for (const [label, count, tone] of metrics) {
+  for (const [label, key, tone] of metrics) {
+    const count = countValue(data?.totals?.[key]);
+    const observed = countValue(scanned?.counts?.[key]);
     tiles.appendChild(el('div', { class: 'kpi ' + tone }, [
       el('span', { class: 'kpi-label', title: label }, [label]),
-      el('strong', { class: 'kpi-value' }, [numberFormat.format(count)]),
+      el('strong', { class: 'kpi-value' }, [count === null ? 'Unknown' : numberFormat.format(count)]),
+      ...(count === null && observed !== null ? [el('small', undefined, [numberFormat.format(observed) + ' observed'])] : []),
     ]));
   }
   target.appendChild(tiles);
   target.appendChild(el('p', { class: 'resolution' }, [
-    'Median resolution: ', el('strong', undefined, [formatHours(data?.median_resolution_hours)]),
+    'Median resolution from scanned tickets: ', el('strong', undefined, [formatHours(scanned?.median_resolution_hours)]),
   ]));
   if (data?.scan?.truncated) {
     target.appendChild(el('p', { class: 'notice', role: 'status' }, [
-      'Partial scan — more tickets may exist. Increase max_pages to scan more.',
+      'Partial scan. Exact totals depend on the coverage of each date query.',
     ]));
   }
-  if (total === 0) {
-    target.appendChild(el('p', { class: 'empty' }, ['No incidents match this window and group.']));
+  if (scannedTotal === 0) {
+    target.appendChild(el('p', { class: 'empty' }, [total === 0
+      ? 'No incidents match this window and scope.' : 'No matching incidents were found in the scanned rows.']));
   } else {
     const breakdowns = el('div', { class: 'breakdowns' });
     const groups = [
-      ['By state', data?.by_state, 'state', undefined],
-      ['By priority', data?.by_priority, 'priority', undefined],
-      ['By assignee · Top 10', data?.by_assignee, 'email', 10],
-      ['By category · Top 10', data?.by_category, 'category', 10],
+      ['By state', scanned?.by_state, 'state', undefined],
+      ['By priority', scanned?.by_priority, 'priority', undefined],
+      ['By assignee · Top 10', scanned?.by_assignee, 'email', 10],
+      ['By category · Top 10', scanned?.by_category, 'category', 10],
     ] as const;
     for (const [heading, values, key, limit] of groups) {
       const section = el('section', { class: 'breakdown' }, [el('h2', undefined, [heading])]);
@@ -72,11 +79,11 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
         const body = el('tbody');
         for (const row of rows) {
           const bar = el('span', { class: 'bar', 'aria-hidden': 'true' });
-          bar.style.width = String(barPercent(row.count, total)) + '%';
+          bar.style.width = String(barPercent(row.count, scannedTotal)) + '%';
           body.appendChild(el('tr', undefined, [
             el('td', { class: 'label', title: row.label }, [row.label]),
             el('td', { class: 'numeric' }, [numberFormat.format(row.count)]),
-            el('td', { class: 'share', 'aria-label': String(Math.round(barPercent(row.count, total))) + '% of scanned tickets' }, [
+            el('td', { class: 'share', 'aria-label': String(Math.round(barPercent(row.count, scannedTotal))) + '% of scanned tickets' }, [
               el('span', { class: 'track' }, [bar]),
             ]),
           ]));
@@ -94,6 +101,8 @@ export function renderPayload(target: HTMLElement, data: Payload | null | undefi
     target.appendChild(breakdowns);
   }
   target.appendChild(el('p', { class: 'footnote' }, [
-    String(countValue(data?.scan?.pages_scanned)) + ' pages scanned. Counts cover scanned tickets created or updated in this window; states are current. Resolution metrics exclude missing timestamps.',
+    `${numberFormat.format(scannedTotal)} matching tickets across ${data?.scan?.pages_scanned ?? 0} scanned pages. ` +
+    `States are current. Resolution timestamps were unavailable on ${scanned?.missing_resolved_at ?? 0} scanned tickets. ` +
+    `SLA violation data was unavailable on ${scanned?.missing_sla_data ?? 0} scanned open tickets.`,
   ]));
 }

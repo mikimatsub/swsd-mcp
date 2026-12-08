@@ -23,7 +23,7 @@ export const SearchSolutionsInput = z.object({
     .min(1)
     .max(MAX_QUERY_CHARS)
     .optional()
-    .describe('Free-text search across solution titles and descriptions. Empirically the canonical search parameter for SWSD solutions (verified against tenant 2026-05-03).'),
+    .describe('Free-text search across solution titles and descriptions. Applied to the fetched candidate page.'),
   category: z
     .string()
     .max(MAX_LABEL_CHARS)

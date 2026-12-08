@@ -26,17 +26,17 @@ export const ListCatalogItemsInput = z.object({
     .max(MAX_LABEL_CHARS)
     .optional()
     .describe('Filter by state ("Approved", "Internal", or "Draft").'),
-  /** Filter by department name (substring match, server-side). */
-  department: z.string().max(MAX_LABEL_CHARS).optional().describe('Filter by department name.'),
+  /** Filter by department name (case-insensitive substring). */
+  department: z.string().max(MAX_LABEL_CHARS).optional().describe('Filter by department name substring.'),
   /** Filter by site name. */
   site: z.string().max(MAX_LABEL_CHARS).optional().describe('Filter by site name.'),
-  /** Free-text search across catalog item names + descriptions (server-side via the standard `name` query param). */
+  /** Free-text search across catalog item names + descriptions on the fetched candidate page. */
   query: z
     .string()
     .max(MAX_QUERY_CHARS)
     .optional()
     .describe(
-      'Free-text search across catalog item names + descriptions (maps to the SWSD `name` query param).',
+      'Free-text search across catalog item names + descriptions.',
     ),
 });
 

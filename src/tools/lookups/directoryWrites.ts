@@ -30,6 +30,7 @@ import {
 } from '../../swsd/mappers/lookup.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { groupRecord } from '../../swsd/recordShape.js';
 
 interface DirectoryConfig {
   kind: string;
@@ -106,11 +107,27 @@ function registerDirectoryWrite(
           action: `${action} ${cfg.kind}${update ? ` ${String(input.id)}` : ''}`,
         });
         if (gated) return gated;
+        if (update && cfg.kind === 'group') {
+          const { body } = await ctx.client.get(path, undefined, undefined, { detail: true });
+          const team = groupRecord(body);
+          if (team?.isUser !== false || team.id !== input.id) {
+            return toolError('Could not verify the requested SWSD team. No PUT request was sent.');
+          }
+        }
         const { body } = update
           ? await ctx.client.put<unknown>(path, payload)
           : await ctx.client.post<unknown>(path, payload);
-        const record = cfg.map(unwrap(body, cfg.kind));
-        if (!record) {
+        let resultBody = body;
+        if (cfg.kind === 'group') {
+          const group = groupRecord(body);
+          if (group && group.isUser === undefined && (!update || group.id === input.id)) {
+            const detail = await ctx.client.get(`/groups/${group.id}.json`, undefined, undefined, { detail: true });
+            if (groupRecord(detail.body)?.id === group.id) resultBody = detail.body;
+          }
+        }
+        const record = cfg.map(cfg.kind === 'group' ? resultBody : unwrap(resultBody, cfg.kind));
+        if (!record || (cfg.kind === 'group' &&
+          (groupRecord(resultBody)?.isUser !== false || (update && record.id !== input.id)))) {
           return toolError(`Could not parse ${update ? 'updated' : 'created'}-${cfg.kind} response from SWSD.`);
         }
         return structuredResult(
@@ -132,6 +149,10 @@ function registerDirectoryDelete(server: McpServer, ctx: ToolContext, cfg: Direc
     toolName: `swsd_delete_${cfg.kind}`,
     collectionPath: cfg.collectionPath,
     envelopeKey: cfg.kind,
+    verify: cfg.kind === 'group' ? (body, id) => {
+      const group = groupRecord(body);
+      return group?.isUser === false && group.id === id;
+    } : undefined,
   });
 }
 

@@ -1,4 +1,4 @@
-import { unwrapRecord } from '../recordShape.js';
+import { groupRecord, unwrapRecord, wireId } from '../recordShape.js';
 import type {
   CategorySummary,
   UserSummary,
@@ -47,16 +47,21 @@ export function toUserSummary(value: unknown): UserSummary | null {
 }
 
 export function toGroupSummary(value: unknown): GroupSummary | null {
-  const raw = unwrapRecord(value, 'group');
-  if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const group = groupRecord(value);
+  if (!group) return null;
+  const { raw, id, isUser, userId } = group;
+  const memberships = Array.isArray(raw.memberships) ? raw.memberships.filter(value =>
+    !isPlainObject(value) || value.is_user !== false) : undefined;
+  const memberCount = memberships?.every(value => isPlainObject(value) && wireId(value.id) !== undefined)
+    ? memberships.length : undefined;
   return {
     id,
+    ...(isUser !== undefined ? { is_user: isUser } : {}),
+    ...(userId !== undefined ? { user_id: userId } : {}),
     name: stringOrEmpty(raw.name),
     description: stringOrUndefined(raw.description),
     disabled: typeof raw.disabled === 'boolean' ? raw.disabled : false,
-    member_count: Array.isArray(raw.memberships) ? raw.memberships.length : undefined,
+    ...(memberCount !== undefined ? { member_count: memberCount } : {}),
   };
 }
 

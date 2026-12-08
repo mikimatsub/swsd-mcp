@@ -24,12 +24,13 @@ interface SafeDeleteConfig {
   collectionPath: string;
   envelopeKey: string;
   resolveRef?: (input: number, client: SwsdClient) => Promise<{ id: number }>;
+  verify?: (body: unknown, id: number) => boolean;
 }
 
 export function registerSafeDelete(
   server: McpServer,
   ctx: ToolContext,
-  { kind, toolName, collectionPath, envelopeKey, resolveRef }: SafeDeleteConfig,
+  { kind, toolName, collectionPath, envelopeKey, resolveRef, verify }: SafeDeleteConfig,
 ): void {
   server.registerTool(
     toolName,
@@ -60,13 +61,15 @@ export function registerSafeDelete(
         const { id } = resolveRef ? await resolveRef(input.id, ctx.client) : input;
         const path = `${collectionPath}/${String(id)}.json`;
         const request = { method: 'DELETE' as const, path };
-        const { body } = await ctx.client.get<unknown>(path);
+        const { body } = verify
+          ? await ctx.client.get<unknown>(path, undefined, undefined, { detail: true })
+          : await ctx.client.get<unknown>(path);
         // Accept both the existing client's flat records and the API's named envelopes.
         const raw = body && typeof body === 'object' && envelopeKey in body
           ? (body as Record<string, unknown>)[envelopeKey]
           : body;
         const summary = toGenericRecordSummary(raw);
-        if (!summary || !Number.isInteger(summary.id) || summary.id <= 0 || summary.id !== id) {
+        if (!summary || !Number.isInteger(summary.id) || summary.id <= 0 || summary.id !== id || (verify && !verify(body, id))) {
           return toolError(`Could not verify ${kind} ${String(id)} from SWSD. No DELETE request was sent.`);
         }
         // Only expose the identity fields, never the raw response or its headers.

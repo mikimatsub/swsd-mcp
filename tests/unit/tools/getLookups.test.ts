@@ -60,7 +60,7 @@ describe('directory get-by-id lookups', () => {
     const r = await call({ id: 5100001 });
     const group = (r.structuredContent as { group: { members: unknown[]; member_count: number } }).group;
     expect(group.members).toEqual([{ membership_id: 4100001, name: 'Avery Example', email: 'avery@example.test' }]);
-    expect(group.member_count).toBe(1);
+    expect(group.member_count).toBeUndefined();
     expect(r.content[0]).toMatchObject({ text: 'Group 5100001: Network Team' });
   });
 

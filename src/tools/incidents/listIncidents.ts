@@ -45,7 +45,8 @@ export function registerListIncidents(server: McpServer, ctx: ToolContext): void
         return structuredResult(result,
           `Returned ${result.incidents.length} incidents on page ${result.pagination.page}. ` +
           `Total: ${result.pagination.total ?? 'unknown'} (${scope}); ` +
-          `matched total: ${result.pagination.matched_total ?? 'unknown'}.`);
+          `matched total: ${result.pagination.matched_total ?? 'unknown'}.` +
+          (result.scan.incomplete ? ' SWSD returned incomplete results.' : ''));
       } catch (err) {
         return mapSwsdError(err);
       }

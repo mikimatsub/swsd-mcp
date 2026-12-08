@@ -97,7 +97,8 @@ describe('incident correctness', () => {
   it.each(tools)('$name omits sort and display options from applied filters', async config => {
     const { run } = setup(config);
     const { structuredContent: sc } = await run({
-      sort_by: 'updated_at', sort_order: 'DESC', at_risk_within_hours: 12, include_no_due_date: true,
+      ...(config.name === 'swsd_sla_risk' ? { at_risk_within_hours: 12, include_no_due_date: true }
+        : config.name === 'swsd_my_queue' ? { sort_by: 'updated_at' } : { sort_by: 'updated_at', sort_order: 'DESC' }),
     });
     for (const field of ['sort_by', 'sort_order', 'at_risk_within_hours', 'include_no_due_date']) {
       expect(sc.applied_filters).not.toHaveProperty(field);
@@ -113,7 +114,8 @@ describe('incident correctness', () => {
   it.each(tools)('$name does not claim empty filter arrays were applied', async config => {
     const { run, incidentCalls } = setup(config);
     const { structuredContent: sc } = await run({
-      states: [], priorities: [], categories: [], sites: [], departments: [], state_is_not: [],
+      states: [], priorities: [], state_is_not: [],
+      ...(config.name.includes('incidents') ? { categories: [], sites: [], departments: [] } : {}),
     });
     for (const field of ['states', 'priorities', 'categories', 'sites', 'departments', 'state_is_not']) {
       expect(sc.applied_filters).not.toHaveProperty(field);

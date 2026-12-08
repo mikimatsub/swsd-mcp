@@ -4,7 +4,10 @@ import { ListCatalogItemsInput } from '../../schemas/catalogItem.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
+import { record } from '../../swsd/recordShape.js';
+import { InputError } from '../../utils/idResolver.js';
+import { foldLabel, hasRecordDescription, hydrateFilterRecord, matchesRecordText, readFilteredPage } from '../shared/filteredList.js';
 import { toCatalogItemSummary } from '../../swsd/mappers/catalogItem.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -35,6 +38,7 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
       outputSchema: z.object({
         items: z.array(CatalogItemSummaryOutput),
         pagination: PaginationWithScopeOutput,
+        scan: CandidateScanOutput,
         applied_filters: z
           .record(z.string(), z.unknown())
           .describe(
@@ -45,57 +49,38 @@ export function registerListCatalogItems(server: McpServer, ctx: ToolContext): v
     },
     async (input) => {
       try {
-        const params: Record<string, unknown> = {
-          page: input.page,
-          per_page: input.per_page,
+        const { page, per_page, ...filters } = input;
+        const applied_filters = Object.fromEntries(Object.entries(filters).filter(([, value]) => value?.trim()));
+        const state = input.state?.trim() && foldLabel(input.state);
+        const department = input.department?.trim() && foldLabel(input.department);
+        const site = input.site?.trim() && foldLabel(input.site);
+        const query = input.query?.trim();
+        const match = !Object.keys(applied_filters).length ? undefined : async (row: Record<string, unknown>, id: number) => {
+          const matchesText = !query || matchesRecordText(row, query);
+          const needsText = !matchesText && !hasRecordDescription(row);
+          if (!needsText && !matchesText) return false;
+          const scopeLabel = (field: 'site' | 'department') => {
+            const value = row[field];
+            const name = typeof value === 'string' ? value : record(value)?.name;
+            return typeof name === 'string' ? foldLabel(name) : value === null ? '' : undefined;
+          };
+          const unreadable = () => (state && (typeof row.state !== 'string' || !row.state.trim())) ||
+            (department && scopeLabel('department') === undefined) || (site && scopeLabel('site') === undefined);
+          if (needsText || unreadable()) {
+            await hydrateFilterRecord(ctx.client, row, id, { collection: 'catalog_items', key: 'catalog_item' });
+            if (query && !matchesRecordText(row, query)) return false;
+            if (unreadable()) throw new InputError('SWSD omitted fields needed to verify catalog item filters.');
+          }
+          return (!state || (typeof row.state === 'string' && foldLabel(row.state) === state)) &&
+            (!department || Boolean(scopeLabel('department')?.includes(department))) &&
+            (!site || scopeLabel('site') === site);
         };
-        const applied_filters: Record<string, unknown> = {};
-        if (input.state) {
-          params.state = input.state;
-          applied_filters.state = input.state;
-        }
-        if (input.department) {
-          params.department = input.department;
-          applied_filters.department = input.department;
-        }
-        if (input.site) {
-          params.site = input.site;
-          applied_filters.site = input.site;
-        }
-        if (input.query) {
-          params.name = input.query;
-          applied_filters.query = input.query;
-        }
-
-        const { body, pagination } = await ctx.client.get<unknown>(
-          '/catalog_items.json',
-          params,
-        );
-        const raw = requireListArray(body);
-        const items = raw
-          .map(toCatalogItemSummary)
-          .filter((i): i is NonNullable<typeof i> => i !== null);
-
-        const hasAnyFilter = Object.keys(applied_filters).length > 0;
-        const total_scope: 'filtered' | 'tenant' | 'unknown' =
-          pagination.total === undefined
-            ? 'unknown'
-            : hasAnyFilter
-              ? 'filtered'
-              : 'tenant';
-
-        const totalNote =
-          pagination.total !== undefined ? ` of ${String(pagination.total)}` : '';
-        const moreNote = pagination.has_more ? ', more available' : '';
-        const scopeNote = hasAnyFilter ? 'filtered' : 'tenant-wide';
-        const summary = `Returned ${String(items.length)} catalog items${totalNote} (page ${String(pagination.page)}, ${scopeNote}${moreNote}).`;
+        const result = await readFilteredPage(ctx.client,
+          { path: '/catalog_items.json', key: 'catalog_item', map: toCatalogItemSummary }, { page, per_page }, match);
         return structuredResult(
-          {
-            items,
-            pagination: { ...pagination, total_scope },
-            applied_filters,
-          },
-          summary,
+          { ...result, applied_filters },
+          `Returned ${result.items.length} ${match ? 'matching ' : ''}catalog items on candidate page ${result.pagination.page}.` +
+          (result.scan.unscanned_candidates_remain ? ' More candidate pages remain.' : ''),
         );
       } catch (err) {
         return mapSwsdError(err);

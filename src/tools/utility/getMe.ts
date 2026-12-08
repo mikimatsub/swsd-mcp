@@ -61,7 +61,7 @@ export function registerGetMe(server: McpServer, ctx: ToolContext): void {
         // Path B: /users/{id}.json — documented endpoint.
         let usersBody: unknown;
         try {
-          const result = await ctx.client.get<unknown>(`/users/${String(userId)}.json`);
+          const result = await ctx.client.get<unknown>(`/users/${String(userId)}.json`, undefined, undefined, { detail: true });
           usersBody = result.body;
           sources.push('users-endpoint');
         } catch (err) {

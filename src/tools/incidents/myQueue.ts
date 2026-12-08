@@ -118,7 +118,8 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
           `Queue: ${String(withRisk.length)} incident${withRisk.length === 1 ? '' : 's'} ` +
           `${resolvedEmail ? `for ${resolvedEmail} ` : ''}` +
           `from ${String(candidates.length)} candidate${candidates.length === 1 ? '' : 's'} ` +
-          `on page ${String(pagination.page)}.`;
+          `on page ${String(pagination.page)}.` +
+          (observed?.incomplete ? ' SWSD returned incomplete results.' : '');
 
         return structuredResult(
           {
@@ -146,6 +147,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
               matches_in_page: withRisk.length,
               unscanned_candidates_remain: hasUnscannedCandidates(pagination),
               client_filter_applied: clientFilterApplied,
+              ...(observed?.incomplete ? { incomplete: true as const } : {}),
             },
           },
           summary,
