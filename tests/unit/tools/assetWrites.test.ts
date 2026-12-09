@@ -357,19 +357,24 @@ describe.each(CASES.filter((spec) => spec.create))('swsd_delete_$stem', (spec) =
     const { client, invoke } = setup(name);
     client.setLookupBody(shape === 'flat' ? raw : { [spec.root]: raw });
     if (spec.stem === 'configuration_item') {
+      const control = { id: ID + 1, name: 'Another CI' };
       const get = client.get.bind(client);
       vi.spyOn(client, 'get').mockImplementationOnce(get)
-        .mockRejectedValueOnce(new SwsdHttpError(401, { error: { message: 'Unauthorized' } }))
-        .mockImplementationOnce(async (...args) => {
-          client.setLookupBody([{ id: ID + 1, name: 'Another CI' }]);
-          return get(...args);
-        });
+        .mockRejectedValueOnce(new SwsdHttpError(401, { error: { message: 'Unauthorized' } }));
+      const rawRequest = client.rawRequest.bind(client);
+      vi.spyOn(client, 'rawRequest').mockImplementation(async (path, init) => {
+        client.setRawResponse(path === '/configuration_items.json' ? [control] : control);
+        return rawRequest(path, init);
+      });
     }
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({ deleted: true, record, request });
     expect(client.calls).toEqual([{ type: 'get', path, params: {} }, { type: 'delete', path },
-      ...(spec.stem === 'configuration_item' ? [{ type: 'get', path: '/configuration_items.json', params: { page: 1, per_page: 100 } }] : [])]);
+      ...(spec.stem === 'configuration_item' ? [
+        { type: 'raw', path: '/configuration_items.json', init: { query: { page: 1, per_page: 25 }, singleAttemptTimeoutMs: 8_000 } },
+        { type: 'raw', path: `/configuration_items/${ID + 1}.json`, init: { singleAttemptTimeoutMs: 8_000 } },
+      ] : [])]);
     expect(JSON.stringify(result)).not.toContain('synthetic-private');
   });
 

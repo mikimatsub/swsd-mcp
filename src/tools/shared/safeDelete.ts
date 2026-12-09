@@ -7,7 +7,7 @@ import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError, SwsdHttpError } from '../../swsd/errors.js';
 import { toGenericRecordSummary } from '../../swsd/mappers/record.js';
 import { groupRecord, record as asRecord, unwrapRecord, wireId } from '../../swsd/recordShape.js';
-import { findListItem } from '../../swsd/list-helper.js';
+import { findListItem, requireListArray } from '../../swsd/list-helper.js';
 import { attachmentPath, parentAttachments, readAttachmentParent } from '../../swsd/recordAttachments.js';
 import { deletionReceiptMatches } from './writeResult.js';
 import { ListIncidentTasksInput } from '../../schemas/task.js';
@@ -34,10 +34,28 @@ interface SafeDeleteConfig {
 
 const retainedGroupNotice = 'SWSD retains disabled groups and keeps the same-named configuration item of type Group that it created with the group.';
 
+// A confirmed CI delete uses at most five requests, for a total HTTP budget of 40 seconds.
+const ciDeleteRequestOptions = { singleAttemptTimeoutMs: 8_000 };
+
+async function canReadOtherConfigurationItem(client: SwsdClient, collectionPath: string, key: string, id: number) {
+  const list = await client.rawRequest(`${collectionPath}.json`, {
+    query: { page: 1, per_page: 25 }, ...ciDeleteRequestOptions,
+  });
+  if (list.status !== 200) return false;
+  const rows = requireListArray(asRecord(list.body)?.configuration_items ?? list.body);
+  const ids = rows.map(row => wireId(unwrapRecord(row, key)?.id));
+  const [controlId] = ids;
+  if (controlId === undefined || ids.includes(undefined) || ids.includes(id) || new Set(ids).size !== ids.length) return false;
+
+  const control = await client.rawRequest(`${collectionPath}/${controlId}.json`, ciDeleteRequestOptions);
+  return control.status === 200 && wireId(unwrapRecord(control.body, key)?.id) === controlId;
+}
+
 async function readDeletionOutcome(client: SwsdClient, path: string, key: string, id: number,
   mode: SafeDeleteConfig['verifyAfter'], collectionPath: string) {
   try {
-    const { body } = await client.get(path, undefined, undefined, { detail: true });
+    const options = { detail: true as const, ...(mode === 'configuration-item' && ciDeleteRequestOptions) };
+    const { body } = await client.get(path, undefined, undefined, options);
     const row = unwrapRecord(body, key);
     if (mode === 'null-id' && row?.id === null) return 'deleted';
     if (mode === 'category' && wireId(row?.id) === id && row?.deleted === true) return 'deleted';
@@ -49,13 +67,9 @@ async function readDeletionOutcome(client: SwsdClient, path: string, key: string
     if (err instanceof SwsdHttpError && err.status === 404) return 'deleted';
     if (mode === 'configuration-item' && err instanceof SwsdHttpError && err.status === 401 &&
         asRecord(asRecord(err.body)?.error)?.message === 'Unauthorized') {
-      // The CI detail 401 is also consistent with a loss of read access.
-      const control = await findListItem(client, `${collectionPath}.json`, 'configuration_items', key, id, row => {
-        const listedId = wireId(asRecord(row)?.id);
-        return listedId === undefined ? null : { id: listedId };
-      }, { collectionEnvelope: true }).catch(() => undefined);
-      if (control?.exhausted && !control.item) return 'deleted';
-      return 'unverified-ci';
+      // A readable detail for another CI checks whether the token still has access.
+      const readable = await canReadOtherConfigurationItem(client, collectionPath, key, id).catch(() => false);
+      return readable ? 'deleted' : 'unverified-ci';
     }
   }
   return 'unverified';
@@ -106,9 +120,13 @@ export function registerSafeDelete(
         const { id } = resolveRef ? await resolveRef(input.id, ctx.client) : input;
         const path = `${collectionPath}/${String(id)}.json`;
         const request = { method: 'DELETE' as const, path };
+        const confirmRecord = input.confirm === true && input.confirm_id === id;
+        const ciOptions = verifyAfter === 'configuration-item' && confirmRecord && ctx.env.SWSD_WRITE_MODE === 'live'
+          ? ciDeleteRequestOptions : undefined;
+        const readOptions = verify ? { detail: true as const, ...ciOptions } : ciOptions;
         const body = incidentAttachments
           ? await readAttachmentParent(ctx.client, 'incidents', id)
-          : (verify ? await ctx.client.get(path, undefined, undefined, { detail: true }) : await ctx.client.get(path)).body;
+          : (readOptions ? await ctx.client.get(path, undefined, undefined, readOptions) : await ctx.client.get(path)).body;
         // Accept both the existing client's flat records and the API's named envelopes.
         const raw = unwrapRecord(body, envelopeKey);
         const summary = toGenericRecordSummary(raw);
@@ -137,7 +155,6 @@ export function registerSafeDelete(
         const sameAttachments = Array.isArray(confirmedIds) && attachmentIds &&
           new Set(confirmedIds).size === confirmedIds.length &&
           confirmedIds.length === attachmentIds.length && confirmedIds.every(id => attachments?.has(id));
-        const confirmRecord = input.confirm === true && input.confirm_id === id;
         if (!gated && confirmRecord && deleteAttachments && !attachments) {
           return toolError('Could not verify the incident attachments. No DELETE request was sent.');
         }
@@ -192,7 +209,7 @@ export function registerSafeDelete(
           }
         }
         try {
-          const receipt = await ctx.client.delete(path);
+          const receipt = ciOptions ? await ctx.client.delete(path, ciOptions) : await ctx.client.delete(path);
           if (!deletionReceiptMatches(receipt.body, id)) {
             const result = structuredResult({ deleted: false, record, request, ...(attachment_results && { attachment_results }) },
               'SWSD returned a contradictory deletion receipt. Check SWSD before repeating the operation.');
@@ -210,11 +227,11 @@ export function registerSafeDelete(
               `Disabled group ${id}. ${retainedGroupNotice}`);
           }
           if (outcome === 'unverified' || outcome === 'unverified-ci') {
-            const reason = outcome === 'unverified-ci'
-              ? 'the detail returned HTTP 401 and the configuration item list did not corroborate removal'
-              : 'the resulting state could not be verified';
+            const message = outcome === 'unverified-ci'
+              ? 'DELETE accepted. SWSD answered HTTP 401 for the item, but read access could not be confirmed. Check in SWSD before repeating.'
+              : `SWSD acknowledged the request for ${kind} ${id}, but the resulting state could not be verified. Check SWSD before repeating.`;
             return { ...structuredResult({ deleted: false, acknowledged: true, verified: false, record, request },
-              `SWSD acknowledged the request for ${kind} ${id}, but ${reason}. Check SWSD before repeating.`), isError: true };
+              message), isError: true };
           }
         }
         return structuredResult(

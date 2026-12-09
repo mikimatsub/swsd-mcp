@@ -186,8 +186,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Assignment group updates and deletes verify that the selected record is a
   team. Site, department, category, and configuration item deletes recognize
   the different ways SWSD confirms removal. If a configuration item returns
-  HTTP 401 after a successful delete, the tool confirms removal only if the
-  item is absent from the complete configuration item list.
+  HTTP 401 with the Unauthorized message after a successful delete, the first
+  list page must omit the target and a detail read must return the expected ID
+  for another item from that page. If either check fails, the tool reports the
+  deletion as unverified.
 - Paging: lists handle short or oversized pages, empty tails, empty collections
   that report zero pages, and page links with parameters in any order.
   Conflicting counts, overlaps, and duplicate records are flagged instead of

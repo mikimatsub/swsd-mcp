@@ -4,7 +4,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/
 import { McpUiToolResultNotificationSchema } from '@modelcontextprotocol/ext-apps';
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 import { afterEach, expect, it, vi } from 'vitest';
-import { EnvSchema } from '../../../src/config/env.js';
+import { EnvSchema, type Env } from '../../../src/config/env.js';
 import { registerTools } from '../../../src/config/toolRegistry.js';
 import { PaginationOutput } from '../../../src/schemas/output.js';
 import { MAX_PAGE } from '../../../src/schemas/limits.js';
@@ -38,22 +38,24 @@ const party = (url: URL) => {
   }
 };
 
-type Responder = (url: URL, init?: RequestInit) => Response | undefined;
+type Responder = (url: URL, init?: RequestInit) => Response | undefined | Promise<Response>;
 const jsonSchemaValidator = new AjvJsonSchemaValidator();
 async function call(
   name: string, args: Record<string, unknown>, respond: Responder, mode?: 'disabled' | 'dry-run',
-  concurrentArgs?: Record<string, unknown>, nextArgs?: Record<string, unknown>,
+  concurrentArgs?: Record<string, unknown>, nextArgs?: Record<string, unknown>, envOverrides?: Partial<Env>,
 ) {
   const requests: Array<{ url: URL; method?: string; body?: BodyInit | null; redirect?: RequestRedirect }> = [];
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     requests.push({ url, method: init?.method, body: init?.body, redirect: init?.redirect });
-    return respond(url, init) ?? json([], undefined, 404);
+    return await respond(url, init) ?? json([], undefined, 404);
   });
   const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
   const payload = Buffer.from(JSON.stringify({ user_id: 54 })).toString('base64url');
   const token = [header, payload, randomUUID()].join('.');
-  const env = EnvSchema.parse({ SWSD_BASE_URL: 'https://api.samanage.com/', SWSD_RETRY_MAX_ATTEMPTS: 0, SWSD_WRITE_MODE: mode });
+  const env = EnvSchema.parse({
+    SWSD_BASE_URL: 'https://api.samanage.com/', SWSD_RETRY_MAX_ATTEMPTS: 0, SWSD_WRITE_MODE: mode, ...envOverrides,
+  });
   const swsd = createSwsdClient({ env, token });
   const server = new McpServer({ name: 'fixture', version: '0.0.0' });
   registerTools(server, { ...makeCtx(swsd), env, token, profile: 'operations' });
@@ -3666,61 +3668,95 @@ it.each([
   expect(requests.map(request => request.method)).toEqual(['GET', 'DELETE', 'GET']);
 });
 
-it.each([
-  { status: 200, body: [{ id: id + 1, name: 'Another CI' }], deleted: true },
-  { status: 200, body: { configuration_items: [] }, deleted: true },
-  { status: 401, body: { error: { message: 'Unauthorized' } }, deleted: false },
-  { status: 200, body: [{ id, name: 'Still listed' }], deleted: false },
-  { status: 200, body: { invalid: true }, deleted: false },
-])('checks a CI control list after a detail 401 (control=$status, deleted=$deleted)', async ({ status, body, deleted }) => {
-  const detailPath = `/configuration_items/${id}.json`;
-  const controlPath = '/configuration_items.json';
-  const unauthorized = { error: { message: 'Unauthorized' } };
+const ciTargetPath = `/configuration_items/${id}.json`;
+const ciListPath = '/configuration_items.json';
+const ciControl = { id: id + 1, name: 'Another CI' };
+const ciPage = [ciControl, ...Array.from({ length: 24 }, (_, offset) => ({ id: id + 2 + offset }))];
+const ciControlPath = `/configuration_items/${ciControl.id}.json`;
+const ciUnauthorized = { error: { message: 'Unauthorized' } };
+const ciFirstPage = {
+  'x-current-page': '1', 'x-total-pages': '160', 'x-total-count': '4000', 'x-per-page': '25',
+  link: `<${ciListPath}?page=2&per_page=25>; rel="next"`,
+};
+
+function replayCiDelete(control: Responder, envOverrides?: Partial<Env>) {
   let didDelete = false;
-  const { data, requests, result } = await call('swsd_delete_configuration_item', { id, confirm: true, confirm_id: id }, (url, init) => {
+  return call('swsd_delete_configuration_item', { id, confirm: true, confirm_id: id }, (url, init) => {
     if (init?.method === 'DELETE') {
       didDelete = true;
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === controlPath) return json(body, Array.isArray(body) ? capturedPaging(url, body.length) : undefined, status);
-    return didDelete ? json(unauthorized, undefined, 401) : json({ id, name: 'Example CI' });
+    if (url.pathname === ciTargetPath) {
+      return didDelete ? json(ciUnauthorized, undefined, 401) : json({ id, name: 'Example CI' });
+    }
+    return control(url, init);
+  }, undefined, undefined, undefined, envOverrides);
+}
+
+it.each(['flat', 'wrapped'])('verifies the CI detail 401 with exactly three post-DELETE reads (%s)', async shape => {
+  const wrap = (row: { id: number }) => ({ configuration_item: { ...row, id: String(row.id) } });
+  const { data, requests, result } = await replayCiDelete(url => {
+    if (url.pathname === ciListPath && pageNumber(url) === 1) {
+      return json(shape === 'flat' ? ciPage : { configuration_items: ciPage.map(wrap) }, ciFirstPage);
+    }
+    if (url.pathname === ciControlPath) return json(shape === 'flat' ? ciControl : wrap(ciControl));
   });
-  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
-    ['GET', detailPath], ['DELETE', detailPath], ['GET', detailPath], ['GET', controlPath],
+  expect(requests.map(({ method, url }) => [method, url.pathname, url.search])).toEqual([
+    ['GET', ciTargetPath, '?page=1&per_page=25'], ['DELETE', ciTargetPath, ''],
+    ['GET', ciTargetPath, ''], ['GET', ciListPath, '?page=1&per_page=25'], ['GET', ciControlPath, ''],
   ]);
-  expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
-  expect(Boolean(result.isError)).toBe(!deleted);
-  if (!deleted) expect(result.content[0]).toMatchObject({ text: expect.stringContaining('list did not corroborate removal') });
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject({ deleted: true });
 });
 
 it.each([
-  { scenario: 'target on page two', last: 2, rowId: id, pages: 2, deleted: false },
-  { scenario: 'target absent', last: 2, rowId: id + 2, pages: 2, deleted: true },
-  { scenario: 'duplicate across pages', last: 2, rowId: id + 1, pages: 2, deleted: false },
-  { scenario: 'denied second page', last: 2, rowId: undefined, pages: 2, deleted: false },
-  { scenario: 'page limit reached', last: 21, rowId: id + 2, pages: 20, deleted: false },
-])('requires a complete CI control list after a detail 401 ($scenario)', async ({ last, rowId, pages, deleted }) => {
-  const detailPath = `/configuration_items/${id}.json`;
-  let didDelete = false;
-  const { data, requests, result } = await call('swsd_delete_configuration_item', { id, confirm: true, confirm_id: id }, (url, init) => {
-    if (init?.method === 'DELETE') {
-      didDelete = true;
-      return new Response(null, { status: 204 });
-    }
-    if (url.pathname === detailPath) {
-      return didDelete ? json({ error: { message: 'Unauthorized' } }, undefined, 401) : json({ id, name: 'Example CI' });
-    }
-    const page = pageNumber(url);
-    if (page === 2 && rowId === undefined) return json({}, undefined, 403);
-    return json({ configuration_items: [{ id: page === 2 ? rowId : id + page }] }, {
-      'x-current-page': String(page), 'x-total-pages': String(last), 'x-total-count': String(last), 'x-per-page': '1',
-    });
-  });
-  expect(requests.filter(request => request.url.pathname === detailPath).map(request => request.method)).toEqual(['GET', 'DELETE', 'GET']);
-  expect(requests.filter(request => request.url.pathname === '/configuration_items.json').map(request => pageNumber(request.url)))
-    .toEqual(Array.from({ length: pages }, (_, index) => index + 1));
-  expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
-  expect(Boolean(result.isError)).toBe(!deleted);
+  { scenario: 'denied list', listBody: ciUnauthorized, listStatus: 401 },
+  { scenario: 'malformed list', listBody: { invalid: true } },
+  { scenario: 'empty list', listBody: { configuration_items: [] } },
+  { scenario: 'target still on page one', listBody: [ciControl, { id: String(id) }] },
+  { scenario: 'malformed row', listBody: [ciControl, { id: null }] },
+  { scenario: 'duplicate row', listBody: [ciControl, ciControl] },
+  { scenario: 'denied detail', detailBody: ciUnauthorized, detailStatus: 401 },
+  { scenario: 'non-200 detail with a matching ID', detailBody: ciControl, detailStatus: 202 },
+  { scenario: 'malformed detail', detailBody: { configuration_item: null } },
+  { scenario: 'wrong detail ID', detailBody: { id: ciControl.id + 1 } },
+  { scenario: 'retryable detail failure', detailBody: {}, detailStatus: 503 },
+])('reports an acknowledged CI DELETE with unconfirmed read access ($scenario)', async ({
+  listBody, listStatus, detailBody, detailStatus,
+}) => {
+  const { data, requests, result } = await replayCiDelete(url => {
+    if (url.pathname === ciListPath) return json(listBody ?? ciPage, ciFirstPage, listStatus);
+    if (url.pathname === ciControlPath) return json(detailBody, { 'retry-after': '0' }, detailStatus);
+  }, { SWSD_RETRY_MAX_ATTEMPTS: 3 });
+  expect(requests.slice(2).map(({ url }) => url.pathname)).toEqual([
+    ciTargetPath, ciListPath, ...(listBody === undefined ? [ciControlPath] : []),
+  ]);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ deleted: false, acknowledged: true, verified: false });
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('read access could not be confirmed') });
+});
+
+it('caps all five confirmed CI requests and returns when the control read times out', async () => {
+  const timeout = AbortSignal.timeout;
+  const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(5));
+  try {
+    const { data, requests, result } = await replayCiDelete((url, init) => {
+      if (url.pathname === ciListPath && pageNumber(url) === 1) return json(ciPage, ciFirstPage);
+      if (url.pathname !== ciControlPath) return undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error('Control request is missing its timeout signal');
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }, { SWSD_REQUEST_TIMEOUT_MS: 300_000, SWSD_RETRY_MAX_ATTEMPTS: 3 });
+    expect(requests).toHaveLength(5);
+    expect(timeoutSpy.mock.calls).toEqual(Array.from({ length: 5 }, () => [8_000]));
+    expect(result.isError).toBe(true);
+    expect(data).toMatchObject({ deleted: false, acknowledged: true, verified: false });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('read access could not be confirmed') });
+  } finally {
+    timeoutSpy.mockRestore();
+  }
 });
 
 it('does not accept a CI 401 on DELETE as a deletion receipt', async () => {
