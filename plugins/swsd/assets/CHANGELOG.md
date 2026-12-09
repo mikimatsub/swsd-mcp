@@ -29,9 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- Install, repair, and uninstall recognize older SWSD Start shortcuts, <!-- swsd-setup -->
-  including the shortcut from the first 2.3.3 layout. Other apps' shortcuts
-  and files from that legacy installation are kept.
+- Install, repair, and uninstall remove the obsolete Start shortcut with <!-- swsd-setup -->
+  the spelled-out SWSD name, including the one from the first 2.3.3
+  installation. Other apps' shortcuts and legacy installation files are kept.
 
 ### Fixed
 
@@ -47,9 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   even if you select the Start shortcut again while it is open.
 - **Repair** loads the Windows PowerShell modules it needs when setup
   inherits module paths from PowerShell 7.
-- Setup offers **Repair** when the client or Start shortcut needs work, <!-- swsd-setup -->
-  even if the tools are ready and you have yet to save a JSON Web Token.
-  Repair restores client files from the matching installed SWSD plugin.
+- With supported Node.js and tools already installed, **Repair** is <!-- swsd-setup -->
+  available before you save a JSON Web Token if setup detects a missing or
+  incomplete client, a Start shortcut problem, or a missing repair package.
+  If **Repair** reports a missing package, close **SWSD Setup**, reopen it
+  from the matching installed SWSD plugin, and select **Repair** again.
 - Uninstall from Start can remove the running setup client's files <!-- swsd-setup -->
   and preserves locally saved repair packages.
 - **Test** checks the connection while the window stays responsive and <!-- swsd-setup -->

@@ -134,7 +134,13 @@ internal static class SwsdSetup
             }
         }
 
-        string source = ReadLine(Path.Combine(location, "plugin-source.txt"));
+        return ResolveRecordedScript(home, out version) ?? ResolveRecordedScript(location, out version);
+    }
+
+    private static string ResolveRecordedScript(string directory, out string version)
+    {
+        version = null;
+        string source = ReadLine(Path.Combine(directory, "plugin-source.txt"));
         if (source == null || !IsSafePath(source) ||
             !String.Equals(Path.GetFileName(source), "scripts", StringComparison.OrdinalIgnoreCase)) return null;
         string package = Path.GetDirectoryName(source);

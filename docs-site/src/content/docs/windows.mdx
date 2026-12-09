@@ -28,7 +28,7 @@ If an older Start shortcut flashes a PowerShell window and closes, open setup fr
 
 On stock Windows 11, Windows PowerShell's **Restricted** policy blocks all scripts, including signed scripts. Ask IT to approve and deploy the setup scripts under your organization's policy before first-time setup or recovery from a broken older shortcut. IT can sign the scripts where the approved policy requires it. The scripts must run to install the launcher. [Windows PowerShell execution policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
-Once installed, the launcher shows a recovery dialog when setup cannot start, including when Windows blocks its scripts. It logs redacted details in `%LOCALAPPDATA%\swsd-mcp\logs\swsd-settings.log` when it can write to that folder. If **Repair** reports a missing package, open setup from the matching installed SWSD plugin or ask IT to restore it.
+Once installed, the launcher shows a recovery dialog when setup cannot start, including when Windows blocks its scripts. It logs redacted details in `%LOCALAPPDATA%\swsd-mcp\logs\swsd-settings.log` when it can write to that folder. If **Repair** reports a missing package, close the current **SWSD Setup** window first. Then open setup from the matching installed SWSD plugin and select **Repair**. Ask IT to restore the plugin if needed.
 
 ## Connection and status
 

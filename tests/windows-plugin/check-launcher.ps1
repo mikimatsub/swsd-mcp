@@ -162,6 +162,12 @@ try { [void]$ready.Set() } finally { $ready.Dispose() }
     if ([SwsdDialogProbe]::Resolve($temporary, $launcherDirectory, [ref]$version) -ne (Join-Path $packageScripts 'Manage-Swsd.ps1')) { throw 'The recorded plugin package was not used.' }
     [IO.File]::Delete((Join-Path $packageScripts 'Initialize-SwsdPowerShell.ps1'))
     if ([SwsdDialogProbe]::Resolve($temporary, $launcherDirectory, [ref]$version)) { throw 'An incomplete recorded package was accepted.' }
+    Set-Content -LiteralPath (Join-Path $packageScripts 'Initialize-SwsdPowerShell.ps1') '# Restored'
+    [IO.File]::Delete((Join-Path $launcherDirectory 'plugin-source.txt'))
+    Write-SwsdAtomicText (Join-Path $temporary 'plugin-source.txt') $packageScripts
+    if ([SwsdDialogProbe]::Resolve($temporary, $launcherDirectory, [ref]$version) -ne (Join-Path $packageScripts 'Manage-Swsd.ps1')) {
+        throw 'Launcher could not recover from the package record in the setup home.'
+    }
     Write-Output 'PASS: headless launcher chooses complete clients and packages, starts outside the client, and repairs stale pointers after readiness.'
 
     $redirected = Join-Path $temporary 'redirected'

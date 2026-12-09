@@ -87,5 +87,11 @@ if (-not @($notes | Where-Object {$_.text -like 'Windows candidate checks*'}).Co
     @(Get-SwsdReleaseNotes -ForDisplay | Where-Object {$_.text -like 'Windows candidate checks*'}).Count) {
     throw 'The full changelog must retain the Windows candidate note, outside the in-app release notes.'
 }
+$upcoming = (Get-SwsdReleaseNotes -ForDisplay | ForEach-Object { $_.text }) -join "`n"
+if ($upcoming -notmatch '(?m)^Removed\r?\nInstall, repair, and uninstall remove the obsolete Start shortcut with the spelled-out SWSD name' -or
+    $upcoming -notmatch 'With supported Node\.js and tools already installed, \*\*Repair\*\* is available before you save a JSON Web Token if setup detects' -or
+    $upcoming -notmatch 'close \*\*SWSD Setup\*\*, reopen it from the matching installed SWSD plugin, and select \*\*Repair\*\* again') {
+    throw 'The release notes must identify the obsolete shortcut, qualify Repair availability, and say to close setup first.'
+}
 if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../CHANGELOG.md')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../plugins/swsd/assets/CHANGELOG.md')).Hash) {throw 'Bundled release notes must match CHANGELOG.md byte-for-byte.'}
 Write-Output 'PASS: allowlisted issue prefills exclude secrets and paths; credential copy; bundled offline changelog.'

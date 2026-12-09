@@ -728,7 +728,7 @@ function Get-SwsdUiStatus {
     Get-SwsdStatus -IncludeDesktop -ShortcutDirectory $script:SwsdShortcutDirectory -LauncherDirectory $script:SwsdLauncherDirectory
 }
 function Test-SwsdSetupNeeded($Status) {
-    return -not ($Status.toolsInstalled -and $Status.clientReady -and $Status.launcherReady)
+    return -not ($Status.toolsInstalled -and $Status.clientReady -and $Status.launcherReady -and $Status.repairSourceReady)
 }
 function Update-SwsdDashboard {
     $s = Get-SwsdUiStatus
@@ -776,7 +776,11 @@ function Update-SwsdDashboard {
     $setupNeeded = Test-SwsdSetupNeeded $s
     $readySteps = [int]$s.nodeSupported + [int](-not $setupNeeded)
     $setupProgress.Value = if ($readySteps -eq 2) {1.2} else {0.1}
-    $step1Description.Text = if ($readySteps -eq 2) {'Tools and Node.js are ready.'} elseif (-not $s.nodeSupported) {'Install the supported Node.js version, then install SWSD tools.'} elseif ($s.toolsInstalled) {'Install or repair SWSD Setup and its Start shortcut.'} else {'Install SWSD tools on this PC.'}
+    $step1Description.Text = if ($readySteps -eq 2) {'Tools and Node.js are ready.'}
+        elseif (-not $s.nodeSupported) {'Install the supported Node.js version, then install SWSD tools.'}
+        elseif ($s.toolsInstalled -and $s.clientReady -and $s.launcherReady) {'Restore access to the SWSD repair package.'}
+        elseif ($s.toolsInstalled) {'Install or repair SWSD Setup and its Start shortcut.'}
+        else {'Install SWSD tools on this PC.'}
     $setupInstall.Content = if ($readySteps -eq 2) {'✓ Done'} elseif (-not $s.nodeSupported) {'Install Node.js'} elseif ($s.installedVersion -or $s.runtimeNeedsRepair) {'Repair'} else {'Install tools'}
     $setupInstall.Height = if ($readySteps -eq 2) {22} else {32}
     $setupInstall.FontSize = if ($readySteps -eq 2) {11.5} else {13}
@@ -1642,7 +1646,7 @@ function Set-SwsdPreviewFixture([string]$PreviewState) {
     function script:Get-SwsdStatus {
         param([switch]$IncludeDesktop, [string]$ShortcutDirectory, [string]$LauncherDirectory)
         $s=Get-SwsdSettings
-        return [pscustomobject]@{nodePath=''; nodeVersion='24.15.0'; nodeSupported=$true; toolsInstalled=$true; runtimeNeedsRepair=$false; clientReady=$true; launcherReady=$true; credentialSaved=[SwsdDesktop.Credentials]::Exists($script:SwsdCredentialTarget); credentialAvailable=$true; packageVersion=$script:SwsdPackageVersion; installedVersion=$script:SwsdPackageVersion; profile=$s.profile; region=$(if ($s.baseUrl -eq 'https://apieu.samanage.com') {'EU'} else {'US'}); baseUrl=$s.baseUrl}
+        return [pscustomobject]@{nodePath=''; nodeVersion='24.15.0'; nodeSupported=$true; toolsInstalled=$true; runtimeNeedsRepair=$false; clientReady=$true; launcherReady=$true; repairSourceReady=$true; credentialSaved=[SwsdDesktop.Credentials]::Exists($script:SwsdCredentialTarget); credentialAvailable=$true; packageVersion=$script:SwsdPackageVersion; installedVersion=$script:SwsdPackageVersion; profile=$s.profile; region=$(if ($s.baseUrl -eq 'https://apieu.samanage.com') {'EU'} else {'US'}); baseUrl=$s.baseUrl}
     }
     function script:Test-SwsdToken {throw 'Network is forbidden in window validation.'}
     function script:Get-SwsdVerifiedIdentity {throw 'Network is forbidden in window validation.'}
@@ -1707,13 +1711,16 @@ if ($ValidateUi) {
     $script:SwsdMockInstallFails=$false; $script:SwsdMockNodeFails=$false
     $script:SwsdMockInstallWarning=$null
     $script:SwsdMockLatestVersion=$script:SwsdPackageVersion
-    $script:SwsdMockNodeSupported=$false; $script:SwsdMockNodeConfirm='Yes'; $script:SwsdMockRemoveConfirm='Yes'
+    $script:SwsdMockNodeSupported=$false; $script:SwsdMockNodeConfirm='Yes'; $script:SwsdMockRemoveConfirm='Yes'; $script:SwsdMockDesktopStatus=$null
     $script:SwsdMockTokenFails=$false; $script:SwsdClipboardText=$null
     $script:SwsdRealGetStatus=(Get-Item Function:Get-SwsdStatus).ScriptBlock
     function script:Get-SwsdStatus {
         param([switch]$IncludeDesktop, [string]$ShortcutDirectory, [string]$LauncherDirectory)
         $s=& $script:SwsdRealGetStatus @PSBoundParameters
         $s.nodeSupported=$script:SwsdMockNodeSupported
+        if ($IncludeDesktop -and $script:SwsdMockDesktopStatus) {
+            foreach ($name in $script:SwsdMockDesktopStatus.Keys) { $s.$name = $script:SwsdMockDesktopStatus[$name] }
+        }
         return $s
     }
     function script:Get-SwsdLatestVersion {$script:SwsdMockCalls.Enqueue('update-check'); Start-Sleep -Milliseconds 350; if ($script:SwsdMockInstallFails) {throw 'Synthetic worker failure.'}; return $script:SwsdMockLatestVersion}
@@ -1824,6 +1831,15 @@ if ($ValidateUi) {
     $script:SwsdMockInstallWarning='SWSD Setup could not install its Start launcher.'
     Assert-SwsdAction $setupInstall 'could not install its Start launcher' -Worker
     $script:SwsdMockInstallWarning=$null
+    $script:SwsdMockDesktopStatus=@{clientReady=$false; launcherReady=$true; repairSourceReady=$true}
+    Update-SwsdDashboard
+    Assert-Swsd ($setup.Visibility -eq 'Visible' -and $setupInstall.Content -eq 'Repair' -and $setupInstall.IsEnabled) 'A newer working launcher must still offer Repair when the pinned client is missing.'
+    Assert-SwsdAction $setupInstall 'Tools installed' -Worker
+    $script:SwsdMockDesktopStatus=@{clientReady=$true; launcherReady=$true; repairSourceReady=$false}
+    Update-SwsdDashboard
+    Assert-Swsd ($setupInstall.Content -eq 'Repair' -and $setupInstall.IsEnabled -and $step1Description.Text -eq 'Restore access to the SWSD repair package.') 'Setup must offer to restore a missing repair source.'
+    Assert-SwsdAction $setupInstall 'Tools installed' -Worker
+    $script:SwsdMockDesktopStatus=$null
     $secret='synthetic'+[guid]::NewGuid().ToString('N')
     $tokenBox.Password=$secret
     Assert-SwsdAction $test 'Connected as' -Worker
