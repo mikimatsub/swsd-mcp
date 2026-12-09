@@ -20,7 +20,7 @@ In **Admin > Plugins > Add > Import marketplace** use:
 
 Use the administrator's supported GitHub connection flow if required. Review the result and confirm plugin version 3.4.6 and the setup skill. Preserve an existing deployment's availability and sharing policy; start a new pilot with **Available**.
 
-For later updates, commit reviewed plugin changes to the selected branch and use **Admin > Plugins > Marketplaces > Sync now**, or wait for the daily sync. Review import errors; an invalid update should leave the last working version in place. Do not delete the marketplace to repair access; OpenAI documents that deleting a marketplace deletes its imported plugins.
+For later updates, merge reviewed plugin changes into `main` and let the promotion workflow fast-forward `codex/windows-plugin-setup`; do not commit to that branch directly. Then use **Admin > Plugins > Marketplaces > Sync now**, or wait for the daily sync. Review import errors; an invalid update should leave the last working version in place. Do not delete the marketplace to repair access; OpenAI documents that deleting a marketplace deletes its imported plugins.
 
 ## Windows deployment
 

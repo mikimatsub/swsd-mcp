@@ -54,7 +54,7 @@ function fixture() {
 function harness({ samePlugin = false, marketplaceChanged = false, diverged = false, advanced = false,
   mainRace = false, deploymentRace = false, unconfirmedWrite = false, apiFailure = false,
   npmFailure = false, deployedVersion = '3.4.0', releaseNotAncestor = false,
-  workflowResponses = {}, jobResponses = {} } = {}) {
+  workflowResponses = {}, jobResponses = {}, readError } = {}) {
   const f = fixture();
   const writes = [];
   let deployment = previous;
@@ -105,6 +105,7 @@ function harness({ samePlugin = false, marketplaceChanged = false, diverged = fa
     'plugins/swsd/runtime/package.json': f.recipe, 'plugins/swsd/runtime/package-lock.json': f.lock,
   };
   const read = path => {
+    if (readError && path === 'package.json') throw readError;
     if (path === 'plugins/swsd/scripts/Common.ps1') return f.common;
     if (path === 'plugins/swsd/.mcp.json') return f.mcp;
     assert.ok(Object.hasOwn(files, path), 'Unexpected file read: ' + path);
@@ -136,6 +137,13 @@ test('marketplace-only changes can promote with the deployed client version', as
   assert.equal((await promote({ ...h.input, apply: true })).status, 'promoted');
   assert.deepEqual(h.writes, [{ method: 'PATCH', body: { sha, force: false } }]);
 });
+for (const apply of [false, true]) {
+  test((apply ? 'apply' : 'check') + ' fails closed when release metadata cannot be read', async () => {
+    const h = harness({ readError: Object.assign(new Error('missing'), { code: 'ENOENT' }) });
+    await assert.rejects(promote({ ...h.input, apply }));
+    assert.equal(h.writes.length, 0);
+  });
+}
 test('stale candidate waits without writing', async () => {
   const h = harness({ advanced: true });
   assert.equal((await promote({ ...h.input, apply: true })).status, 'waiting');
