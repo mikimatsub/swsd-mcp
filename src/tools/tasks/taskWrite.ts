@@ -28,9 +28,16 @@ export function verifyTaskWrite(client: SwsdClient, response: SwsdMutationResult
   parent: Parameters<typeof nestedTaskPath>[0], parentId: number, taskId: number, fields: Record<string, unknown>) {
   return verifyWrite(response, 'task', taskId, fields,
     () => taskReadBack(client, parentId, taskId, parent, fields.due_at !== undefined), {
-      readBackDate: 'due_at',
+      // Captured task writes can store a deadline exactly 12 hours later.
+      readBackDate: { field: 'due_at', acceptedShiftMs: 12 * 60 * 60 * 1_000 },
       stored: (raw, field) => field === 'is_complete' ? taskCompletion(raw) : raw[field],
     });
+}
+
+export function storedTaskDueMismatch(evidence: Awaited<ReturnType<typeof verifyTaskWrite>>) {
+  if (!evidence?.storedMismatches.includes('due_at')) return undefined;
+  const task = toTask(evidence.raw);
+  return task ? { task: { ...task, ...(evidence.raw.due_at === null && { due_at: null }) } } : undefined;
 }
 
 export async function createdTaskResult(client: SwsdClient, response: SwsdMutationResult<unknown>,
@@ -41,7 +48,7 @@ export async function createdTaskResult(client: SwsdClient, response: SwsdMutati
   if (!created) return unresolvedWrite(response, 'created-task', 'Task creation accepted', ids);
   const evidence = await verifyTaskWrite(client, response, parent, parentId, created.id, fields);
   const identity = { ...ids, task_id: created.id };
-  const unverified = unverifiedWrite(response, 'task', identity, evidence, 'creation',
+  const unverified = unverifiedWrite(response, 'task', { ...identity, ...storedTaskDueMismatch(evidence) }, evidence, 'creation',
     { id: created.id, number: wireId(receipt?.number) });
   if (unverified) return unverified;
   const task = toTask(evidence!.raw)!;

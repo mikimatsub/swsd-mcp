@@ -87,7 +87,7 @@ type Mode = 'live' | 'dry-run' | 'disabled';
 function setup(name: string, mode: Mode = 'live') {
   const server = new McpServer({ name: 'asset-write-test', version: '0.0.0' });
   const client = makeFakeClient();
-  const ctx = makeCtx(client, { SWSD_WRITE_MODE: mode, SWSD_ENABLE_EXTRAS: [] });
+  const ctx = makeCtx(client, { SWSD_WRITE_MODE: mode, SWSD_ENABLE_EXTRAS: [], SWSD_BASE_URL: 'https://api.samanage.com' });
   ctx.profile = 'operations';
   registerTools(server, ctx);
   const tool = getRegisteredTool(server, name);

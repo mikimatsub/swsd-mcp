@@ -32,6 +32,6 @@ it.each([
   const evidence = await verifyWrite({ body: { id: 42 }, status: 200, headers: new Headers() },
     key, 42, { [field]: requested }, async () => ({ [key]: { id: '42', [field]: stored } }));
   expect(evidence).toMatchObject({
-    mismatched: [], missing: [], warnings: [expect.stringContaining(stored)], raw: { [field]: stored },
+    storedMismatches: [], receiptMismatches: [], missing: [], warnings: [expect.stringContaining(stored)], raw: { [field]: stored },
   });
 });

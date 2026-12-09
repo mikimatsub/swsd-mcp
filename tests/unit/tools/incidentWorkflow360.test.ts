@@ -3569,6 +3569,28 @@ it.each([
 });
 
 it.each([
+  { tool: 'swsd_add_record_comment', parent: { record_type: 'changes', record_id: id }, mode: 'dry-run', alias: { private_comment: true } },
+  { tool: 'swsd_add_incident_comment', parent: { incident_id: id }, mode: undefined, alias: { isPrivateComment: true } },
+  { tool: 'swsd_add_record_comment', parent: { record_type: 'problems', record_id: id }, mode: undefined, alias: { 'comment-visibility': 'internal' } },
+  { tool: 'swsd_add_incident_comment', parent: { incident_id: id }, mode: 'dry-run', alias: { comment: { is_private: true } } },
+] as const)('blocks $alias before posting or previewing a public comment with $tool', async ({ tool, parent, mode, alias }) => {
+  const { result, data, requests } = await call(tool, { ...parent, body: 'Example', ...alias }, () => json({}), mode);
+  expect(result.isError).toBe(true);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('Unsupported comment privacy field') });
+  expect(data?.request).toBeUndefined();
+  expect(requests).toEqual([]);
+});
+
+it('ignores unrelated metadata when previewing a record comment', async () => {
+  const { result, data, requests } = await call('swsd_add_record_comment', {
+    record_type: 'changes', record_id: id, body: 'Example', metadata: { visibility: 'editor-only' }, internal_reference: 7,
+  }, () => json({}), 'dry-run');
+  expect(result.isError).toBeUndefined();
+  expect(data?.request).toMatchObject({ body: { comment: { body: 'Example', is_private: false } } });
+  expect(requests).toEqual([]);
+});
+
+it.each([
   { source: 'receipt' }, { source: 'parent list' },
 ])('reports both record-task field mismatches from the $source with the created ID', async ({ source }) => {
   const wrongTask = { id: 42, name: 'Different task', assignee: { email: 'other@example.com' } };
@@ -3597,6 +3619,68 @@ it('keeps incident task assignee verification strict when the stored due time sh
 });
 
 it.each([
+  { stored: {}, storedAssignee: false, receiptMismatch: true },
+  { stored: { due_at: '2026-12-16T22:00:00.000-05:00' }, storedAssignee: false, receiptMismatch: true },
+  { stored: { assignee: { email } }, storedAssignee: true, receiptMismatch: false },
+] as const)('reconciles the task receipt with sparse stored fields ($stored)', async ({ stored, storedAssignee, receiptMismatch }) => {
+  const due_at = '2026-12-16T15:00:00Z';
+  const { result, data, requests } = await call('swsd_create_record_task', {
+    record_type: 'changes', record_id: id, name: 'Task', assignee_email: email, due_at,
+  }, (url, init) => init?.method === 'POST' ? json({ id: 42, name: 'Task', assignee: { email: 'other@example.com' }, due_at })
+    : json([{ task: { id: 42, name: 'Task', ...stored } }], capturedPaging(url, 1)));
+  expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET']);
+  expect(Boolean(result.isError)).toBe(receiptMismatch);
+  expect(data).toMatchObject({ task_id: 42, created: true, acknowledged: true, verified: false });
+  if (storedAssignee) {
+    expect(data).toMatchObject({ task: { assignee: { email }, due_at }, warning: expect.stringContaining('stored value is unverified') });
+    expect(data?.mismatched_fields).toBeUndefined();
+  } else {
+    expect(data?.mismatched_fields).toEqual(['assignee']);
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/receipt.*assignee.*stored.*unverified/i) });
+  }
+});
+
+it.each([
+  '2025-01-09T14:00:00Z', '2026-12-16T03:00:00Z', '2026-12-16T16:00:00Z',
+])('returns the stored due time %s without claiming the task deadline changed', async stored => {
+  const due_at = '2026-12-16T15:00:00Z';
+  const { result, data, requests } = await call('swsd_update_task', { incident_id: id, task_id: 42, due_at },
+    (_url, init) => init?.method === 'PUT' ? json({ ...liveTask, due_at }) : liveTaskPage([{ ...liveTask, due_at: stored }]));
+  expect(requests.map(({ method }) => method)).toEqual(['PUT', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ task: { id: 42, due_at: stored }, task_id: 42, acknowledged: true, verified: false,
+    mismatched_fields: ['due_at'] });
+  expect(data?.changed_fields).toBeUndefined();
+});
+
+it.each([true, false])('replays a bare ID-less contract item receipt (baseline readable=%s)', async readable => {
+  const contractPath = `/contracts/${id}.json`;
+  const itemPath = `/contracts/${id}/items.json`;
+  const created_at = new Date(Date.now() - 80_000).toISOString();
+  const item = { name: 'Example license', version: '1', tag: 'Example', quantity: 2, created_at, updated_at: created_at };
+  let posted = false;
+  const { data, requests, result } = await call('swsd_add_contract_item', {
+    contract_id: id, name: item.name, version: item.version, tag: item.tag, quantity: item.quantity,
+  }, (url, init) => {
+    if (url.pathname === itemPath && init?.method === 'POST') {
+      posted = true;
+      return json(item);
+    }
+    if (url.pathname === contractPath) {
+      if (!posted && !readable) return json({}, undefined, 503);
+      return json({ id, items: posted ? [item] : [] });
+    }
+  });
+  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
+    ['GET', contractPath], ['POST', itemPath], ['GET', contractPath],
+  ]);
+  expect(JSON.parse(String(requests[1]?.body))).toEqual({ item: { name: item.name, version: item.version, tag: item.tag, qty: 2 } });
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject(readable ? { verified: true, item, note: expect.stringContaining('no item ID') }
+    : { acknowledged: true, verified: false, contract_id: id });
+});
+
+it.each([
   { tool: 'swsd_update_contract', root: 'contract', fields: { status_name: 'Active' }, stored: { status: 'Active' } },
   { tool: 'swsd_update_hardware_asset', root: 'hardware', fields: { ip_address: '192.0.2.42' }, stored: { ip: '192.0.2.42' } },
   { tool: 'swsd_update_site', root: 'site', fields: { location: 'Office' }, stored: { location: 'Office' } },
@@ -3619,6 +3703,19 @@ it('R10 verifies the hardware IP using the stored ip field', async () => {
   expect(result.isError).toBeUndefined();
   expect(data?.hardware_asset).toMatchObject({ id, ip });
   expect(JSON.parse(String(requests[0]?.body))).toEqual({ hardware: { ip_address: ip } });
+});
+
+it.each([204, 200])('uses the group identity read-back as stored evidence after HTTP %s', async status => {
+  let reads = 0;
+  const { requests, result, data } = await call('swsd_update_group', { id, name: 'Requested team' }, (_url, init) => {
+    if (init?.method === 'PUT') return status === 204 ? new Response(null, { status }) : json({ id, name: 'Requested team' });
+    if (++reads <= 2) return json({ group: { id, name: 'Existing team', is_user: false } });
+    return json({}, undefined, 503);
+  });
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'PUT', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ id, acknowledged: true, verified: false, mismatched_fields: ['name'] });
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('stored name did not match') });
 });
 
 it('R10 verifies group disablement and reports that SWSD retains the Group CI', async () => {
@@ -3707,6 +3804,20 @@ it.each(['flat', 'wrapped'])('verifies the CI detail 401 with exactly three post
   ]);
   expect(result.isError).toBeUndefined();
   expect(data).toMatchObject({ deleted: true });
+});
+
+it.each([
+  { 'x-current-page': '2' }, { 'x-total-count': '24' },
+  { link: `<${ciListPath}?page=3>; rel="next"` },
+  { link: '<https://apieu.samanage.com/configuration_items.json?page=2>; rel="next"' },
+])('rejects contradictory CI list headers without another read (%j)', async headers => {
+  const { data, requests, result } = await replayCiDelete(url => {
+    if (url.pathname === ciListPath) return json(ciPage, { ...ciFirstPage, ...headers });
+    if (url.pathname === ciControlPath) return json(ciControl);
+  });
+  expect(requests.slice(2).map(({ url }) => url.pathname)).toEqual([ciTargetPath, ciListPath]);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ deleted: false, acknowledged: true, verified: false });
 });
 
 it.each([

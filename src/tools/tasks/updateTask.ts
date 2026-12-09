@@ -7,7 +7,7 @@ import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import { unverifiedWrite, verifiedWriteResult } from '../shared/writeResult.js';
-import { verifyTaskWrite } from './taskWrite.js';
+import { storedTaskDueMismatch, verifyTaskWrite } from './taskWrite.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
@@ -41,7 +41,7 @@ export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
         const response = await ctx.client.put(path, payload);
         const verify = await verifyTaskWrite(ctx.client, response, 'incidents', resolvedIncidentId, task_id, payload.task);
         const ids = { task_id, incident_id: resolvedIncidentId };
-        const unverified = unverifiedWrite(response, 'Task', ids, verify);
+        const unverified = unverifiedWrite(response, 'Task', { ...ids, ...storedTaskDueMismatch(verify) }, verify);
         if (unverified) return unverified;
         const task = toTask(verify!.raw)!;
         const update = verify?.unverifiedDate ? { ...ids, status: response.status } : { changed_fields: changed };

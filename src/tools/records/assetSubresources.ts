@@ -277,26 +277,36 @@ async function readContractItems(client: ToolContext['client'], path: string, id
   const contract = unwrapRecord(body, 'contract');
   if (wireId(contract?.id) !== id || !Array.isArray(contract?.items)) return undefined;
   const items: ContractItem[] = [];
+  const ids = new Set<number>();
   for (const row of contract.items as unknown[]) {
     const item = unwrapRecord(row, 'item');
     if (!item || typeof item.name !== 'string' || contractItemQuantity(item) === undefined ||
         (item.version != null && typeof item.version !== 'string') || (item.tag != null && typeof item.tag !== 'string')) return undefined;
+    const itemId = wireId(item.id);
+    if (itemId !== undefined) {
+      if (ids.has(itemId)) return undefined;
+      ids.add(itemId);
+    }
     items.push(item);
   }
   return items;
 }
 
-function addedContractItem(before: ContractItem[] | undefined, after: ContractItem[], created: ContractItem) {
-  if (!before || after.length !== before.length + 1) return undefined;
+function addedContractItem(before: ContractItem[], after: ContractItem[]) {
+  if (after.length !== before.length + 1) return undefined;
   // Account for one occurrence of each previous item, including ID-less duplicates.
   const added = [...after];
   for (const previous of before) {
-    const index = added.findIndex(item => sameContractItemCreation(previous, item));
+    const previousId = wireId(previous.id);
+    const index = added.findIndex(item => {
+      const itemId = wireId(item.id);
+      if (previousId !== undefined && itemId !== undefined) return previousId === itemId;
+      return matchesContractItemFields(previous, item) && sameContractItemCreation(previous, item);
+    });
     if (index === -1) return undefined;
     added.splice(index, 1);
   }
-  const item = added[0];
-  return item && matchesContractItemReceipt(created, item) ? item : undefined;
+  return added[0];
 }
 
 const contractItemRemovalNote = 'SWSD exposes no item ID for this item. To remove it, edit or delete the contract in SWSD.';
@@ -331,8 +341,8 @@ export function registerAddContractItem(server: McpServer, ctx: ToolContext): vo
         const created = unwrapRecord(response.body, 'item');
         const id = wireId(created?.id);
         const unverified = () => acknowledgedWrite(response.status,
-          id === undefined ? 'Contract item creation accepted' : `SWSD created contract item ${id} on contract ${contract_id}`,
-          { contract_id, ...(id !== undefined && { item_id: id, id, created: true }) },
+          id === undefined ? 'Contract item creation accepted' : `SWSD accepted the add request for item ${id} on contract ${contract_id}`,
+          { contract_id, ...(id !== undefined && { item_id: id, id }) },
           'Check the contract in SWSD before repeating the operation.');
         if (!created || created.name !== fields.name ||
             (fields.version !== undefined && (created.version ?? '') !== fields.version) ||
@@ -340,15 +350,20 @@ export function registerAddContractItem(server: McpServer, ctx: ToolContext): vo
             (quantity !== undefined && contractItemQuantity(created) !== quantity)) return unverified();
 
         const after = await readContractItems(ctx.client, parentPath, contract_id);
-        if (!after) return unverified();
+        if (!before || !after) return unverified();
+        const previousIds = new Set(before.map(item => wireId(item.id)).filter(itemId => itemId !== undefined));
+        if (id !== undefined && previousIds.has(id)) return unverified();
         // Use the checked receipt to account for defaults SWSD supplies for omitted fields.
-        const previousMatches = before?.filter(item => matchesContractItemFields(created, item));
-        const matches = after.filter(item => matchesContractItemFields(created, item));
-        const recent = matches.filter(item => matchesContractItemReceipt(created, item) &&
+        const matches = after.filter(item => {
+          const itemId = wireId(item.id);
+          return (itemId === undefined || !previousIds.has(itemId)) &&
+            matchesContractItemFields(created, item) && matchesContractItemReceipt(created, item);
+        });
+        const recent = matches.filter(item =>
           hasRecentContractItemCreation(created, item, requestStartedAt) &&
-          (previousMatches ? !previousMatches.some(previous => sameContractItemCreation(previous, item)) : created.created_at != null));
-        const item = recent.length === 1 ? recent[0] : addedContractItem(previousMatches, matches, created);
-        if (!item) return unverified();
+          !before.some(previous => sameContractItemCreation(previous, item)));
+        const item = recent.length === 1 ? recent[0] : addedContractItem(before, after);
+        if (!item || !matches.includes(item)) return unverified();
 
         const itemId = wireId(item.id);
         const note = itemId === undefined ? contractItemRemovalNote : undefined;

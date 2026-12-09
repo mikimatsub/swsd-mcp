@@ -3,7 +3,7 @@ import type { SwsdClient, SwsdMutationResult } from '../../swsd/client.js';
 import { normalizedEmail, record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
-import { matchesStoredDate, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
+import { formatIncidentTimestamp, matchesStoredDate, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 
 /** Empty and message-only receipts are supported. Reported identities must agree with the target. */
 export function deletionReceiptMatches(value: unknown, id: number) {
@@ -89,36 +89,42 @@ function combineChecks(checks: (boolean | undefined)[]) {
   return checks.includes(false) ? false : checks.includes(undefined) ? undefined : true;
 }
 
+function matchesShiftedDate(expected: string, actual: string, shiftMs: number) {
+  if (expected.length === 10 || actual.length === 10) return false;
+  const timestamp = parseIncidentTimestamp(expected);
+  if (!timestamp) return false;
+  return matchesStoredDate(formatIncidentTimestamp({ ...timestamp, secondMs: timestamp.secondMs + shiftMs }), actual) === true;
+}
+
 export async function readWriteDetail(client: SwsdClient, path: string, query?: Record<string, unknown>) {
   return (await client.get(path, query, undefined, { detail: true })).body;
 }
 
-/** Compare requested values with one identity-checked projection. Missing values are not proof of a no-op. */
+/** Compare requested values with the identity-checked receipt and read-back, preferring readable stored fields. */
 export async function verifyWrite(
   response: SwsdMutationResult<unknown>, key: string, id: number, fields: Record<string, unknown>,
   read: () => Promise<unknown>, options: {
     readBack?: boolean;
     stored?: (row: Record<string, unknown>, field: string) => unknown;
-    readBackDate?: string;
+    readBackDate?: { field: string; acceptedShiftMs: number };
   } = {},
 ) {
   const receipt = unwrapRecord(response.body, key);
   const receiptNumber = wireId(receipt?.id) === id ? wireId(receipt?.number) : undefined;
-  const dateField = options.readBackDate;
+  const dateField = options.readBackDate?.field;
   const requiresStoredDate = dateField !== undefined && fields[dateField] !== undefined;
-  const inspect = (body: unknown, skipField?: string) => {
+  const inspect = (body: unknown, isReadBack: boolean) => {
     const raw = unwrapRecord(body, key);
     if (!raw || wireId(raw.id) !== id) return undefined;
     const mismatched: string[] = [];
     const missing: string[] = [];
     const warnings: string[] = [];
     for (const [field, expected] of Object.entries(fields)) {
-      if (field === skipField) continue;
+      if (!isReadBack && field === dateField) continue;
       const actual = options.stored ? options.stored(raw, field) : raw[field];
       const match = compareField(field, expected, actual);
-      if (match === false && field === dateField &&
-        typeof expected === 'string' && expected.length > 10 && typeof actual === 'string' && actual.length > 10 &&
-        parseIncidentTimestamp(actual)) {
+      if (match === false && field === dateField && options.readBackDate && typeof expected === 'string' && typeof actual === 'string' &&
+        matchesShiftedDate(expected, actual, options.readBackDate.acceptedShiftMs)) {
         warnings.push(`SWSD shifted ${field} from the requested ${expected} to ${actual}. Use YYYY-MM-DD to set only the calendar date.`);
       } else if (match === false) mismatched.push(field);
       else if (match === undefined) missing.push(field);
@@ -127,26 +133,33 @@ export async function verifyWrite(
         warnings.push(`SWSD stored ${field} as ${actual} (requested ${expected}) after timestamp precision or offset normalization.`);
       }
     }
-    return { raw, identity: { id, number: wireId(raw.number) ?? receiptNumber }, mismatched, missing, warnings, unverifiedDate: false };
+    return { raw, identity: { id, number: wireId(raw.number) ?? receiptNumber }, mismatched, missing, warnings };
   };
-  const returned = inspect(response.body, requiresStoredDate ? dateField : undefined);
-  if (!options.readBack && !requiresStoredDate && returned && !returned.mismatched.length && !returned.missing.length) return returned;
+  const returned = inspect(response.body, false);
+  const canUseReceipt = !options.readBack && !requiresStoredDate && returned && !returned.mismatched.length && !returned.missing.length;
   let stored: ReturnType<typeof inspect>;
-  try {
-    stored = inspect(await read());
-  } catch {
-    // A failed read cannot confirm success, but the receipt can still show a mismatch.
-  }
-  if (requiresStoredDate && (!stored || stored.missing.includes(dateField))) {
-    const evidence = stored ?? returned;
-    const receiptDate = returned?.raw[dateField];
-    if (evidence && !evidence.mismatched.length && parseIncidentTimestamp(receiptDate)) {
-      const warning = `The SWSD receipt shows ${dateField}, but the stored value is unverified: ${receiptDate}. Check SWSD before repeating the operation.`;
-      return { ...evidence, raw: { ...evidence.raw, [dateField]: receiptDate }, unverifiedDate: true,
-        warnings: [...evidence.warnings, warning] };
+  if (!canUseReceipt) {
+    try {
+      stored = inspect(await read(), true);
+    } catch {
+      // A failed read cannot confirm success, but the receipt can still show a mismatch.
     }
   }
-  return stored ?? (returned?.mismatched.length ? returned : undefined);
+  const projection = stored ?? returned;
+  if (!projection) return undefined;
+  const storedMismatches = stored?.mismatched ?? [];
+  const receiptMismatches = returned?.mismatched.filter(field => !stored || stored.missing.includes(field)) ?? [];
+  const { raw, identity, missing, warnings } = projection;
+  const evidence = { raw, identity, missing, warnings, storedMismatches, receiptMismatches, unverifiedDate: false };
+  if (requiresStoredDate && (!stored || missing.includes(dateField)) && !storedMismatches.length && !receiptMismatches.length) {
+    const receiptDate = returned?.raw[dateField];
+    if (parseIncidentTimestamp(receiptDate)) {
+      const warning = `The SWSD receipt shows ${dateField}, but the stored value is unverified: ${receiptDate}. Check SWSD before repeating the operation.`;
+      return { ...evidence, raw: { ...raw, [dateField]: receiptDate }, missing: missing.filter(field => field !== dateField),
+        unverifiedDate: true, warnings: [...warnings, warning] };
+    }
+  }
+  return stored || canUseReceipt || receiptMismatches.length ? evidence : undefined;
 }
 
 type WriteEvidence = Awaited<ReturnType<typeof verifyWrite>>;
@@ -176,12 +189,18 @@ export function unverifiedWrite(
   response: SwsdMutationResult<unknown>, label: string, ids: Record<string, unknown>,
   evidence: WriteEvidence, operation: WriteOperation = 'update', knownIdentity?: WriteIdentity,
 ) {
-  if (evidence?.mismatched.length) {
-    return writeVerificationError(response.status, label, operation, evidence.identity,
-      `The stored ${evidence.mismatched.join(', ')} did not match the request.`,
-      { ...ids, mismatched_fields: evidence.mismatched });
+  if (evidence) {
+    const { storedMismatches, receiptMismatches } = evidence;
+    const reasons: string[] = [];
+    if (storedMismatches.length) reasons.push(`The stored ${storedMismatches.join(', ')} did not match the request.`);
+    if (receiptMismatches.length) {
+      const fields = receiptMismatches.join(', ');
+      reasons.push(`The SWSD receipt showed a mismatch for ${fields}. Stored values for ${fields} are unverified.`);
+    }
+    if (reasons.length) return writeVerificationError(response.status, label, operation, evidence.identity, reasons.join(' '),
+      { ...ids, mismatched_fields: [...storedMismatches, ...receiptMismatches] });
   }
-  if (!evidence || (evidence.missing.length && !evidence.unverifiedDate)) {
+  if (!evidence || evidence.missing.length) {
     const identity = evidence?.identity ?? knownIdentity;
     if (identity && operation === 'creation') {
       const { id, number } = identity;

@@ -491,6 +491,41 @@ describe('contract item verification', () => {
   });
 
   it.each([
+    { identity: 'stored ID', beforeId: '7', receiptId: undefined, storedId: 7 },
+    { identity: 'receipt ID', beforeId: 7, receiptId: '7', storedId: undefined },
+    { identity: 'receipt and stored ID', beforeId: 7, receiptId: 7, storedId: 7 },
+    { identity: 'ID-less row', beforeId: undefined, receiptId: undefined, storedId: undefined },
+  ])('does not count a quantity edit as a newly added item ($identity)', async ({ beforeId, receiptId, storedId }) => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const stored = { ...item, id: storedId, quantity: 2 };
+    client.setPostResponse({ ...stored, id: receiptId });
+    client.setLookupBody(previewBody(spec, [{ ...item, id: beforeId, quantity: 1 }]));
+    const post = client.post.bind(client);
+    vi.spyOn(client, 'post').mockImplementationOnce(async (...args) => {
+      client.setLookupBody(previewBody(spec, [stored]));
+      return post(...args);
+    });
+    const result = await invoke({ ...input, quantity: 2 });
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
+    expect(result.structuredContent).not.toHaveProperty('created');
+    expect(client.calls.map(call => call.type)).toEqual(['get', 'post', 'get']);
+  });
+
+  it('reports an acknowledgement for a receipt matching a recent ID-less item when the baseline is unavailable', async () => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const previous = { ...item, created_at: '2026-12-08T14:58:40.000Z' };
+    client.setPostResponse(previous);
+    client.setLookupBody(previewBody(spec, [previous]));
+    const read = vi.spyOn(client, 'get').mockRejectedValueOnce(new SwsdHttpError(503, 'Unavailable'));
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(client.calls.map(call => call.type)).toEqual(['post', 'get']);
+  });
+
+  it.each([
     { receiptTime: undefined, storedTime: '2025-12-08T15:00:00.000Z', verified: false },
     { receiptTime: undefined, storedTime: undefined, verified: false },
     { receiptTime: '2025-12-08T15:00:00.000Z', storedTime: '2025-12-08T15:00:00.000Z', verified: false },

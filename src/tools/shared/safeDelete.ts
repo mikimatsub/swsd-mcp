@@ -8,6 +8,7 @@ import { mapSwsdError, SwsdHttpError } from '../../swsd/errors.js';
 import { toGenericRecordSummary } from '../../swsd/mappers/record.js';
 import { groupRecord, record as asRecord, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { findListItem, requireListArray } from '../../swsd/list-helper.js';
+import { extractPagination } from '../../swsd/pagination.js';
 import { attachmentPath, parentAttachments, readAttachmentParent } from '../../swsd/recordAttachments.js';
 import { deletionReceiptMatches } from './writeResult.js';
 import { ListIncidentTasksInput } from '../../schemas/task.js';
@@ -37,12 +38,14 @@ const retainedGroupNotice = 'SWSD retains disabled groups and keeps the same-nam
 // A confirmed CI delete uses at most five requests, for a total HTTP budget of 40 seconds.
 const ciDeleteRequestOptions = { singleAttemptTimeoutMs: 8_000 };
 
-async function canReadOtherConfigurationItem(client: SwsdClient, collectionPath: string, key: string, id: number) {
-  const list = await client.rawRequest(`${collectionPath}.json`, {
-    query: { page: 1, per_page: 25 }, ...ciDeleteRequestOptions,
-  });
+async function canReadOtherConfigurationItem({ client, env }: ToolContext, collectionPath: string, key: string, id: number) {
+  const path = `${collectionPath}.json`;
+  const query = { page: 1, per_page: 25 };
+  const list = await client.rawRequest(path, { query, ...ciDeleteRequestOptions });
   if (list.status !== 200) return false;
   const rows = requireListArray(asRecord(list.body)?.configuration_items ?? list.body);
+  const collection = new URL(env.SWSD_BASE_URL.replace(/\/+$/, '') + path);
+  extractPagination(list.headers, query.page, query.per_page, rows.length, collection);
   const ids = rows.map(row => wireId(unwrapRecord(row, key)?.id));
   const [controlId] = ids;
   if (controlId === undefined || ids.includes(undefined) || ids.includes(id) || new Set(ids).size !== ids.length) return false;
@@ -51,11 +54,11 @@ async function canReadOtherConfigurationItem(client: SwsdClient, collectionPath:
   return control.status === 200 && wireId(unwrapRecord(control.body, key)?.id) === controlId;
 }
 
-async function readDeletionOutcome(client: SwsdClient, path: string, key: string, id: number,
+async function readDeletionOutcome(ctx: ToolContext, path: string, key: string, id: number,
   mode: SafeDeleteConfig['verifyAfter'], collectionPath: string) {
   try {
     const options = { detail: true as const, ...(mode === 'configuration-item' && ciDeleteRequestOptions) };
-    const { body } = await client.get(path, undefined, undefined, options);
+    const { body } = await ctx.client.get(path, undefined, undefined, options);
     const row = unwrapRecord(body, key);
     if (mode === 'null-id' && row?.id === null) return 'deleted';
     if (mode === 'category' && wireId(row?.id) === id && row?.deleted === true) return 'deleted';
@@ -68,7 +71,7 @@ async function readDeletionOutcome(client: SwsdClient, path: string, key: string
     if (mode === 'configuration-item' && err instanceof SwsdHttpError && err.status === 401 &&
         asRecord(asRecord(err.body)?.error)?.message === 'Unauthorized') {
       // A readable detail for another CI checks whether the token still has access.
-      const readable = await canReadOtherConfigurationItem(client, collectionPath, key, id).catch(() => false);
+      const readable = await canReadOtherConfigurationItem(ctx, collectionPath, key, id).catch(() => false);
       return readable ? 'deleted' : 'unverified-ci';
     }
   }
@@ -221,7 +224,7 @@ export function registerSafeDelete(
           return { ...result, structuredContent: { record, request, attachment_results } };
         }
         if (verifyAfter) {
-          const outcome = await readDeletionOutcome(ctx.client, path, envelopeKey, id, verifyAfter, collectionPath);
+          const outcome = await readDeletionOutcome(ctx, path, envelopeKey, id, verifyAfter, collectionPath);
           if (outcome === 'disabled') {
             return structuredResult({ deleted: false, disabled: true, record, request },
               `Disabled group ${id}. ${retainedGroupNotice}`);

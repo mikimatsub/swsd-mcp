@@ -120,6 +120,7 @@ function registerDirectoryWrite(
         const target = targetId === undefined ? undefined : { client: ctx.client, path, id: targetId };
         const { body } = response;
         let resultBody = body;
+        let readBackGroup = false;
         if (cfg.kind === 'group') {
           let group = groupRecord(body);
           const verificationError = (reason: string, id = targetId ?? group?.id) => id === undefined
@@ -137,6 +138,7 @@ function registerDirectoryWrite(
               `Group ${action} accepted`, update ? { group_id: input.id } : {});
             group = team;
             resultBody = team.raw;
+            readBackGroup = true;
           }
           if (group && group.isUser === undefined && (!update || group.id === input.id)) {
             try {
@@ -146,6 +148,7 @@ function registerDirectoryWrite(
                 return verificationError('The detail response did not verify the team identity.');
               }
               resultBody = detail.body;
+              readBackGroup = true;
             } catch (err) {
               const status = err instanceof SwsdHttpError ? ` (HTTP ${err.status})` : '';
               return verificationError(`The verification read failed${status}.`);
@@ -159,10 +162,10 @@ function registerDirectoryWrite(
           if (wireId(unwrapRecord(resultBody, cfg.kind)?.id) !== targetId && !isWriteAcknowledgement(response)) {
             return unresolvedWrite(response, `updated-${cfg.kind}`, `${cfg.kind} update accepted`);
           }
-          const evidence = await verifyWrite({ ...response, body: resultBody }, cfg.kind, targetId, fields, async () => {
-            const detail = await readWriteDetail(ctx.client, path);
+          const evidence = await verifyWrite(response, cfg.kind, targetId, fields, async () => {
+            const detail = readBackGroup ? resultBody : await readWriteDetail(ctx.client, path);
             return cfg.kind !== 'group' || groupRecord(detail)?.isUser === false ? detail : undefined;
-          });
+          }, { readBack: readBackGroup });
           const unverified = unverifiedWrite(response, cfg.kind, { id: targetId }, evidence);
           if (unverified) return unverified;
           resultBody = evidence!.raw;

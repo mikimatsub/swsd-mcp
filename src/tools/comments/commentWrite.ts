@@ -6,9 +6,15 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { unresolvedWrite, writeVerificationError } from '../shared/writeResult.js';
 
+function isCommentPrivacyField(key: string) {
+  const compact = key.toLowerCase().replace(/[-_\s]/g, '');
+  return /^(?:is|make|set)?(?:comment)?(?:is)?(?:private|internal|public|visibility|privacy|confidential|external)(?:only)?(?:comment)?(?:flag|mode|level)?$/.test(compact) ||
+    /^(?:comment)?(?:is)?(?:visibleto|hiddenfrom|showto|sharewith)(?:the)?(?:requester|customer|portal|public)$/.test(compact);
+}
+
 export function rejectCommentPrivacyAlias(input: Record<string, unknown>) {
-  const alias = Object.keys(input).find(key => key !== 'is_private' &&
-    /^(?:is)?(?:private|internal|public|visibility|privacy)(?:only)?$/.test(key.toLowerCase().replace(/[-_ ]/g, '')));
+  const nested = Object.keys(record(input.comment) ?? {}).find(isCommentPrivacyField);
+  const alias = Object.keys(input).find(isCommentPrivacyField) ?? (nested === undefined ? undefined : `comment.${nested}`);
   if (alias) return toolError(`Unsupported comment privacy field ${JSON.stringify(alias)}. No comment was posted.`,
     'Use the boolean is_private field to specify visibility.');
   return undefined;

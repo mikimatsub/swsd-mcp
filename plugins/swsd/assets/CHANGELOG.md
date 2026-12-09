@@ -56,7 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comments: attempts to add a private comment on a problem, change, or release
   stop before posting because SWSD can store those comments publicly. Incident
   comments still support private visibility. Both tools reject privacy aliases
-  such as `private` and `internal`. Use the boolean `is_private` field.
+  such as `private_comment` and `comment_visibility` before posting or
+  previewing a comment. Use the boolean `is_private` field.
 - Required fields: the tools now ask for a serial number when creating
   hardware, a manufacturer when creating a contract, a vendor and buyer email
   when creating a purchase order, and a vendor type when creating a vendor.
@@ -77,9 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Contract status: creating a contract could silently leave it in Draft, and
   updating its status could be rejected. Both tools now send the status in the
   format SWSD accepts, read it back, and report when the saved status differs.
+  If only the write response shows a mismatch, the tool identifies that
+  response and reports the saved status as unverified.
 - Contract items: adding a line item could report a parse error after SWSD had
-  saved it. The tool checks the contract before and after adding the item and
-  verifies it using a new creation time or one additional matching item.
+  saved it. The tool compares the full item list before and after adding the
+  item. An existing item ID cannot prove an addition, and a recent timestamp
+  alone cannot prove an addition when the first read is unavailable.
   If verification is inconclusive, check the contract before trying again.
   To remove an item without an identifier, edit or delete the contract in SWSD.
 - Directory paging: user lookups by email now follow pages when SWSD's links
@@ -141,11 +145,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parent's task list, within its scan limit, when needed.
 - Record tasks: creating a task on a problem, change, or release verifies the
   requested name and assignee against the write response or the parent's task
-  list. A mismatch includes the created task's ID.
+  list. A mismatch includes the created task's ID. When the list omits a field,
+  a mismatch observed in the write response is still reported.
 - Task due times: create and update check the saved value in the parent task
-  list and warn if SWSD shifts the time. If the saved value is unavailable,
-  the tool marks any due time from the write response as unverified. Use a
-  date-only value to set the calendar day.
+  list. The observed 12-hour shift succeeds with a warning. Other unexplained
+  differences return the saved deadline as unverified without claiming a
+  change. If the saved value is unavailable, any due time shown from the write
+  response is marked unverified. Use a date-only value to set the calendar day.
 - Time tracking: updates that returned a parse error after SWSD saved them now
   read the time entry back and check the stored values. Lists also accept
   entries wrapped in a time-track object.
@@ -166,7 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a warning to check SWSD before trying again.
 - Write mismatches: an error after a record was saved could omit its ID. The
   error now identifies the record, including its number when available, so
-  you can inspect the result before retrying.
+  you can inspect the result before retrying. It identifies whether the
+  mismatch was observed in the write response or the saved record.
 - Attachments and memberships: when SWSD acknowledges a file upload or a group
   membership addition without returning the record, the tools report that
   acknowledgement and ask you to check the result before trying again.
@@ -187,9 +194,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   team. Site, department, category, and configuration item deletes recognize
   the different ways SWSD confirms removal. If a configuration item returns
   HTTP 401 with the Unauthorized message after a successful delete, the first
-  list page must omit the target and a detail read must return the expected ID
-  for another item from that page. If either check fails, the tool reports the
-  deletion as unverified.
+  list page must omit the target and have consistent pagination. A detail read
+  must return the expected ID for another item from that page. If either check
+  fails, the tool reports the deletion as unverified.
 - Paging: lists handle short or oversized pages, empty tails, empty collections
   that report zero pages, and page links with parameters in any order.
   Conflicting counts, overlaps, and duplicate records are flagged instead of

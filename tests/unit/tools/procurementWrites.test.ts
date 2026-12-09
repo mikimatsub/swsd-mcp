@@ -406,6 +406,20 @@ describe.each([
     client.setLookupBody({ id: ID });
     expect((await invoke(input)).structuredContent).toMatchObject({ acknowledged: true, verified: false, id: ID });
   });
+
+  it.each(['unavailable', 'missing status', 'different identity'])('attributes a mismatch to the receipt when read-back is %s', async readBack => {
+    const { client, invoke } = setup(name);
+    const receipt = { id: ID, status: 'Draft' };
+    client.setPostResponse(receipt);
+    client.setPutResponse(receipt);
+    client.setLookupBody(readBack === 'different identity' ? { id: ID + 1, status: 'Draft' } : { id: ID });
+    if (readBack === 'unavailable') vi.spyOn(client, 'get').mockRejectedValueOnce(new SwsdHttpError(503, 'Unavailable'));
+    const result = await invoke(input);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, verified: false, id: ID, mismatched_fields: ['status'] });
+    expect(result.structuredContent?.changed_fields).toBeUndefined();
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/receipt.*status.*stored.*unverified/i) });
+  });
 });
 
 it('verifies a saved contract status through the update target when the response has no ID', async () => {
