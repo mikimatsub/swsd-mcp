@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 
 const root = fileURLToPath(new URL('../../plugins/swsd/', import.meta.url));
 // Resolve 8.3 short names (for example RUNNER~1 on GitHub runners); SWSD setup rejects redirected paths.
-const temporary = await realpath(await mkdtemp(join(tmpdir(), 'swsd-stdio-')));
+const temporaryRoot = await realpath(tmpdir());
+const temporary = await realpath(await mkdtemp(join(temporaryRoot, 'swsd-stdio-')));
 const fakeToken = randomBytes(32).toString('hex');
 const runtimeVersion = JSON.parse(await readFile(join(root, 'runtime/package.json'), 'utf8')).dependencies['swsd-mcp'];
 const runtime = resolve(process.argv[2] ?? join(root, 'runtime/node_modules/swsd-mcp/dist'));
@@ -128,7 +129,7 @@ namespace SwsdDesktop {
   }
 } finally {
   await stopServer();
-  assert.ok(resolve(temporary).startsWith(resolve(tmpdir()) + '\\'), 'Cleanup must stay within the temporary directory');
+  assert.ok(resolve(temporary).startsWith(resolve(temporaryRoot) + '\\'), 'Cleanup must stay within the temporary directory');
   assert.ok(temporary.includes('swsd-stdio-'), 'Cleanup must target this test folder');
   await rm(temporary, {recursive:true,force:true});
 }
