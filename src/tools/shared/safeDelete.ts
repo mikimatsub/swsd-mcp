@@ -50,13 +50,11 @@ async function readDeletionOutcome(client: SwsdClient, path: string, key: string
     if (mode === 'configuration-item' && err instanceof SwsdHttpError && err.status === 401 &&
         asRecord(asRecord(err.body)?.error)?.message === 'Unauthorized') {
       // The CI detail 401 is also consistent with a loss of read access.
-      const control = await client.get(`${collectionPath}.json`, { page: 1, per_page: 25 }, 'configuration_items')
-        .catch(() => undefined);
-      const rows = asRecord(control?.body)?.configuration_items ?? control?.body;
-      if (Array.isArray(rows) && rows.every(row => {
-        const listedId = wireId(unwrapRecord(row, key)?.id);
-        return listedId !== undefined && listedId !== id;
-      })) return 'deleted';
+      const control = await findListItem(client, `${collectionPath}.json`, 'configuration_items', key, id, row => {
+        const listedId = wireId(asRecord(row)?.id);
+        return listedId === undefined ? null : { id: listedId };
+      }, { collectionEnvelope: true }).catch(() => undefined);
+      if (control?.exhausted && !control.item) return 'deleted';
       return 'unverified-ci';
     }
   }

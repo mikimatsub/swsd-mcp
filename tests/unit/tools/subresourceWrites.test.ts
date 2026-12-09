@@ -108,10 +108,11 @@ describe('swsd_update_task', () => {
     const { client, tool, invoke, path } = setupUpdate();
     const stored = { id: SUB_ID, name: input.name, is_complete: false, due_at: input.due_at, assignee: { email: input.assignee_email } };
     client.setPutResponse({ task: stored });
-    client.setLookupBody({ task: stored });
+    client.setLookupBody([{ task: stored }]);
     const result = await invoke(input);
     expect(result.isError).toBeUndefined();
-    expect(client.calls).toEqual([{ type: 'put', path, body: payload }, { type: 'get', path, params: {} }]);
+    expect(client.calls).toEqual([{ type: 'put', path, body: payload },
+      { type: 'get', path: `/incidents/${INCIDENT_ID}/tasks.json`, params: { page: 1, per_page: 100 } }]);
     expect(result.structuredContent).toMatchObject({
       task: { id: SUB_ID, name: input.name, is_complete: false, completed: false, due_at: input.due_at },
       changed_fields: ['name', 'due_at', 'assignee', 'is_complete'],
@@ -190,7 +191,7 @@ describe('swsd_update_task', () => {
     const result = await invoke(input);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({ acknowledged: true, warning: expect.stringContaining('could not be verified') });
-    expect(client.calls.map(call => call.type)).toEqual(['put', 'get', 'get']);
+    expect(client.calls.map(call => call.type)).toEqual(['put', 'get']);
     expect(client.calls[0]).toEqual({ type: 'put', path, body: payload });
   });
 });

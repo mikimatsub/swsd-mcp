@@ -251,10 +251,10 @@ it.each([
 ] as const)('W5 %s reads due_at %s back as %s (mismatch=%s)', async (tool, due_at, stored, mismatch) => {
   const create = tool === 'swsd_create_incident_task';
   const { data, requests, result } = await call(tool, { incident_id: id, name: 'Task', assignee_email: email, due_at, ...(!create && { task_id: 42 }) },
-    (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, name: 'Task', assignee: { email }, due_at: stored })
+    (_url, init) => init?.method === 'GET' ? liveTaskPage([{ ...liveTask, name: 'Task', assignee: { email }, due_at: stored }])
       : json(create ? { ...liveTask, due_at } : 'ok'));
   expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
-    [create ? 'POST' : 'PUT', create ? writeTaskCollection : writeTaskPath], ['GET', writeTaskPath],
+    [create ? 'POST' : 'PUT', create ? writeTaskCollection : writeTaskPath], ['GET', writeTaskCollection],
   ]);
   expect(JSON.parse(String(requests[0]?.body)).task.due_at).toBe(due_at);
   expect(Boolean(result.isError)).toBe(mismatch);
@@ -267,6 +267,22 @@ it.each([
     expect(data?.warnings).toEqual(due_at.includes('T') ? [expect.stringContaining(stored)] : undefined);
     if (due_at.includes('T')) expect(data?.warnings).toEqual([expect.stringContaining(due_at)]);
   }
+});
+
+it.each(['swsd_create_incident_task', 'swsd_update_task'])('returns an unverified due time from the %s receipt when the list has the wrong task', async tool => {
+  const due_at = '2026-12-16T15:00:00Z';
+  const task = { id: 42, name: 'Task', state: 'New', due_at };
+  const update = tool === 'swsd_update_task';
+  const { requests, result, data } = await call(tool, { incident_id: id, name: task.name, due_at, ...(update && { task_id: task.id }) },
+    (_url, init) => init?.method === 'GET' ? liveTaskPage([{ ...task, id: 43, due_at: '2026-12-16T22:00:00.000-05:00' }])
+      : json({ task }));
+  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
+    [update ? 'PUT' : 'POST', update ? writeTaskPath : writeTaskCollection], ['GET', writeTaskCollection],
+  ]);
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject({ task, task_id: 42, incident_id: id, verified: false,
+    warning: expect.stringContaining(`unverified: ${due_at}`), warnings: [expect.stringContaining(`unverified: ${due_at}`)] });
+  expect(data?.changed_fields).toBeUndefined();
 });
 
 const liveAttachments = [{ id: 51, filename: 'example.png' }, { id: 52, filename: 'example.txt' }];
@@ -3335,14 +3351,15 @@ it.each(['problems', 'changes', 'releases'].flatMap(record_type => [
 ].map(test => ({ record_type, ...test }))))('R9 #11 verifies $record_type due date $due against $stored', async ({ record_type, due, stored, mismatch }) => {
   const create = { record_type, record_id: id, name: 'Task', due_at: due };
   const { data, result, requests } = await call('swsd_create_record_task', create, (url, init) => {
-    if (init?.method === 'POST') return json({ id: 42, name: 'Task', due_at: due });
+    if (init?.method === 'POST') return json({ id: 42, name: 'Task', state: 'New', due_at: due });
     return stored ? json([{ task: { id: 42, name: 'Task', due_at: stored } }], capturedPaging(url, 1)) : json({}, undefined, 503);
   });
   expect(Boolean(result.isError)).toBe(mismatch);
   expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
   expect(JSON.parse(String(requests[0]?.body))).toMatchObject({ task: { due_at: due } });
   if (!stored) {
-    expect(data).toMatchObject({ acknowledged: true, verified: false, task_id: 42, warning: expect.stringContaining('before repeating') });
+    expect(data).toMatchObject({ acknowledged: true, verified: false, task_id: 42, record_id: id, task: { id: 42, due_at: due },
+      warnings: [expect.stringContaining(`unverified: ${due}`)] });
   } else if (mismatch) {
     expect(data).toMatchObject({ created: true, id: 42, task_id: 42, mismatched_fields: ['due_at'] });
   } else {
@@ -3449,7 +3466,8 @@ it.each([
 ])('R12 accepts whole-second rounding for $tool $field', async ({ tool, args, key, field }) => {
   const rounded = '2026-12-09T23:38:31.000-05:00';
   const row = { id, number: 304, name: 'name' in args ? args.name : 'Example', [field]: rounded };
-  const { result, data, requests } = await call(tool, { ...args, [field]: requestedStart }, () => json({ [key]: row }));
+  const { result, data, requests } = await call(tool, { ...args, [field]: requestedStart }, (url, init) =>
+    key === 'task' && init?.method === 'GET' ? json([row], capturedPaging(url, 1)) : json({ [key]: row }));
   expect(JSON.parse(String(requests[0]?.body))[key][field]).toBe(requestedStart);
   expect(requests.filter(request => request.method !== 'GET')).toHaveLength(1);
   expect(result.isError).toBeUndefined();
@@ -3568,9 +3586,9 @@ it('keeps incident task assignee verification strict when the stored due time sh
   const due_at = '2026-12-16T15:00:00Z';
   const { result, data } = await call('swsd_update_task', {
     incident_id: id, task_id: 42, name: 'Task', assignee_email: email, due_at,
-  }, (_url, init) => init?.method === 'PUT' ? json('ok') : liveTaskDetail({
+  }, (_url, init) => init?.method === 'PUT' ? json('ok') : liveTaskPage([{
     ...liveTask, name: 'Task', assignee: { email: 'other@example.com' }, due_at: '2026-12-16T22:00:00.000-05:00',
-  }));
+  }]));
   expect(result.isError).toBe(true);
   expect(data).toMatchObject({ task_id: 42, mismatched_fields: ['assignee'] });
   expect(data?.changed_fields).toBeUndefined();
@@ -3664,7 +3682,7 @@ it.each([
       didDelete = true;
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === controlPath) return json(body, undefined, status);
+    if (url.pathname === controlPath) return json(body, Array.isArray(body) ? capturedPaging(url, body.length) : undefined, status);
     return didDelete ? json(unauthorized, undefined, 401) : json({ id, name: 'Example CI' });
   });
   expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
@@ -3673,6 +3691,36 @@ it.each([
   expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
   expect(Boolean(result.isError)).toBe(!deleted);
   if (!deleted) expect(result.content[0]).toMatchObject({ text: expect.stringContaining('list did not corroborate removal') });
+});
+
+it.each([
+  { scenario: 'target on page two', last: 2, rowId: id, pages: 2, deleted: false },
+  { scenario: 'target absent', last: 2, rowId: id + 2, pages: 2, deleted: true },
+  { scenario: 'duplicate across pages', last: 2, rowId: id + 1, pages: 2, deleted: false },
+  { scenario: 'denied second page', last: 2, rowId: undefined, pages: 2, deleted: false },
+  { scenario: 'page limit reached', last: 21, rowId: id + 2, pages: 20, deleted: false },
+])('requires a complete CI control list after a detail 401 ($scenario)', async ({ last, rowId, pages, deleted }) => {
+  const detailPath = `/configuration_items/${id}.json`;
+  let didDelete = false;
+  const { data, requests, result } = await call('swsd_delete_configuration_item', { id, confirm: true, confirm_id: id }, (url, init) => {
+    if (init?.method === 'DELETE') {
+      didDelete = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === detailPath) {
+      return didDelete ? json({ error: { message: 'Unauthorized' } }, undefined, 401) : json({ id, name: 'Example CI' });
+    }
+    const page = pageNumber(url);
+    if (page === 2 && rowId === undefined) return json({}, undefined, 403);
+    return json({ configuration_items: [{ id: page === 2 ? rowId : id + page }] }, {
+      'x-current-page': String(page), 'x-total-pages': String(last), 'x-total-count': String(last), 'x-per-page': '1',
+    });
+  });
+  expect(requests.filter(request => request.url.pathname === detailPath).map(request => request.method)).toEqual(['GET', 'DELETE', 'GET']);
+  expect(requests.filter(request => request.url.pathname === '/configuration_items.json').map(request => pageNumber(request.url)))
+    .toEqual(Array.from({ length: pages }, (_, index) => index + 1));
+  expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
+  expect(Boolean(result.isError)).toBe(!deleted);
 });
 
 it('does not accept a CI 401 on DELETE as a deletion receipt', async () => {

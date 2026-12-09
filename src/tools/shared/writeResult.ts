@@ -39,8 +39,9 @@ export async function mutationRecord<T extends { id: number }>(
 }
 
 /** Never invite a duplicate write when SWSD has already acknowledged it. */
-export function acknowledgedWrite(status: number, action: string, fields: Record<string, unknown> = {}) {
-  const warning = 'SWSD acknowledged the write. The resulting record could not be verified. Check SWSD before repeating the operation.';
+export function acknowledgedWrite(status: number, action: string, fields: Record<string, unknown> = {},
+  hint = 'Check SWSD before repeating the operation.') {
+  const warning = `SWSD acknowledged the write. The resulting record could not be verified. ${hint}`;
   return structuredResult({ ...fields, acknowledged: true, verified: false, status, warning }, `${action}. ${warning}`);
 }
 
@@ -98,21 +99,24 @@ export async function verifyWrite(
   read: () => Promise<unknown>, options: {
     readBack?: boolean;
     stored?: (row: Record<string, unknown>, field: string) => unknown;
-    warnOnDateTimeShift?: string;
+    readBackDate?: string;
   } = {},
 ) {
   const receipt = unwrapRecord(response.body, key);
   const receiptNumber = wireId(receipt?.id) === id ? wireId(receipt?.number) : undefined;
-  const inspect = (body: unknown) => {
+  const dateField = options.readBackDate;
+  const requiresStoredDate = dateField !== undefined && fields[dateField] !== undefined;
+  const inspect = (body: unknown, skipField?: string) => {
     const raw = unwrapRecord(body, key);
     if (!raw || wireId(raw.id) !== id) return undefined;
     const mismatched: string[] = [];
     const missing: string[] = [];
     const warnings: string[] = [];
     for (const [field, expected] of Object.entries(fields)) {
+      if (field === skipField) continue;
       const actual = options.stored ? options.stored(raw, field) : raw[field];
       const match = compareField(field, expected, actual);
-      if (match === false && field === options.warnOnDateTimeShift &&
+      if (match === false && field === dateField &&
         typeof expected === 'string' && expected.length > 10 && typeof actual === 'string' && actual.length > 10 &&
         parseIncidentTimestamp(actual)) {
         warnings.push(`SWSD shifted ${field} from the requested ${expected} to ${actual}. Use YYYY-MM-DD to set only the calendar date.`);
@@ -123,17 +127,26 @@ export async function verifyWrite(
         warnings.push(`SWSD stored ${field} as ${actual} (requested ${expected}) after timestamp precision or offset normalization.`);
       }
     }
-    return { raw, identity: { id, number: wireId(raw.number) ?? receiptNumber }, mismatched, missing, warnings };
+    return { raw, identity: { id, number: wireId(raw.number) ?? receiptNumber }, mismatched, missing, warnings, unverifiedDate: false };
   };
-  const returned = inspect(response.body);
-  if (!options.readBack && returned && !returned.mismatched.length && !returned.missing.length) return returned;
+  const returned = inspect(response.body, requiresStoredDate ? dateField : undefined);
+  if (!options.readBack && !requiresStoredDate && returned && !returned.mismatched.length && !returned.missing.length) return returned;
+  let stored: ReturnType<typeof inspect>;
   try {
-    const stored = inspect(await read());
-    if (stored) return stored;
+    stored = inspect(await read());
   } catch {
     // A failed read cannot confirm success, but the receipt can still show a mismatch.
   }
-  return returned?.mismatched.length ? returned : undefined;
+  if (requiresStoredDate && (!stored || stored.missing.includes(dateField))) {
+    const evidence = stored ?? returned;
+    const receiptDate = returned?.raw[dateField];
+    if (evidence && !evidence.mismatched.length && parseIncidentTimestamp(receiptDate)) {
+      const warning = `The SWSD receipt shows ${dateField}, but the stored value is unverified: ${receiptDate}. Check SWSD before repeating the operation.`;
+      return { ...evidence, raw: { ...evidence.raw, [dateField]: receiptDate }, unverifiedDate: true,
+        warnings: [...evidence.warnings, warning] };
+    }
+  }
+  return stored ?? (returned?.mismatched.length ? returned : undefined);
 }
 
 type WriteEvidence = Awaited<ReturnType<typeof verifyWrite>>;
@@ -168,7 +181,7 @@ export function unverifiedWrite(
       `The stored ${evidence.mismatched.join(', ')} did not match the request.`,
       { ...ids, mismatched_fields: evidence.mismatched });
   }
-  if (!evidence || evidence.missing.length) {
+  if (!evidence || (evidence.missing.length && !evidence.unverifiedDate)) {
     const identity = evidence?.identity ?? knownIdentity;
     if (identity && operation === 'creation') {
       const { id, number } = identity;
@@ -183,7 +196,8 @@ export function unverifiedWrite(
 export function verifiedWriteResult(fields: Record<string, unknown>, summary: string, evidence?: WriteEvidence) {
   const warnings = evidence?.warnings ?? [];
   return warnings.length
-    ? structuredResult({ ...fields, warnings }, `${summary}\n\n${warnings.join('\n')}`)
+    ? structuredResult({ ...fields, ...(evidence?.unverifiedDate && { acknowledged: true, verified: false, warning: warnings.at(-1) }), warnings },
+      `${summary}\n\n${warnings.join('\n')}`)
     : structuredResult(fields, summary);
 }
 

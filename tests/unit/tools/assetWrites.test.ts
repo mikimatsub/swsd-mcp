@@ -369,7 +369,7 @@ describe.each(CASES.filter((spec) => spec.create))('swsd_delete_$stem', (spec) =
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({ deleted: true, record, request });
     expect(client.calls).toEqual([{ type: 'get', path, params: {} }, { type: 'delete', path },
-      ...(spec.stem === 'configuration_item' ? [{ type: 'get', path: '/configuration_items.json', params: { page: 1, per_page: 25 } }] : [])]);
+      ...(spec.stem === 'configuration_item' ? [{ type: 'get', path: '/configuration_items.json', params: { page: 1, per_page: 100 } }] : [])]);
     expect(JSON.stringify(result)).not.toContain('synthetic-private');
   });
 

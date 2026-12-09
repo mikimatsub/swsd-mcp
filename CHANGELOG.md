@@ -78,11 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updating its status could be rejected. Both tools now send the status in the
   format SWSD accepts, read it back, and report when the saved status differs.
 - Contract items: adding a line item could report a parse error after SWSD had
-  saved it. The tool now reads the item back from the contract and returns it
-  when verified. An item without an identifier needs a recent creation time
-  so an older matching item cannot verify the write. If verification is
-  inconclusive, check the contract before trying again. To remove an item
-  without an identifier, edit or delete the contract in SWSD.
+  saved it. The tool checks the contract before and after adding the item and
+  verifies it using a new creation time or one additional matching item.
+  If verification is inconclusive, check the contract before trying again.
+  To remove an item without an identifier, edit or delete the contract in SWSD.
 - Directory paging: user lookups by email now follow pages when SWSD's links
   name a different path for the same user directory. This restores affected
   assignee lookups for incidents, queues, SLA risk, and tasks.
@@ -143,10 +142,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Record tasks: creating a task on a problem, change, or release verifies the
   requested name and assignee against the write response or the parent's task
   list. A mismatch includes the created task's ID.
-- Task due times: if SWSD shifts a task due datetime, create and update return
-  the saved value with a warning showing the requested time. Use a date-only
-  value to set the calendar day. The tools still report unreadable due dates
-  and mismatches on other fields.
+- Task due times: create and update check the saved value in the parent task
+  list and warn if SWSD shifts the time. If the saved value is unavailable,
+  the tool marks any due time from the write response as unverified. Use a
+  date-only value to set the calendar day.
 - Time tracking: updates that returned a parse error after SWSD saved them now
   read the time entry back and check the stored values. Lists also accept
   entries wrapped in a time-track object.
@@ -187,8 +186,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Assignment group updates and deletes verify that the selected record is a
   team. Site, department, category, and configuration item deletes recognize
   the different ways SWSD confirms removal. If a configuration item returns
-  HTTP 401 after a successful delete, the tool also checks that it can still
-  read the configuration item list.
+  HTTP 401 after a successful delete, the tool confirms removal only if the
+  item is absent from the complete configuration item list.
 - Paging: lists handle short or oversized pages, empty tails, empty collections
   that report zero pages, and page links with parameters in any order.
   Conflicting counts, overlaps, and duplicate records are flagged instead of

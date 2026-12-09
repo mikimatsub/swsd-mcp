@@ -43,6 +43,10 @@ export async function findIncidentTask(client: SwsdClient, incidentId: number, t
     const unsupportedDetail = error instanceof SwsdHttpError && [404, 405, 501].includes(error.status);
     if (!fallbackOnReadError && !unsupportedDetail && !(error instanceof SwsdDecodeError)) throw error;
   }
+  return findIncidentTaskInList(client, incidentId, taskId);
+}
+
+export async function findIncidentTaskInList(client: SwsdClient, incidentId: number, taskId: number) {
   const walk = new PageWalk();
   for (let page = 1; page <= 20; page++) {
     const observed = await readIncidentTaskPage(client, incidentId, page, 100, walk);

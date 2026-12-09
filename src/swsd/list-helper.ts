@@ -20,13 +20,15 @@ export function observeBodyPage<T extends { id: number }>(
   return result;
 }
 
-/** Verify a subresource via its parent's collection within a bounded scan. */
+/** Find an identity or verify its absence within a bounded collection scan. */
 export async function findListItem<T extends { id: number }>(
   client: SwsdClient, path: string, collection: string, key: string, id: number, map: (value: unknown) => T | null,
+  options?: { collectionEnvelope: true },
 ) {
   const walk = new PageWalk();
   for (let page = 1; page <= 20; page++) {
-    const response = await client.get(path, { page, per_page: 100 });
+    const params = { page, per_page: 100 };
+    const response = options?.collectionEnvelope ? await client.get(path, params, collection) : await client.get(path, params);
     const rows = record(response.body)?.[collection] ?? response.body;
     if (!Array.isArray(rows)) break;
     const observed = walk.observe(page, response, rows.map(row => map(unwrapRecord(row, key))));

@@ -2,12 +2,12 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { UpdateTaskInput } from '../../schemas/task.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildTaskWritePayload, taskCompletion, toTask } from '../../swsd/mappers/task.js';
+import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
 import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { unverifiedWrite, verifiedWriteResult, verifyWrite } from '../shared/writeResult.js';
-import { taskReadBack } from './taskWrite.js';
+import { unverifiedWrite, verifiedWriteResult } from '../shared/writeResult.js';
+import { verifyTaskWrite } from './taskWrite.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
@@ -39,22 +39,16 @@ export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        const verify = await verifyWrite(response, 'task', task_id, payload.task,
-          () => taskReadBack(ctx.client, resolvedIncidentId, task_id), {
-            readBack: due_at !== undefined,
-            warnOnDateTimeShift: 'due_at',
-            stored: (raw, field) => {
-              if (field === 'is_complete') return taskCompletion(raw);
-              return raw[field];
-            },
-          });
+        const verify = await verifyTaskWrite(ctx.client, response, 'incidents', resolvedIncidentId, task_id, payload.task);
         const ids = { task_id, incident_id: resolvedIncidentId };
         const unverified = unverifiedWrite(response, 'Task', ids, verify);
         if (unverified) return unverified;
         const task = toTask(verify!.raw)!;
+        const update = verify?.unverifiedDate ? { ...ids, status: response.status } : { changed_fields: changed };
         return verifiedWriteResult(
-          { task: { ...task, is_complete: task.completed }, changed_fields: changed },
-          `Updated task ${task_id} on incident ${resolvedIncidentId} (${changed.join(', ')}).`,
+          { task: { ...task, is_complete: task.completed }, ...update },
+          verify?.unverifiedDate ? `SWSD acknowledged the update to task ${task_id} on incident ${resolvedIncidentId}.`
+            : `Updated task ${task_id} on incident ${resolvedIncidentId} (${changed.join(', ')}).`,
           verify,
         );
       } catch (err) {

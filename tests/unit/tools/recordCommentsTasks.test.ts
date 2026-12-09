@@ -174,7 +174,7 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         type: 'post', path: basePath + '/tasks.json',
         body: { task: { name: NAME, assignee: { email: EMAIL }, due_at: DUE_AT } },
       },
-      ...(shape === 'id-only' ? [{ type: 'get', path: basePath + '/tasks.json', params: { page: 1, per_page: 100 } }] : []),
+      { type: 'get', path: basePath + '/tasks.json', params: { page: 1, per_page: 100 } },
     ]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({
