@@ -140,6 +140,22 @@ describe.each(CASES)('$stem writes', (spec) => {
 
     it.each(['flat', 'envelope'])('sends the exact payload and parses a %s response', async (shape) => {
       const { client, invoke } = setup(name);
+      if (spec.root === 'item') {
+        const created_at = '2026-12-08T10:00:00.000-05:00';
+        const stored = { ...spec.fields, created_at, notes: 'Stored on the contract' };
+        const receipt = shape === 'flat' ? { ...spec.fields, created_at } : { item: { ...spec.api(spec.fields), id: '7', created_at } };
+        client.setPostResponse(receipt);
+        client.setLookupBody(previewBody(spec, [
+          { ...stored, created_at: '2026-12-08T09:00:00.000-05:00' }, { ...stored, quantity: '1' }, stored,
+        ], shape === 'envelope'));
+        const result = await invoke(input);
+        expect(client.calls).toEqual([
+          { type: 'post', path, body: payload }, { type: 'get', path: spec.previewPath, params: {} },
+        ]);
+        expect(result.structuredContent).toEqual({ item: stored, verified: true, note: expect.stringContaining('no item ID') });
+        expect(text(result)).toContain('edit or delete the contract');
+        return;
+      }
       const raw = { id: '7', ...spec.fields };
       const response = shape === 'flat' ? raw : { [spec.root]: raw };
       client.setPostResponse(response);
@@ -158,8 +174,19 @@ describe.each(CASES)('$stem writes', (spec) => {
       client.setPostResponse({ id: ID });
       const fields = update ? spec.partial : spec.minimal;
       client.setPutResponse({ id: ID, ...fields });
+      if (spec.root === 'item') {
+        client.setPostResponse({ item: { ...fields, qty: '1', version: null, tag: null } });
+        client.setLookupBody(previewBody(spec, [{ ...fields, quantity: 1 }]));
+      }
       const result = await invoke({ ...ref, ...fields, unknown: 'ignored', qty: 9, price: 12, notes: 'ignored' });
-      expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: { [spec.root]: spec.api(fields) } }]);
+      expect(client.calls).toEqual([
+        { type: update ? 'put' : 'post', path, body: { [spec.root]: spec.api(fields) } },
+        ...(spec.root === 'item' ? [{ type: 'get', path: spec.previewPath, params: {} }] : []),
+      ]);
+      if (spec.root === 'item') {
+        expect(result.structuredContent).toMatchObject({ item: { ...fields, quantity: 1 }, verified: true });
+        return;
+      }
       expect(result.structuredContent).toEqual({
         [spec.root]: { id: ID, ...(update ? fields : {}) }, ...(update ? { changed_fields: Object.keys(fields) } : {}),
       });
@@ -171,7 +198,7 @@ describe.each(CASES)('$stem writes', (spec) => {
         client.setPostResponse(body);
         client.setPutResponse(body);
         const result = await invoke(input);
-        if (body === null) {
+        if (body === null || spec.root === 'item') {
           expect(result.isError).toBeUndefined();
           expect(result.structuredContent).toMatchObject({ acknowledged: true });
           expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
@@ -402,6 +429,50 @@ describe('contract item update/delete', () => {
     for (const profile of ['triage', 'agent', 'knowledge', 'operations'] as const) {
       expect((PROFILE_TOOLS[profile] as readonly string[]).includes(name)).toBe(false);
     }
+  });
+});
+
+describe('contract item verification', () => {
+  const spec = CASES[1]!;
+  const item = { ...spec.fields, created_at: '2026-12-08T15:00:00.000Z' };
+  const input = { contract_id: PARENT_ID, ...spec.fields };
+
+  it.each([
+    ['no match', PARENT_ID, [{ ...item, name: 'Other' }, { ...item, version: '2' }, { ...item, tag: 'Other' },
+      { ...item, quantity: 1 }, { ...item, created_at: '2026-12-08T14:00:00.000Z' }]],
+    ['multiple matches', PARENT_ID, [item, item]],
+    ['wrong contract', PARENT_ID + 1, [item]],
+  ] as const)('preserves the write acknowledgement when there is %s', async (_reason, id, items) => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse(item);
+    client.setLookupBody({ contract: { id, items } });
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
+    expect(text(result)).toContain('Check SWSD before repeating');
+    expect(client.calls.map(({ type, path }) => [type, path])).toEqual([
+      ['post', spec.collection], ['get', spec.previewPath],
+    ]);
+  });
+
+  it('reports the write as unverified if the parent read fails', async () => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse(item);
+    const read = vi.spyOn(client, 'get').mockRejectedValue(new SwsdHttpError(404, 'Not found'));
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(read).toHaveBeenCalledExactlyOnceWith(spec.previewPath, undefined, undefined, { detail: true });
+    expect(client.calls).toHaveLength(1);
+  });
+
+  it('does not treat two unreadable quantities as proof of a match', async () => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const unreadable = { ...item, quantity: 'unavailable' };
+    client.setPostResponse(unreadable);
+    client.setLookupBody({ id: PARENT_ID, items: [unreadable] });
+    const result = await invoke({ ...input, quantity: undefined });
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
   });
 });
 

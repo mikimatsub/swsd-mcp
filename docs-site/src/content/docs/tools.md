@@ -347,7 +347,8 @@ Hardware search accepts `query` for whole words across hardware fields. Add a tr
 
 Procurement context helps agents answer warranty, vendor, and purchase-history questions without opening a separate system.
 
-- **Contract, purchase order, and vendor tools**: list, inspect, create, update, and confirm deletion of procurement records tied to operational work. `swsd_add_contract_item` adds a contract line item; change-catalog tools browse and maintain change templates.
+- **Contract, purchase order, and vendor tools**: list, inspect, create, update, and confirm deletion of procurement records tied to operational work. Contract create and update read back the saved status when you supply `status_name`. Change-catalog tools browse and maintain change templates.
+- **`swsd_add_contract_item`**: adds a line item and returns the verified item from the contract. When SWSD exposes no item ID, remove the item by editing or deleting the contract in SWSD. If the tool cannot verify an acknowledged addition, check the contract before trying again.
 - New contracts require `manufacturer_name`. New purchase orders require `vendor_name` and `buyer_email`. New vendors require `vendor_type`, the name of an existing SWSD vendor type, such as `Vendor`.
 - **`swsd_list_risks`**: browse documented SWSD risk records.
 

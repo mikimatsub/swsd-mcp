@@ -13,7 +13,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Add contract item",
-    "short": "Add an SWSD contract item",
+    "short": "Add a contract item. Remove items without IDs from the contract in SWSD",
     "kind": "edit",
     "example": "Add contract item in SWSD"
   },

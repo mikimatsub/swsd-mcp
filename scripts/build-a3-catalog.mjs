@@ -64,6 +64,7 @@ const shortOverrides = {
   swsd_my_queue: 'Your work queue (or another assignee or group)',
   swsd_remove_group_member: 'Remove someone from a group after preview',
   swsd_add_record_comment: 'Add a public comment to a problem, change, or release',
+  swsd_add_contract_item: 'Add a contract item. Remove items without IDs from the contract in SWSD',
   swsd_create_contract: 'Create a contract with a name and manufacturer',
   swsd_create_hardware_asset: 'Create a hardware asset with a name and serial number',
   swsd_create_purchase_order: 'Create a purchase order with a name, vendor, and buyer',

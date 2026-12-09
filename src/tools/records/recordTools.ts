@@ -634,7 +634,9 @@ function recordWriteFields(root: string, input: Record<string, unknown>): Record
   const fields: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
     if (key === 'id' || value === undefined) continue;
-    if (['status_name', 'site_name', 'department_name', 'asset_type_name', 'vendor_name', 'category_name'].includes(key)) {
+    if (root === 'contract' && key === 'status_name') {
+      fields.status = value;
+    } else if (['status_name', 'site_name', 'department_name', 'asset_type_name', 'vendor_name', 'category_name'].includes(key)) {
       fields[key.slice(0, -5)] = { name: value };
     } else if (['owner_email', 'user_email', 'technical_contact_email', 'requester_email', 'buyer_email'].includes(key)) {
       fields[key.slice(0, -6)] = { email: value };
@@ -690,14 +692,19 @@ function registerRecordWrite(
         const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
         const id = update ? wireId(input.id) : undefined;
         const requested = writeDateFields(fields);
+        const verifyContractStatus = write.root === 'contract' && fields.status !== undefined;
+        if (verifyContractStatus) requested.status = fields.status;
         if (write.root === 'vendor' && fields.vendor_type !== undefined) requested.vendor_type = fields.vendor_type;
         if (write.root === 'hardware' && fields.ip_address !== undefined) requested.ip_address = fields.ip_address;
         const returnedId = wireId(unwrapRecord(response.body, write.root)?.id);
         const recordId = id ?? returnedId;
+        const canVerify = returnedId === recordId || isWriteAcknowledgement(response) ||
+          (verifyContractStatus && update && returnedId === undefined);
         let detail;
-        if (recordId !== undefined && Object.keys(requested).length && (returnedId === recordId || isWriteAcknowledgement(response))) {
+        if (recordId !== undefined && Object.keys(requested).length && canVerify) {
           const evidence = await verifyWrite(response, write.root, recordId,
             requested, () => readWriteDetail(ctx.client, pathJson(`${cfg.collectionPath}/${recordId}`)), {
+              readBack: verifyContractStatus,
               stored: (row, key) => {
                 if (key === 'ip_address') return row.ip ?? row.ip_address;
                 if (key === 'vendor_type') return record(row.vendor_type) ?? (row.vendor_type === null ? null : undefined);

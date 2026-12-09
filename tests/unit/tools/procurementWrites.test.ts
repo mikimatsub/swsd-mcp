@@ -22,7 +22,7 @@ const CASES = [
       start_date: '2026-01-01', end_date: '2027-01-01', ...LOCATION_INPUT, note: DESCRIPTION,
     },
     payload: {
-      name: NAME, type: 'Synthetic support', status: { name: 'Active' }, manufacturer_name: 'Synthetic manufacturer',
+      name: NAME, type: 'Synthetic support', status: 'Active', manufacturer_name: 'Synthetic manufacturer',
       start_date: '2026-01-01', end_date: '2027-01-01', ...LOCATION_PAYLOAD, note: DESCRIPTION,
     },
     labels: ['name', 'type', 'status_name', 'manufacturer_name', ...LOCATION_LABELS],
@@ -150,8 +150,12 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
       const response = shape === 'flat' ? raw : { [spec.root]: raw };
       client.setPostResponse(response);
       client.setPutResponse(response);
+      client.setLookupBody(response);
       const result = await invoke(input);
-      expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: payload }]);
+      expect(client.calls).toEqual([
+        { type: update ? 'put' : 'post', path, body: payload },
+        ...(spec.stem === 'contract' ? [{ type: 'get', path: `/contracts/${ID}.json`, params: {} }] : []),
+      ]);
       expect(result.isError).toBeUndefined();
       const changed = Object.keys(spec.payload);
       expect(result.structuredContent).toEqual({
@@ -199,7 +203,7 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
         client.setPostResponse(response);
         client.setPutResponse(response);
         const result = await invoke(input);
-        if (response === null) {
+        if (response === null || (update && spec.stem === 'contract')) {
           expect(result.isError).toBeUndefined();
           expect(result.structuredContent).toMatchObject({ acknowledged: true });
           expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
@@ -378,6 +382,49 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
       });
     }
   });
+});
+
+describe.each([
+  { action: 'create', input: { name: NAME, manufacturer_name: 'Synthetic manufacturer', status_name: 'Active' } },
+  { action: 'update', input: { id: ID, status_name: 'Terminated' } },
+] as const)('contract status on $action', ({ action, input }) => {
+  const name = `swsd_${action}_contract`;
+  const path = `/contracts/${ID}.json`;
+
+  it('reports a mismatch when the write shows the requested status but the stored status differs', async () => {
+    const { client, invoke } = setup(name);
+    const receipt = { id: ID, status: input.status_name };
+    client.setPostResponse({ contract: receipt });
+    client.setPutResponse(receipt);
+    client.setLookupBody({ id: ID, status: 'Draft' });
+    const result = await invoke(input);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('stored status did not match');
+    expect(client.calls.at(-1)).toEqual({ type: 'get', path, params: {} });
+  });
+
+  it('reports an acknowledged write when the stored status cannot be read', async () => {
+    const { client, invoke } = setup(name);
+    const receipt = { id: ID, status: input.status_name };
+    client.setPostResponse(receipt);
+    client.setPutResponse(receipt);
+    client.setLookupBody({ id: ID });
+    expect((await invoke(input)).structuredContent).toMatchObject({ acknowledged: true, verified: false, id: ID });
+  });
+});
+
+it('verifies a saved contract status through the update target when the response has no ID', async () => {
+  const { client, invoke } = setup('swsd_update_contract');
+  client.setPutResponse({ status: 'Terminated' });
+  client.setLookupBody({ id: ID, status: 'Terminated' });
+  const path = `/contracts/${ID}.json`;
+  expect((await invoke({ id: ID, status_name: 'Terminated' })).structuredContent).toEqual({
+    contract: { id: ID, status: 'Terminated' }, changed_fields: ['status'],
+  });
+  expect(client.calls).toEqual([
+    { type: 'put', path, body: { contract: { status: 'Terminated' } } },
+    { type: 'get', path, params: {} },
+  ]);
 });
 
 describe.each(CASES)('swsd_delete_$stem', (spec) => {
