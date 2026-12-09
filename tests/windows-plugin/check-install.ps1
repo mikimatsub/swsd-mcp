@@ -47,6 +47,32 @@ try {
     }
     if (-not $rejected -or (Test-Path -LiteralPath $script:SwsdHome)) { throw 'A stale recipe was not rejected before installation.' }
 
+    # Both legacy record locations must reject directory collisions before publishing anything.
+    $mainHome = $script:SwsdHome
+    $script:SwsdHome = Join-Path $temporary 'record-collision\swsd-mcp'
+    $collisionLauncher = Join-Path $temporary 'record-collision\programs\SWSD Setup'
+    $collisionLinks = Join-Path $temporary 'record-collision\shortcuts'
+    try {
+        foreach ($directory in @($script:SwsdHome, $collisionLauncher)) {
+            $collision = Join-Path $directory 'plugin-source.txt'
+            [void][IO.Directory]::CreateDirectory($collision)
+            try {
+                Install-SwsdTools -SourceRoot $root -ShortcutDirectory $collisionLinks -LauncherDirectory $collisionLauncher
+                throw 'Install accepted a directory at the package record path.'
+            } catch {
+                if ($_.Exception.Message -notlike 'SWSD Setup found a folder where it stores a repair package record.*') { throw }
+            }
+            if (-not [IO.Directory]::Exists($collision) -or (Test-Path -LiteralPath $collisionLinks) -or
+                (Test-Path -LiteralPath (Join-Path $script:SwsdHome 'client')) -or
+                (Test-Path -LiteralPath (Join-Path $script:SwsdHome 'runtime')) -or
+                (Test-Path -LiteralPath (Join-Path $collisionLauncher 'SwsdSetup.exe'))) {
+                throw 'Install changed deployment files before rejecting a package record collision.'
+            }
+            [IO.Directory]::Delete($collision)
+        }
+    } finally { $script:SwsdHome = $mainHome }
+    Write-Output 'PASS: both legacy repair record paths reject directory collisions before publishing an installation.'
+
     $shell = New-Object -ComObject WScript.Shell
     $shortcutPath = Join-Path $shortcuts 'SWSD Setup.lnk'
     $legacyPath = Join-Path $shortcuts 'SolarWinds Service Desk Setup.lnk'
@@ -86,11 +112,27 @@ try {
     if ([IO.File]::ReadAllText($clientPointer).Trim() -ne $script:SwsdClientVersion) { throw 'Active client pointer was not published.' }
 
     # The desktop can have a working newer launcher while this manifest's pinned client is missing.
-    $newer = Join-Path (Split-Path $client) '99.0.0'
+    $pinnedVersion = $script:SwsdClientVersion
+    $newerVersion = '99.0.0'
+    $newer = Join-Path (Split-Path $client) $newerVersion
+    $newerPackage = Join-Path $temporary 'newer-package'
+    [void][IO.Directory]::CreateDirectory((Join-Path $newerPackage 'runtime'))
+    foreach ($name in @('.codex-plugin', 'scripts', 'assets', 'runtime\package.json', 'runtime\package-lock.json')) {
+        Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $newerPackage $name) -Recurse
+    }
+    $newerManifest = Get-Content -LiteralPath (Join-Path $newerPackage '.codex-plugin\plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $newerManifest.version = $newerVersion
+    Write-SwsdAtomicText (Join-Path $newerPackage '.codex-plugin\plugin.json') ($newerManifest | ConvertTo-Json -Depth 10)
+    $newerCommon = Join-Path $newerPackage 'scripts\Common.ps1'
+    [IO.File]::WriteAllText($newerCommon, [IO.File]::ReadAllText($newerCommon).Replace(
+        ('$script:SwsdClientVersion' + " = '$pinnedVersion'"), ('$script:SwsdClientVersion' + " = '$newerVersion'")), [Text.UTF8Encoding]::new($true))
     Copy-Item -LiteralPath $client -Destination $newer -Recurse
-    Write-SwsdAtomicText (Join-Path $newer 'client-version.txt') '99.0.0'
-    Write-SwsdAtomicText $clientPointer '99.0.0'
-    Add-Content -LiteralPath (Join-Path $newer 'launcher\SwsdSetup.cs') -Value '// Newer launcher fixture'
+    Copy-Item -LiteralPath $newerCommon -Destination (Join-Path $newer 'Common.ps1') -Force
+    Write-SwsdAtomicText (Join-Path $newer 'client-version.txt') $newerVersion
+    Write-SwsdAtomicText $clientPointer $newerVersion
+    $newerLauncherSource = Join-Path $newerPackage 'scripts\launcher\SwsdSetup.cs'
+    Add-Content -LiteralPath $newerLauncherSource -Value '// Newer launcher fixture'
+    Copy-Item -LiteralPath $newerLauncherSource -Destination (Join-Path $newer 'launcher\SwsdSetup.cs') -Force
     $null = Install-SwsdLauncher $launcherDirectory $newer
     $newerLauncherHash = (Get-FileHash -LiteralPath $exe).Hash
     [IO.Directory]::Move($client, (Join-Path $temporary 'missing-pinned-client'))
@@ -98,12 +140,39 @@ try {
     if (-not ($desktop.toolsInstalled -and $desktop.launcherReady -and $desktop.repairSourceReady) -or $desktop.credentialSaved -or $desktop.clientReady) {
         throw 'A healthy newer desktop hid the missing client required by the plugin manifest.'
     }
+    $repairRecord = Join-Path $launcherDirectory 'plugin-source.txt'
+    $homeRecord = Join-Path $script:SwsdHome 'plugin-source.txt'
+    $sourceRecords = Join-Path $script:SwsdHome 'plugin-sources.txt'
+    # Model an existing newer deployment that used only the single-path records.
+    [IO.File]::Delete($sourceRecords)
+    $newerScripts = Join-Path $newerPackage 'scripts'
+    Write-SwsdAtomicText $repairRecord $newerScripts
+    Write-SwsdAtomicText $homeRecord $newerScripts
     Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
     $desktop = Get-SwsdStatus -IncludeDesktop -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
-    if (-not ($desktop.clientReady -and $desktop.launcherReady) -or -not [IO.File]::Exists((Join-Path $client 'Start-Swsd.ps1')) -or
-        [IO.File]::ReadAllText($clientPointer).Trim() -ne '99.0.0' -or (Get-FileHash -LiteralPath $exe).Hash -ne $newerLauncherHash) {
+    if (-not ($desktop.clientReady -and $desktop.launcherReady -and $desktop.repairSourceReady) -or
+        -not [IO.File]::Exists((Join-Path $client 'Start-Swsd.ps1')) -or
+        [IO.File]::ReadAllText($clientPointer).Trim() -ne $newerVersion -or (Get-FileHash -LiteralPath $exe).Hash -ne $newerLauncherHash) {
         throw 'Restoring the pinned client did not preserve the newer desktop pointer and matching launcher.'
     }
+    foreach ($record in @($repairRecord, $homeRecord)) {
+        if ([IO.File]::ReadAllText($record).TrimEnd("`r", "`n") -cne $newerScripts) {
+            throw 'Restoring the older pin overwrote the newer package source used by legacy launchers and clients.'
+        }
+    }
+    $newerStart = Join-Path $newer 'Start-Swsd.ps1'
+    [IO.File]::Delete($newerStart)
+    $script:SwsdClientVersion = $newerVersion
+    try {
+        Install-SwsdTools -SourceRoot $newer -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
+        if ((Get-FileHash -LiteralPath $newerStart).Hash -ne (Get-FileHash -LiteralPath (Join-Path $newerScripts 'Start-Swsd.ps1')).Hash) {
+            throw 'Repair could not restore the newer desktop from its own package after restoring the older pin.'
+        }
+    } finally { $script:SwsdClientVersion = $pinnedVersion }
+    if ((Get-SwsdRepairLayout $launcherDirectory).Files['Manage-Swsd.ps1'] -cne (Join-Path $root 'scripts\Manage-Swsd.ps1')) {
+        throw 'Repair of the newer desktop discarded the older pinned client package source.'
+    }
+    Write-Output 'PASS: restoring and repairing either client keeps the matching source for both client versions.'
     Remove-SwsdOwnedTree (Split-Path $newer) $newer
 
     # Repair from the installed generation with a damaged client, using the recorded package.
@@ -116,10 +185,9 @@ try {
     $settingsPath = Join-Path $script:SwsdHome 'settings.json'
     $settingsHash = (Get-FileHash -LiteralPath $settingsPath).Hash
     $helpImage = 'assets\jwt-help\jwt-help-profile-crop.png'
-    $repairRecord = Join-Path $launcherDirectory 'plugin-source.txt'
     Write-SwsdAtomicText $clientPointer $script:SwsdClientVersion
     $null = Install-SwsdLauncher $launcherDirectory $client
-    [IO.File]::Delete($repairRecord)
+    foreach ($record in @($repairRecord, $homeRecord, $sourceRecords)) { [IO.File]::Delete($record) }
     $desktop = Get-SwsdStatus -IncludeDesktop -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
     if (-not ($desktop.toolsInstalled -and $desktop.clientReady -and $desktop.launcherReady) -or $desktop.repairSourceReady) {
         throw 'A missing repair record must be reported independently of a working client, launcher and tools.'
@@ -178,17 +246,40 @@ try {
     }
     Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
 
-    # Windows denies file creation in the launcher directory but allows a separate Start folder and setup home.
-    $mainHome = $script:SwsdHome
+    # Deny replacement of the actual link after setup has prepared the incoming package.
+    function Interrupt-ShortcutRepair([string]$Source, [hashtable]$Deployment, [string]$Link) {
+        $linkHash = (Get-FileHash -LiteralPath $Link).Hash
+        $held = [IO.File]::Open($Link, 'Open', 'Read', 'ReadWrite')
+        try {
+            try {
+                Install-SwsdTools -SourceRoot $Source @Deployment
+                throw 'Repair replaced a shortcut held open without delete sharing.'
+            } catch {
+                if ($_.ScriptStackTrace -notmatch 'Set-SwsdShortcut' -or $_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
+            }
+        } finally { $held.Dispose() }
+        if ((Get-FileHash -LiteralPath $Link).Hash -ne $linkHash) { throw 'Interrupted Repair changed the old shortcut.' }
+    }
+
+    # Deny writes and deletion of the launcher directory while leaving the shortcut and home writable.
     $degradedLauncher = Join-Path $temporary 'degraded-programs\SWSD Setup'
+    $degradedParent = Split-Path $degradedLauncher
     $degradedLinks = Join-Path $temporary 'degraded-shortcuts'
     [void][IO.Directory]::CreateDirectory($degradedLauncher)
     $originalAcl = Get-Acl -LiteralPath $degradedLauncher
     $restrictedAcl = Get-Acl -LiteralPath $degradedLauncher
+    $originalParentAcl = Get-Acl -LiteralPath $degradedParent
+    $restrictedParentAcl = Get-Acl -LiteralPath $degradedParent
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $restrictedAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'CreateFiles', 'Deny'))
-    Set-Acl -LiteralPath $degradedLauncher -AclObject $restrictedAcl
+    $restrictedAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'CreateFiles, Delete', 'Deny'))
+    $restrictedParentAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'DeleteSubdirectoriesAndFiles', 'Deny'))
     try {
+        Set-Acl -LiteralPath $degradedLauncher -AclObject $restrictedAcl
+        Set-Acl -LiteralPath $degradedParent -AclObject $restrictedParentAcl
+        try {
+            [IO.Directory]::Delete($degradedLauncher)
+            throw 'Fixture did not deny deletion of the empty launcher directory.'
+        } catch [IO.IOException], [UnauthorizedAccessException] {}
         $script:SwsdHome = Join-Path $temporary 'degraded\swsd-mcp'
         $degraded = @{ShortcutDirectory=$degradedLinks; LauncherDirectory=$degradedLauncher}
         Install-SwsdTools -SourceRoot $root @degraded
@@ -206,22 +297,27 @@ try {
         [IO.File]::Delete((Join-Path $degradedClient 'Start-Swsd.ps1'))
         Install-SwsdTools -SourceRoot $degradedClient @degraded
         if (-not [IO.File]::Exists((Join-Path $degradedClient 'Start-Swsd.ps1'))) { throw 'The fallback record could not repair the installed client.' }
+        Interrupt-ShortcutRepair $broken $degraded $degradedLink
         Install-SwsdTools -SourceRoot $broken @degraded
         if ($shell.CreateShortcut($degradedLink).Arguments -cne ('-NoProfile -STA -WindowStyle Hidden -File "' + (Join-Path $broken 'scripts\Manage-Swsd.ps1') + '"')) {
-            throw 'The fallback record did not identify the old shortcut for replacement.'
+            throw 'Retry did not recognize and replace the old shortcut after interrupted Repair.'
         }
+        Interrupt-ShortcutRepair $root $degraded $degradedLink
+        if (-not (Uninstall-SwsdSetup @degraded -ConfirmUninstall { 'Yes' } -ConfirmSettings { 'No' } -ConfirmCredential { 'No' })) {
+            throw 'Uninstall of the fallback installation did not report success.'
+        }
+        foreach ($removed in @($degradedLink, $degradedRecord, (Join-Path $script:SwsdHome 'plugin-sources.txt'),
+            (Join-Path $script:SwsdHome 'client'), (Join-Path $script:SwsdHome 'runtime'))) {
+            if (Test-Path -LiteralPath $removed) { throw "Uninstall left a fallback installation file after interrupted Repair: $removed" }
+        }
+        if (-not [IO.Directory]::Exists($degradedLauncher)) { throw 'Uninstall did not leave the protected launcher directory in place.' }
     } finally {
-        Set-Acl -LiteralPath $degradedLauncher -AclObject $originalAcl
+        Set-Acl -LiteralPath $degradedParent -AclObject $originalParentAcl
+        if ([IO.Directory]::Exists($degradedLauncher)) { Set-Acl -LiteralPath $degradedLauncher -AclObject $originalAcl }
         $script:SwsdHome = $mainHome
     }
-    try {
-        $script:SwsdHome = Split-Path $degradedRecord
-        if (-not (Uninstall-SwsdSetup @degraded -ConfirmUninstall { 'Yes' } -ConfirmSettings { 'No' } -ConfirmCredential { 'No' }) -or
-            [IO.File]::Exists($degradedLink) -or [IO.File]::Exists($degradedRecord)) {
-            throw 'Uninstall did not recognize the package shortcut and record from the unwritable launcher directory.'
-        }
-    } finally { $script:SwsdHome = $mainHome }
-    Write-Output 'PASS: unwritable launcher directory leaves working tools, a repair source, and a replaceable and removable package shortcut.'
+    Write-Output 'PASS: interrupted Repair preserves ownership for both retry and uninstall.'
+    Write-Output 'PASS: uninstall removes the fallback installation and leaves the protected, unused launcher directory.'
 
     # Exercise installed client validation separately from the shell-open test.
     $start = New-Object Diagnostics.ProcessStartInfo
@@ -260,10 +356,10 @@ try {
     [void][IO.Directory]::CreateDirectory($outside)
     $sentinel = Join-Path $outside 'keep.txt'
     Set-Content -LiteralPath $sentinel 'Outside the installation.'
-    $guarded = @($exe, $shortcutPath, $legacyPath, $repairRecord, $settingsPath, $savedProfile.path,
+    $guarded = @($exe, $shortcutPath, $legacyPath, $repairRecord, $sourceRecords, $settingsPath, $savedProfile.path,
         $sentinel, (Get-SwsdEntryPoint), (Join-Path $client 'Start-Swsd.ps1'))
     $hashes = @(Get-FileHash -LiteralPath $guarded | ForEach-Object Hash)
-    $unsafePaths = @($repairRecord, (Join-Path $launcherDirectory 'launcher.sha256'), $shortcutPath, $settingsPath,
+    $unsafePaths = @($repairRecord, $sourceRecords, (Join-Path $launcherDirectory 'launcher.sha256'), $shortcutPath, $settingsPath,
         (Join-Path (Split-Path $savedProfile.path) 'redirected'), (Join-Path $client 'redirected'),
         (Join-Path $script:SwsdHome 'runtime\redirected'))
     foreach ($unsafe in $unsafePaths) {

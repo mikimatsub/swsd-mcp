@@ -52,8 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   incomplete client, a Start shortcut problem, or a missing repair package.
   If **Repair** reports a missing package, close **SWSD Setup**, reopen it
   from the matching installed SWSD plugin, and select **Repair** again.
+- An interrupted **Repair** leaves enough information for setup to <!-- swsd-setup -->
+  replace or remove its existing Start shortcut. Restoring an older client
+  also preserves the repair package for a newer active client.
 - Uninstall from Start can remove the running setup client's files <!-- swsd-setup -->
   and preserves locally saved repair packages.
+- Uninstall can finish when Windows blocks removal of an unused launcher <!-- swsd-setup -->
+  folder. Setup detects folders occupying repair package record paths before
+  installing tools or publishing a Start shortcut.
 - **Test** checks the connection while the window stays responsive and <!-- swsd-setup -->
   distinguishes a rejected JSON Web Token from a permissions, network,
   or save failure.
