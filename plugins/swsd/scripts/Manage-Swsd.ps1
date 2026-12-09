@@ -1109,11 +1109,19 @@ function Start-SwsdInstall {
         $script:SwsdInstallWorker=@{PowerShell=$powershell; Runspace=$runspace; Handle=$handle; Operation=$Operation}
         $script:SwsdInstallTimer.Start()
     } catch {
+        $failure=$_.Exception
         $script:SwsdInstallTimer.Stop()
-        if ($powershell) {$powershell.Dispose()}; if ($runspace) {$runspace.Dispose()}
-        $script:SwsdInstallWorker=$null; Set-SwsdBusy $false
-        if ($Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $_.Exception}
-        Update-SwsdDashboard
+        $script:SwsdInstallWorker=$null
+        try {
+            try { if ($powershell) {$powershell.Dispose()} }
+            finally { if ($runspace) {$runspace.Dispose()} }
+        } catch {
+            # Report the failure that prevented the worker from starting.
+        } finally {
+            Set-SwsdBusy $false
+            if ($Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $failure}
+            Update-SwsdDashboard
+        }
     }
 }
 function Clear-SwsdInstallWorker {
@@ -1163,8 +1171,8 @@ function Complete-SwsdInstall {
     } catch {
         if ($worker.Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $_.Exception}
     } finally {
-        Clear-SwsdInstallWorker
-        Set-SwsdBusy $false; Update-SwsdDashboard
+        try { Clear-SwsdInstallWorker }
+        finally { Set-SwsdBusy $false; Update-SwsdDashboard }
     }
 }
 function Invoke-SwsdNodeInstall {
@@ -1210,11 +1218,16 @@ function Invoke-SwsdTokenTest {
         $script:SwsdInstallWorker=@{PowerShell=$powershell; Handle=$handle; Operation='Token'; BaseUrl=$baseUrl; Secret=$secret; Entered=$entered}
         $script:SwsdInstallTimer.Start()
     } catch {
+        $failure=$_.Exception
         $script:SwsdInstallTimer.Stop()
         $script:SwsdInstallWorker=$null
-        if ($powershell) {$powershell.Dispose()}
-        Show-SwsdError $_.Exception
-        Set-SwsdBusy $false; Update-SwsdDashboard
+        try { if ($powershell) {$powershell.Dispose()} }
+        catch {
+            # Report the failure that prevented the worker from starting.
+        } finally {
+            Show-SwsdError $failure
+            Set-SwsdBusy $false; Update-SwsdDashboard
+        }
     } finally {$secret=$null}
 }
 
@@ -1237,8 +1250,8 @@ function Complete-SwsdTokenTest($Worker) {
         $script:SwsdTokenError=$_.Exception.GetBaseException().Message -match '\bSWSD rejected this token \(401\)'
         Show-SwsdError $_.Exception
     } finally {
-        Clear-SwsdInstallWorker
-        Set-SwsdBusy $false; Update-SwsdDashboard
+        try { Clear-SwsdInstallWorker }
+        finally { Set-SwsdBusy $false; Update-SwsdDashboard }
     }
 }
 function Save-SwsdSelectedProfile([int]$Index) {
@@ -1266,9 +1279,10 @@ $script:SwsdInstallTimer.Add_Tick({param($sender,$e)
         }
         try {
             Clear-SwsdInstallWorker
-            Update-SwsdDashboard
         } catch {
-            # Cleanup errors must not produce a second report or bypass UI recovery.
+            # Preserve the original tick failure for the error report.
+        } finally {
+            try { Update-SwsdDashboard } catch {}
         }
         Set-SwsdBusy $false
         $message='The background action could not be completed. Try again, or ask IT to check the SWSD setup.'
@@ -1827,27 +1841,50 @@ if ($ValidateUi) {
     $script:SwsdVerified=$false; $script:SwsdIdentity=$null
 
     $completeInstall=(Get-Item Function:Complete-SwsdInstall).ScriptBlock
+    $setStatus=(Get-Item Function:Set-SwsdStatus).ScriptBlock
     try {
         function script:Complete-SwsdInstall { throw [InvalidOperationException]::new("Profile JSON: $secret") }
+        function script:Set-SwsdStatus {
+            param([string]$Kind='info',[string]$Text)
+            if ($Kind -eq 'error') { $script:SwsdTickErrors.Add($Text) }
+            & $setStatus -Kind $Kind -Text $Text
+        }
         $logPath=$script:SwsdDiagnosticsLogPath
-        $logCount=if ([IO.File]::Exists($logPath)) { [IO.File]::ReadAllLines($logPath).Length } else { 0 }
-        Invoke-SwsdTestClick $checkUpdates
-        $worker=$script:SwsdInstallWorker
-        Assert-Swsd ($null -ne $worker -and $script:SwsdInstallTimer.IsEnabled) 'The tick failure probe did not start a worker and its timer.'
-        # Pump several timer intervals so repeated failures would write extra lines.
-        Wait-SwsdDispatcher 300
-        Assert-Swsd ($null -eq $script:SwsdInstallWorker -and -not $script:SwsdInstallTimer.IsEnabled -and
-            $worker.Runspace.RunspaceStateInfo.State -eq 'Closed') 'A failed tick did not stop the timer and release the worker.'
-        $log=[IO.File]::ReadAllLines($logPath)
-        Assert-Swsd ($log.Length -eq ($logCount+1) -and
-            $log[-1] -cmatch '\[InstallTick\] handler-error exception=InvalidOperationException client=[\d.]+$' -and
-            -not $log[-1].Contains($secret)) 'A failed tick must log exactly one entry containing only safe metadata.'
-        Assert-Swsd ($script:SwsdHandlerErrors.Count -eq 1 -and $status.Text -like '*background action could not be completed*' -and
-            -not $status.Text.Contains($secret) -and $progressBar.Visibility -eq 'Collapsed') 'A failed tick did not show a single friendly error and clear the progress indicator.'
-        Assert-Swsd ($UpdateChipText.Text -eq 'Offline') 'A failed update check stayed in the checking state.'
-        foreach ($b in $buttons) {Assert-Swsd $b.IsEnabled 'An action remained disabled after a failed tick.'}
+        foreach ($disposeFails in @($false,$true)) {
+            $script:SwsdHandlerErrors=@()
+            $script:SwsdTickErrors=[Collections.Generic.List[string]]::new()
+            $logCount=if ([IO.File]::Exists($logPath)) { [IO.File]::ReadAllLines($logPath).Length } else { 0 }
+            Invoke-SwsdTestClick $checkUpdates
+            $worker=$script:SwsdInstallWorker
+            Assert-Swsd ($null -ne $worker -and $script:SwsdInstallTimer.IsEnabled -and
+                $UpdateChipText.Text -eq 'Checking') 'The tick failure probe did not start an update check.'
+            if ($disposeFails) {
+                $worker.PowerShell=[pscustomobject]@{ Instance=$worker.PowerShell; DisposeAttempted=$false }
+                $worker.PowerShell | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+                    $this.Instance.Dispose()
+                    $this.DisposeAttempted=$true
+                    throw [IO.IOException]::new('Synthetic worker disposal failure.')
+                }
+            }
+            # Pump several timer intervals so repeated failures would write extra lines.
+            Wait-SwsdDispatcher 300
+            if ($disposeFails) { Assert-Swsd $worker.PowerShell.DisposeAttempted 'The throwing disposer was not called.' }
+            Assert-Swsd ($null -eq $script:SwsdInstallWorker -and -not $script:SwsdInstallTimer.IsEnabled -and
+                $worker.Runspace.RunspaceStateInfo.State -eq 'Closed') 'A failed tick did not stop the timer and release the worker.'
+            $log=[IO.File]::ReadAllLines($logPath)
+            Assert-Swsd ($log.Length -eq ($logCount+1) -and
+                $log[-1] -cmatch '\[InstallTick\] handler-error exception=InvalidOperationException client=[\d.]+$' -and
+                -not $log[-1].Contains($secret)) 'A failed tick must log exactly one entry containing only safe metadata.'
+            $friendly='The background action could not be completed. Try again, or ask IT to check the SWSD setup.'
+            Assert-Swsd ($script:SwsdHandlerErrors.Count -eq 1 -and $script:SwsdTickErrors.Count -eq 1 -and
+                $script:SwsdTickErrors[0] -ceq $friendly -and $status.Text -ceq $friendly -and
+                $progressBar.Visibility -eq 'Collapsed') 'A failed tick did not show a single friendly error and clear the progress indicator.'
+            Assert-Swsd ($script:SwsdUpdateState -eq 'offline' -and $UpdateChipText.Text -eq 'Offline') 'A failed update check stayed in the checking state.'
+            foreach ($b in $buttons) {Assert-Swsd $b.IsEnabled 'An action remained disabled after a failed tick.'}
+        }
     } finally {
         Set-Item Function:Complete-SwsdInstall $completeInstall
+        Set-Item Function:Set-SwsdStatus $setStatus
         $script:SwsdHandlerErrors=@()
     }
 
