@@ -1539,12 +1539,12 @@ function Test-SwsdUiControls {
     $toolsNav.IsChecked=$true
     Assert-Swsd ($toolsPage.Visibility -eq 'Visible' -and $homePage.Visibility -eq 'Collapsed') 'Tools navigation failed.'
     Assert-Swsd ($areaFilters.Children[0].Content -eq "In Agent  $agentCount") 'Agent chip count must match the bundled runtime.'
-    Assert-Swsd ($otherTools.Header -eq 'Not in Agent · 94 tools · change profile to use these' -and $lockedTools.Children.Count -eq 94) 'Agent locked section must show all 94 tools.'
+    Assert-Swsd ($otherTools.Header -eq "Not in Agent · $($totalCount-$agentCount) tools · change profile to use these" -and $lockedTools.Children.Count -eq ($totalCount-$agentCount)) "Agent locked section must show all $($totalCount-$agentCount) tools."
     $incidentChip=$areaFilters.Children | Where-Object {$_.Tag -eq 'Incidents'} | Select-Object -First 1
     Assert-Swsd ($incidentChip.Content -eq "Incidents  $incidentCount") 'Agent Incidents chip count must match the bundled runtime.'
     Invoke-SwsdTestClick $incidentChip
     Assert-Swsd ($toolGroups.Children[0].Text -eq "Incidents  ·  $incidentCount tools in Agent") 'Incident heading must match the chip membership.'
-    Assert-Swsd ($otherTools.Header -eq 'Not in Agent · 94 tools · change profile to use these' -and $lockedTools.Children.Count -eq 94) 'Area selection must not shrink the locked catalog.'
+    Assert-Swsd ($otherTools.Header -eq "Not in Agent · $($totalCount-$agentCount) tools · change profile to use these" -and $lockedTools.Children.Count -eq ($totalCount-$agentCount)) 'Area selection must not shrink the locked catalog.'
     $incidentRows=$toolGroups.Children[1].Child
     $more=$incidentRows.Children | Where-Object {$_ -is [Windows.Controls.Button] -and $_.Content -is [string]} | Select-Object -First 1
     Invoke-SwsdTestClick $more
