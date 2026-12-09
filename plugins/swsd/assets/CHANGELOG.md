@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.6.1] - 2026-12-08
+## [3.7.0] - 2026-12-08
 
 ### Added
 
@@ -1380,8 +1380,8 @@ Detailed history available via `git log`.
 * **2026-05-03**: `0.1.0`: initial dual-transport foundation +
   incident reads (4 tools)
 
-[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.6.1...HEAD
-[3.6.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.6.0...v3.6.1
+[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.7.0...HEAD
+[3.7.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.1...v3.6.0
 [3.5.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.4.1...v3.5.0
