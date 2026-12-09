@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Missing files, PowerShell execution policy blocks, and other startup
   failures now show a recovery dialog. Startup and setup diagnostics
   share a redacted log under `%LOCALAPPDATA%\swsd-mcp\logs`.
+- **SWSD Setup** keeps one startup error dialog open until you dismiss it,
+  even if you select the Start shortcut again while it is open.
+- **Repair** loads the Windows PowerShell modules it needs when setup
+  inherits module paths from PowerShell 7.
 - **Test** checks the connection while the window stays responsive and
   distinguishes a rejected JSON Web Token from a permissions, network,
   or save failure.

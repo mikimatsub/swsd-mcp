@@ -48,6 +48,7 @@ namespace SwsdDesktop {
 }
 '@\n`;
   await writeFile(join(temporary, 'Common.ps1'), readerFixture + common);
+  await copyFile(join(root, 'scripts/Initialize-SwsdPowerShell.ps1'), join(temporary, 'Initialize-SwsdPowerShell.ps1'));
   await writeFile(join(temporary, 'Start-Swsd.ps1'), await readFile(join(root, 'scripts/Start-Swsd.ps1')));
   await mkdir(join(temporary, 'assets'));
   await copyFile(join(root, 'assets/tool-catalog.json'), join(temporary, 'assets/tool-catalog.json'));

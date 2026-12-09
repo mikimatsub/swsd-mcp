@@ -1,6 +1,8 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+& "$PSScriptRoot\Initialize-SwsdPowerShell.ps1"
+
 # Named colors are transcribed from T-Tui src/themes.rs; keep source colors intact.
 # Order is also the Appearance picker order. IDs remain stable independently of names.
 $script:SwsdThemes = [ordered]@{
@@ -1224,7 +1226,8 @@ function Get-SwsdInstallLayout([string]$Root) {
         if (-not [IO.File]::Exists($marker) -or [IO.File]::ReadAllText($marker).Trim() -cne $script:SwsdClientVersion) { throw 'The SWSD client needs repair from the installed plugin.' }
     }
     $files = [ordered]@{}
-    foreach ($name in @('Common.ps1', 'Start-Swsd.ps1', 'Manage-Swsd.ps1', 'launcher\SwsdSetup.cs')) { $files[$name] = Join-Path $scripts $name }
+    foreach ($name in @('Common.ps1', 'Start-Swsd.ps1', 'Manage-Swsd.ps1', 'Initialize-SwsdPowerShell.ps1',
+        'Get-SwsdVisibleUiSkipReason.ps1', 'launcher\SwsdSetup.cs')) { $files[$name] = Join-Path $scripts $name }
     foreach ($name in @('runtime\package.json', 'runtime\package-lock.json', 'assets\tool-catalog.json', 'assets\CHANGELOG.md',
         'assets\jwt-help\jwt-help-profile-crop.png', 'assets\jwt-help\jwt-help-actions-crop.png')) { $files[$name] = Join-Path $Root $name }
     foreach ($file in $files.Values) {

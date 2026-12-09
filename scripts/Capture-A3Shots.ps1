@@ -1,5 +1,7 @@
 param([string]$OutputDirectory=(Join-Path $PSScriptRoot '../review-shots'))
 $ErrorActionPreference='Stop'
+$skip = & "$PSScriptRoot\..\plugins\swsd\scripts\Get-SwsdVisibleUiSkipReason.ps1"
+if ($skip) { Write-Output $skip; exit 0 }
 $previousTheme=$env:SWSD_THEME
 $previousModules=$env:PSModulePath
 try {

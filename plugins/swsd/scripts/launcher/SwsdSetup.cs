@@ -36,6 +36,8 @@ internal static class SwsdSetup
     private static int Main()
     {
         string home = null;
+        Mutex startup = null;
+        bool ownsStartup = false;
         try
         {
             home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "swsd-mcp");
@@ -43,37 +45,36 @@ internal static class SwsdSetup
             // The installer records the resolved per-user home and retains this
             // file alongside the launcher even when that home is deleted.
             string configured = ReadLine(Path.Combine(location, "setup-home.txt"));
-            if (configured != null)
-            {
-                if (!IsSafePath(configured) || !String.Equals(Path.GetFileName(configured), "swsd-mcp", StringComparison.OrdinalIgnoreCase))
-                    return Report(home, "unsafe-home", Recovery);
-                home = configured;
-            }
+            bool unsafeHome = configured != null && (!IsSafePath(configured) ||
+                !String.Equals(Path.GetFileName(configured), "swsd-mcp", StringComparison.OrdinalIgnoreCase));
+            if (configured != null && !unsafeHome) home = configured;
 
             string instance = InstanceName(home);
-            using (var mutex = new Mutex(false, @"Local\" + instance))
+            startup = new Mutex(false, @"Local\" + instance);
+            // A concurrent launch must not queue behind a modal error.
+            ownsStartup = TryAcquire(startup);
+            if (!ownsStartup) return 0;
+            using (var dialog = new Mutex(false, ErrorMutexName(instance)))
             {
-                try
-                {
-                    if (!mutex.WaitOne(TimeSpan.FromSeconds(50)))
-                        return Report(home, "busy", "SWSD Setup is still opening. Wait a moment and try again.");
-                }
-                catch (AbandonedMutexException) { /* The previous owner exited. */ }
-                try
-                {
-                    if (Activate(instance)) return 0;
-                    string version;
-                    string script = ResolveScript(home, location, out version);
-                    if (script == null)
-                        return Report(home, "missing-client", "SWSD Setup could not find its files. " + Recovery);
-                    return Open(home, script, version);
-                }
-                finally { mutex.ReleaseMutex(); }
+                if (!TryAcquire(dialog)) return 0;
+                dialog.ReleaseMutex();
             }
+            if (Activate(instance)) return 0;
+            if (unsafeHome) return Report(home, "unsafe-home", Recovery);
+            string version;
+            string script = ResolveScript(home, location, out version);
+            if (script == null)
+                return Report(home, "missing-client", "SWSD Setup could not find its files. " + Recovery);
+            return Open(home, script, version);
         }
         catch (Exception)
         {
             return Report(home, "launcher-error", "SWSD Setup could not start. " + Recovery);
+        }
+        finally
+        {
+            if (ownsStartup) startup.ReleaseMutex();
+            if (startup != null) startup.Dispose();
         }
     }
 
@@ -82,7 +83,16 @@ internal static class SwsdSetup
         using (var identity = WindowsIdentity.GetCurrent())
         using (var hash = SHA256.Create())
             return "Swsd.Setup." + identity.User.Value + "." +
-                BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(home.ToUpperInvariant()))).Replace("-", "");
+                BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes((home ?? "").ToUpperInvariant()))).Replace("-", "");
+    }
+
+    // Keep this name in sync with the direct PowerShell setup entry point.
+    private static string ErrorMutexName(string instance) { return @"Local\" + instance + ".Error"; }
+
+    private static bool TryAcquire(Mutex mutex)
+    {
+        try { return mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { return true; }
     }
 
     private static bool Activate(string instance)
@@ -267,18 +277,34 @@ internal static class SwsdSetup
     {
         try
         {
-            string log = Path.Combine(home, @"logs\swsd-settings.log");
-            if (IsSafePath(log))
+            using (var dialog = new Mutex(false, ErrorMutexName(InstanceName(home))))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(log));
-                File.AppendAllText(log, DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) +
-                    " [launcher] " + category + (version == null ? "" : " client=" + version) +
-                    (exitCode.HasValue ? " exit=" + exitCode.Value.ToString(CultureInfo.InvariantCulture) : "") + Environment.NewLine);
-                message += Environment.NewLine + Environment.NewLine + "Diagnostic log: " + log;
+                if (!TryAcquire(dialog)) return 0;
+                try
+                {
+                    string log = WriteFailureLog(home, category, version, exitCode);
+                    if (log != null) message += Environment.NewLine + Environment.NewLine + "Diagnostic log: " + log;
+                    MessageBox(IntPtr.Zero, message, Title, 0x00010010); // MB_SETFOREGROUND | MB_ICONERROR (MB_APPLMODAL)
+                }
+                finally { dialog.ReleaseMutex(); }
             }
         }
-        catch (Exception) { /* Always display the error, even when logging fails. */ }
-        MessageBox(IntPtr.Zero, message, Title, 0x00010010); // MB_SETFOREGROUND | MB_ICONERROR
+        catch (Exception) { /* Report a failure exit if Windows cannot present the dialog. */ }
         return 1;
+    }
+
+    private static string WriteFailureLog(string home, string category, string version, int? exitCode)
+    {
+        try
+        {
+            string log = Path.Combine(home, @"logs\swsd-settings.log");
+            if (!IsSafePath(log)) return null;
+            Directory.CreateDirectory(Path.GetDirectoryName(log));
+            File.AppendAllText(log, DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) +
+                " [launcher] " + category + (version == null ? "" : " client=" + version) +
+                (exitCode.HasValue ? " exit=" + exitCode.Value.ToString(CultureInfo.InvariantCulture) : "") + Environment.NewLine);
+            return log;
+        }
+        catch (Exception) { return null; } // The error dialog can still open if logging fails.
     }
 }

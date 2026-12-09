@@ -1,19 +1,40 @@
 ﻿param([switch]$Uninstall, [switch]$CheckOnly, [switch]$ValidateUi, [switch]$ValidateWindow, [switch]$ValidateHandlers, [switch]$ValidateDpiChanges, [ValidateRange(1,15)][int]$WindowTestSeconds = 2, [ValidateSet('ready','appearance','firstrun','jwt-help','error','tools','tool-detail','profile-builder','custom-selected','import-error','whats-new')][string]$PreviewState = 'ready', [string]$ScreenshotPath, [string]$PreviewTheme)
 $ErrorActionPreference = 'Stop'
+if ($ValidateWindow -or $ValidateDpiChanges) {
+    $skip = & "$PSScriptRoot\Get-SwsdVisibleUiSkipReason.ps1"
+    if ($skip) { Write-Output $skip; exit 0 }
+}
 $isolatedUi = $ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges
 $script:SwsdDialogsAvailable = -not ($isolatedUi -or $CheckOnly)
-$script:SwsdStartupLogHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'swsd-mcp'
+$script:SwsdStartupLogHome = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'swsd-mcp')
 $script:SwsdStartupMutex = $null
-$script:SwsdStartupMutexOwned = $false
+$script:SwsdWindowProperty = $null
 $script:SwsdReadySent = $false
+function Get-SwsdInstanceName([string]$SetupHome) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $homeHash = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($SetupHome.ToUpperInvariant()))).Replace('-', '') }
+    finally { $hash.Dispose() }
+    return "Swsd.Setup.$sid.$homeHash"
+}
+function Enter-SwsdSetupMutex([string]$Name) {
+    $mutex = [Threading.Mutex]::new($false, "Local\$Name")
+    $owned = $false
+    try {
+        try { $owned = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $owned = $true }
+        if ($owned) { return $mutex }
+    } finally { if (-not $owned) { $mutex.Dispose() } }
+}
 function Close-SwsdStartupMutex {
     if ($script:SwsdStartupMutex) {
-        if ($script:SwsdStartupMutexOwned) { $script:SwsdStartupMutex.ReleaseMutex() }
+        $script:SwsdStartupMutex.ReleaseMutex()
         $script:SwsdStartupMutex.Dispose()
         $script:SwsdStartupMutex = $null
     }
 }
 try {
+& "$PSScriptRoot\Initialize-SwsdPowerShell.ps1"
 if ($PreviewState -eq 'appearance' -and -not $ValidateWindow) {throw 'Appearance dropdown preview requires the isolated ValidateWindow mode.'}
 if ($PreviewTheme -and -not ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges)) {throw 'PreviewTheme requires an isolated UI validation mode.'}
 if ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges) {
@@ -39,8 +60,8 @@ namespace SwsdDesktop {
 }
 '@
 }
-. (Join-Path $PSScriptRoot 'Common.ps1')
-if ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges) {
+. "$PSScriptRoot\Common.ps1"
+if ($isolatedUi) {
     # Exercise the real controls and save handler without touching a user's settings or credential.
     $script:SwsdHome = Join-Path ([IO.Path]::GetTempPath()) ('swsd-ui-test-' + [guid]::NewGuid().ToString('N'))
     $script:SwsdCredentialTarget = 'swsd-mcp/ui-test-' + [guid]::NewGuid().ToString('N')
@@ -80,6 +101,18 @@ if ($CheckOnly) {
 }
 if ($ScreenshotPath -and -not $ValidateWindow) { throw 'ScreenshotPath requires the isolated ValidateWindow mode.' }
 if ($ValidateDpiChanges -and -not $ValidateWindow) { $ValidateWindow=$true }
+if (-not $isolatedUi) {
+    # Direct launches from the plugin and the Start launcher share one window.
+    $script:SwsdWindowProperty = Get-SwsdInstanceName $script:SwsdHome
+    if (-not $env:SWSD_SETUP_READY) {
+        $script:SwsdStartupMutex = Enter-SwsdSetupMutex $script:SwsdWindowProperty
+        if (-not $script:SwsdStartupMutex) { exit 0 }
+        $dialog = Enter-SwsdSetupMutex ($script:SwsdWindowProperty + '.Error')
+        if (-not $dialog) { exit 0 }
+        $dialog.ReleaseMutex()
+        $dialog.Dispose()
+    }
+}
 # DPI awareness before any window is created
 try {
     Add-Type -TypeDefinition @'
@@ -196,21 +229,8 @@ namespace SwsdDesktop {
 '@
 }
 
-$script:SwsdWindowProperty = $null
-if (-not $isolatedUi) {
-    # Direct launches from the plugin and the Start launcher share one window.
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try { $homeHash = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:SwsdHome.ToUpperInvariant()))).Replace('-', '') }
-    finally { $hash.Dispose() }
-    $script:SwsdWindowProperty = "Swsd.Setup.$sid.$homeHash"
-    if (-not $env:SWSD_SETUP_READY) {
-        $script:SwsdStartupMutex = New-Object Threading.Mutex($false, ('Local\' + $script:SwsdWindowProperty))
-        try { $script:SwsdStartupMutexOwned = $script:SwsdStartupMutex.WaitOne(45000) }
-        catch [Threading.AbandonedMutexException] { $script:SwsdStartupMutexOwned = $true }
-        if (-not $script:SwsdStartupMutexOwned) { throw 'SWSD Setup is still opening.' }
-        if ([SwsdDesktop.Windows]::ActivateSetup($script:SwsdWindowProperty)) { exit 0 }
-    }
+if ($script:SwsdStartupMutex -and [SwsdDesktop.Windows]::ActivateSetup($script:SwsdWindowProperty)) {
+    exit 0
 }
 
 # Windows PowerShell targets an older Framework. Opt in before loading WPF or creating an HWND.
@@ -1025,7 +1045,7 @@ function Start-SwsdInstall {
         }
         [void]$powershell.AddScript({
             param($ScriptsRoot,$HomeOverride,$CredentialTarget,$MockBody,$MockFails,$MockCalls,$Operation,$OperationFunction,$MockResult)
-            . (Join-Path $ScriptsRoot 'Common.ps1')
+            . "$ScriptsRoot\Common.ps1"
             $script:SwsdHome=$HomeOverride; $script:SwsdCredentialTarget=$CredentialTarget
             if ($MockBody) {
                 $script:SwsdMockInstallFails=$MockFails; $script:SwsdMockCalls=$MockCalls; $script:SwsdMockLatestVersion=$MockResult
@@ -1115,7 +1135,7 @@ function Invoke-SwsdTokenTest {
         $powershell=[Management.Automation.PowerShell]::Create()
         [void]$powershell.AddScript({
             param($ScriptsRoot,$Secret,$BaseUrl,$Mock)
-            . (Join-Path $ScriptsRoot 'Common.ps1')
+            . "$ScriptsRoot\Common.ps1"
             if ($Mock) {
                 $script:SwsdMockCalls=$Mock.Calls; $script:SwsdMockTokenFails=$Mock.Failure
                 Set-Item Function:Test-SwsdToken ([scriptblock]::Create($Mock.Test))
@@ -1941,25 +1961,33 @@ if ($ValidateUi) {
         [Console]::Error.WriteLine($(if ($policy) {'SWSD_SETUP_POLICY'} else {'SWSD_SETUP_STARTUP'}))
         exit 1
     }
-    $message = if ($policy) {
-        'Windows PowerShell execution policy blocked SWSD Setup. Ask IT to review the execution policy and whether the setup files are marked as downloaded from the Internet. See the SWSD Windows setup documentation.'
-    } elseif ($Uninstall) {
-        'SWSD Setup could not finish the uninstall. Close apps using SWSD tools and try again, or ask IT to review the installation.'
-    } else {
-        'SWSD Setup closed before it could open its window. Open the installed SWSD plugin and choose Set up SWSD on this computer. If setup still cannot open, ask IT to repair the installation.'
-    }
+    # Match the launcher so a direct start cannot stack another startup dialog.
+    $dialog = Enter-SwsdSetupMutex ((Get-SwsdInstanceName $script:SwsdStartupLogHome) + '.Error')
+    if (-not $dialog) { exit 0 }
     try {
-        $log = Join-Path $script:SwsdStartupLogHome 'logs\swsd-settings.log'
-        if (Get-Command Write-SwsdSetupLog -ErrorAction SilentlyContinue) {
-            $log = Write-SwsdSetupLog 'startup' $(if ($policy) {'script-policy'} else {'startup-error'})
+        $message = if ($policy) {
+            'Windows PowerShell execution policy blocked SWSD Setup. Ask IT to review the execution policy and whether the setup files are marked as downloaded from the Internet. See the SWSD Windows setup documentation.'
+        } elseif ($Uninstall) {
+            'SWSD Setup could not finish the uninstall. Close apps using SWSD tools and try again, or ask IT to review the installation.'
         } else {
-            [void][IO.Directory]::CreateDirectory((Split-Path $log))
-            [IO.File]::AppendAllText($log, ('{0:o} [startup] common-load-error' -f [DateTime]::UtcNow) + [Environment]::NewLine)
+            'SWSD Setup closed before it could open its window. Open the installed SWSD plugin and choose Set up SWSD on this computer. If setup still cannot open, ask IT to repair the installation.'
         }
-        if ($log) { $message += [Environment]::NewLine + [Environment]::NewLine + 'Diagnostic log: ' + $log }
-    } catch {}
-    Add-Type -AssemblyName System.Windows.Forms
-    [void][Windows.Forms.MessageBox]::Show($message, 'SWSD Setup', 'OK', 'Error')
+        try {
+            $log = Join-Path $script:SwsdStartupLogHome 'logs\swsd-settings.log'
+            if (Get-Command Write-SwsdSetupLog -ErrorAction SilentlyContinue) {
+                $log = Write-SwsdSetupLog 'startup' $(if ($policy) {'script-policy'} else {'startup-error'})
+            } else {
+                [void][IO.Directory]::CreateDirectory((Split-Path $log))
+                [IO.File]::AppendAllText($log, ('{0:o} [startup] common-load-error' -f [DateTime]::UtcNow) + [Environment]::NewLine)
+            }
+            if ($log) { $message += [Environment]::NewLine + [Environment]::NewLine + 'Diagnostic log: ' + $log }
+        } catch {}
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show($message, 'SWSD Setup', 'OK', 'Error')
+    } finally {
+        $dialog.ReleaseMutex()
+        $dialog.Dispose()
+    }
     exit 1
 } finally {
     Close-SwsdStartupMutex

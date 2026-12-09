@@ -30,7 +30,7 @@ const run = (command, args, capture = false, cwd = root) => {
   return result.stdout;
 };
 const npm = (args, capture = false, cwd = root) => run(process.execPath, [npmCli, ...args], capture, cwd);
-const ps = (file, ...args) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-File', file, ...args]);
+const ps = (file, args = [], capture = false) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-File', file, ...args], capture);
 try {
   assert.equal(process.platform, 'win32', 'Windows plugin checks require Windows');
   const [packed] = JSON.parse(npm(['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], true));
@@ -54,13 +54,18 @@ try {
   npm(['ci', '--ignore-scripts', '--strict-peer-deps', '--no-fund'], false, runtime);
   npm(['audit', '--audit-level=low'], false, runtime);
   run(process.execPath, ['tests/windows-plugin/check-tool-catalog.mjs', join(runtime, 'node_modules/swsd-mcp/dist')]);
-  for (const file of ['check-install', 'check-start-menu', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics', 'check-dpi']) {
+  for (const file of ['check-install', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics']) {
     ps(`tests/windows-plugin/${file}.ps1`);
   }
-  ps('plugins/swsd/scripts/Manage-Swsd.ps1', '-ValidateUi');
+  const visibleUiSkipReason = ps('plugins/swsd/scripts/Get-SwsdVisibleUiSkipReason.ps1', [], true).trim();
+  for (const file of ['check-start-menu', 'check-dpi']) {
+    if (visibleUiSkipReason) console.log(visibleUiSkipReason);
+    else ps(`tests/windows-plugin/${file}.ps1`);
+  }
+  ps('plugins/swsd/scripts/Manage-Swsd.ps1', ['-ValidateUi']);
   run(process.execPath, ['tests/windows-plugin/check-stdio.mjs', join(runtime, 'node_modules/swsd-mcp/dist')]);
   run(process.execPath, ['scripts/smoke-profiles.mjs']);
-  console.log(`PASS: packed swsd-mcp ${packed.version}; all isolated Windows checks passed.`);
+  console.log(`PASS: packed swsd-mcp ${packed.version}; all enabled Windows checks passed.`);
 } finally {
   writeFileSync(lockPath, original);
   writeFileSync(recipePath, originalRecipe);

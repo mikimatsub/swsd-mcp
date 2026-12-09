@@ -16,7 +16,6 @@ namespace SwsdDesktop {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../plugins/swsd')).Path
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('swsd-install-test-' + [guid]::NewGuid().ToString('N'))
 $originalLocalAppData = $env:LOCALAPPDATA
-$originalModulePath = $env:PSModulePath
 $env:LOCALAPPDATA = Join-Path $temporary 'local-app-data'
 $shortcuts = Join-Path $temporary 'shortcuts'
 $launcherDirectory = Join-Path $temporary 'programs\SWSD Setup'
@@ -55,7 +54,7 @@ try {
     $client = Join-Path $script:SwsdHome "client/$script:SwsdClientVersion"
     $package = Get-Content -LiteralPath (Join-Path $script:SwsdHome "runtime/$script:SwsdPackageVersion/node_modules/swsd-mcp/package.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($package.version -ne $script:SwsdPackageVersion -or -not (Test-Path -LiteralPath (Get-SwsdEntryPoint))) { throw 'Pinned server was not installed.' }
-    foreach ($name in @('Common.ps1','Manage-Swsd.ps1','Start-Swsd.ps1')) {
+    foreach ($name in @('Common.ps1','Manage-Swsd.ps1','Start-Swsd.ps1','Initialize-SwsdPowerShell.ps1','Get-SwsdVisibleUiSkipReason.ps1')) {
         if ((Get-FileHash -LiteralPath (Join-Path $root "scripts/$name")).Hash -ne (Get-FileHash -LiteralPath (Join-Path $client $name)).Hash) { throw "Installed $name differs from source." }
         $bytes = [IO.File]::ReadAllBytes((Join-Path $client $name))
         if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xef -or $bytes[1] -ne 0xbb -or $bytes[2] -ne 0xbf) { throw "Installed $name lost its UTF-8 BOM." }
@@ -84,13 +83,14 @@ try {
     Install-SwsdTools -SourceRoot $client -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
     if ((Get-FileHash -LiteralPath $settingsPath).Hash -ne $settingsHash) { throw 'Repair changed saved settings.' }
     if ((Get-FileHash -LiteralPath $legacyPath).Hash -ne $unrelatedHash) { throw 'Repair modified an unrelated same-name link.' }
-    $env:PSModulePath=$null
     # Exercise installed client validation separately from the shell-open test.
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = Get-SwsdPowerShellPath
     $start.Arguments = '-NoProfile -STA -File "' + (Join-Path $client 'Manage-Swsd.ps1') + '" -ValidateUi'
     $start.UseShellExecute = $false; $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+    # A direct start can inherit PowerShell 7 paths from its parent process.
+    $start.EnvironmentVariables['PSModulePath'] = Join-Path $env:ProgramFiles 'PowerShell\7\Modules'
     $process = New-Object Diagnostics.Process
     $process.StartInfo = $start
     try {
@@ -124,7 +124,6 @@ try {
     Write-Output "PASS: isolated install, repair, migration and uninstall consent for server $script:SwsdPackageVersion and client $script:SwsdClientVersion."
 } finally {
     $env:LOCALAPPDATA = $originalLocalAppData
-    $env:PSModulePath = $originalModulePath
     $resolved = [IO.Path]::GetFullPath($temporary)
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if (-not $resolved.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -or

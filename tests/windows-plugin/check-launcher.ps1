@@ -5,6 +5,92 @@ try {
     New-Item -ItemType Directory -Path $temporary | Out-Null
     . (Join-Path $PSScriptRoot '../../plugins/swsd/scripts/Common.ps1')
     $script:SwsdHome=$temporary
+
+    # Exercise only the guard, with no route into a desktop check.
+    $visibleUiVariables = 'CI', 'GITHUB_ACTIONS', 'SWSD_ALLOW_VISIBLE_UI_TESTS'
+    $visibleUiEnvironment = @{}
+    try {
+        foreach ($name in $visibleUiVariables) {
+            $visibleUiEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $null)
+        }
+        $skip = & "$PSScriptRoot\..\..\plugins\swsd\scripts\Get-SwsdVisibleUiSkipReason.ps1"
+        if ($skip -cne 'SKIPPED: this check opens real windows on the desktop. Set SWSD_ALLOW_VISIBLE_UI_TESTS=1 to run it deliberately.') {
+            throw 'The shared visible UI guard did not skip a default local run.'
+        }
+    } finally {
+        foreach ($name in $visibleUiEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $visibleUiEnvironment[$name]) }
+    }
+    Write-Output 'PASS: the shared guard skips visible desktop checks by default.'
+
+    # A fresh Repair runspace must find Get-FileHash even with an inherited PS7-only path.
+    $commonPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../plugins/swsd/scripts/Common.ps1'))
+    $modulePath = $env:PSModulePath
+    foreach ($component in @('PowerShell\7\Modules', 'PowerShell\Modules')) {
+        $worker = [PowerShell]::Create()
+        try {
+            $env:PSModulePath = Join-Path $env:ProgramFiles $component
+            [void]$worker.AddScript({
+                param($CommonPath)
+                . $CommonPath
+                (Get-FileHash -LiteralPath $CommonPath).Hash
+            }).AddArgument($commonPath)
+            $hash = $worker.Invoke()
+            if ($worker.HadErrors -or $hash.Count -ne 1 -or $hash[0] -cnotmatch '^[0-9A-F]{64}$' -or
+                ($env:PSModulePath -split ';') -notcontains (Join-Path $PSHOME 'Modules')) {
+                throw "A clean Windows PowerShell module path was not restored in the Repair runspace: $($worker.Streams.Error)"
+            }
+        } finally {
+            $worker.Dispose()
+            $env:PSModulePath = $modulePath
+        }
+    }
+    Write-Output 'PASS: fresh Repair runspaces restore Windows PowerShell modules and run Get-FileHash.'
+
+    # Compile the real Report method with its sole native dialog entry point replaced.
+    $launcherSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../plugins/swsd/scripts/launcher/SwsdSetup.cs'))
+    $messageBox = '(?m)^    \[DllImport\("user32\.dll", CharSet = CharSet\.Unicode\)\] private static extern int MessageBox\(IntPtr owner, string text, string title, uint flags\);\r?$'
+    if ([regex]::Matches($launcherSource, $messageBox).Count -ne 1) { throw 'Cannot safely replace the native MessageBox in the launcher test.' }
+    $launcherSource = [regex]::Replace($launcherSource, $messageBox, '    private static int MessageBox(IntPtr owner, string text, string title, uint flags) { return SwsdDialogProbe.Show(flags); }')
+    $dialogProbe = @'
+public static class SwsdDialogProbe {
+    private static readonly ManualResetEventSlim shown = new ManualResetEventSlim(false);
+    private static readonly ManualResetEventSlim dismissed = new ManualResetEventSlim(false);
+    private static int calls;
+    private static uint flags;
+
+    public static int Show(uint options) {
+        flags = options;
+        Interlocked.Increment(ref calls);
+        shown.Set();
+        if (!dismissed.Wait(15000)) throw new TimeoutException("Dialog test was not released.");
+        return 1;
+    }
+
+    private static int Report(string home) {
+        var method = typeof(SwsdSetup).GetMethod("Report", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        return (int)method.Invoke(null, new object[] { home, "test-error", "fixture", null, null });
+    }
+
+    public static void Verify(string home) {
+        var first = Task.Factory.StartNew(() => Report(home));
+        try {
+            if (!shown.Wait(5000) || first.IsCompleted || flags != 0x00010010)
+                throw new InvalidOperationException("The first report did not stay in its modal error call.");
+            var second = Task.Factory.StartNew(() => Report(home));
+            if (!second.Wait(5000) || second.Result != 0 || calls != 1 || first.IsCompleted)
+                throw new InvalidOperationException("A concurrent report failed to exit quietly while the first dialog was open.");
+        }
+        finally { dismissed.Set(); }
+        if (!first.Wait(5000) || first.Result != 1 || Report(home) != 1 || calls != 2)
+            throw new InvalidOperationException("The first report failed to exit or release its dialog mutex after dismissal.");
+    }
+}
+'@
+    Add-Type -ReferencedAssemblies System.Web.Extensions -TypeDefinition ($launcherSource + [Environment]::NewLine + $dialogProbe)
+    [SwsdDialogProbe]::Verify($temporary)
+    Write-Output 'PASS: one modal launcher error at a time, verified with a stubbed MessageBox.'
+
     $common=(Resolve-Path (Join-Path $PSScriptRoot '../../plugins/swsd/scripts/Common.ps1')).Path.Replace("'","''")
     @"
 Add-Type -TypeDefinition @'

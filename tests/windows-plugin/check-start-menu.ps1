@@ -1,4 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
+$skip = & "$PSScriptRoot\..\..\plugins\swsd\scripts\Get-SwsdVisibleUiSkipReason.ps1"
+if ($skip) { Write-Output $skip; exit 0 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
@@ -125,6 +127,12 @@ function Assert-SwsdLaunchError([string]$Expected, [string]$Category) {
     }
     $handle = [IntPtr]$dialog.Current.NativeWindowHandle
     $message = Wait-SwsdUi "dialog text for $Expected" { [SwsdWindowProbe]::DialogText($handle) } 5
+    if ($Category -eq 'missing-client') {
+        $duplicate = Open-SwsdShortcut
+        if (-not $duplicate.WaitForExit(5000) -or $duplicate.ExitCode -ne 0 -or $launch.HasExited) {
+            throw 'A second launch did not exit quietly while the original startup dialog was open.'
+        }
+    }
     $pattern = $null
     if ($dialog.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$pattern)) { $pattern.Close() }
     elseif (-not [SwsdWindowProbe]::CloseDialog($handle)) { throw 'Could not dismiss the fixture startup dialog.' }
