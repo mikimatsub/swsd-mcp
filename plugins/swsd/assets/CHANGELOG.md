@@ -87,6 +87,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing launcher. If none is available, the shortcut opens setup from
   the installed SWSD plugin. Setup reports the problem and logs the reason.
 
+### Removed
+
+- Install, repair, and uninstall remove the obsolete Start shortcut with <!-- swsd-setup -->
+  the spelled-out SWSD name, including the one from the first 2.3.3
+  installation. Other apps' shortcuts and legacy installation files are kept.
+
 ### Fixed
 
 - Contract status: creating a contract could silently leave it in Draft, and
@@ -273,13 +279,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   appearance changes, and displays selected release notes as readable text.
   An explicit appearance choice stays in effect, and the bug form fills
   in the required server version when known.
-
-### Removed
-
-- Install, repair, and uninstall remove the obsolete Start shortcut with <!-- swsd-setup -->
-  the spelled-out SWSD name, including the one from the first 2.3.3
-  installation. Other apps' shortcuts and legacy installation files are kept.
-
 
 ## [3.6.0] - 2026-12-07
 
