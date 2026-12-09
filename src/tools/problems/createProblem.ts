@@ -1,13 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateProblemInput } from '../../schemas/problem.js';
 import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
+import { mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import {
   buildProblemWritePayload,
   toProblemDetail,
 } from '../../swsd/mappers/problem.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { problemStateForWrite } from '../../swsd/problemState.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerCreateProblem(server: McpServer, ctx: ToolContext): void {
@@ -36,10 +37,19 @@ export function registerCreateProblem(server: McpServer, ctx: ToolContext): void
           action: 'create problem',
         });
         if (gated) return gated;
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const problem = toProblemDetail(body);
-        if (!problem) {
-          return toolError('Could not parse created-problem response from SWSD.');
+        const response = await ctx.client.post(path, payload);
+        let problem = await mutationRecord(response, 'problem', toProblemDetail);
+        if (!problem) return unresolvedWrite(response, 'created-problem', 'Problem creation accepted');
+        if (input.state !== undefined) {
+          const { id } = problem;
+          const evidence = await verifyWrite(response, 'problem', id, { state: payload.problem.state },
+            () => readWriteDetail(ctx.client, `/problems/${id}.json`), {
+              readBack: true,
+              stored: row => typeof row.state === 'string' ? problemStateForWrite(row.state) : row.state,
+            });
+          const unverified = unverifiedWrite(response, 'problem', { problem_id: id }, evidence, 'creation', problem);
+          if (unverified) return unverified;
+          problem = toProblemDetail(evidence!.raw)!;
         }
         const name = typeof problem.name === 'string' ? problem.name : '(no name)';
         return structuredResult(

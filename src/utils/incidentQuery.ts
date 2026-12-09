@@ -2,10 +2,12 @@ import type { ListIncidentsInput } from '../schemas/incident.js';
 import type { SwsdClient } from '../swsd/client.js';
 import { requireListArray } from '../swsd/list-helper.js';
 import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../swsd/pagination.js';
-import { normalizedEmail, record } from '../swsd/recordShape.js';
+import { IncidentSummaryOutput } from '../schemas/incidentOutput.js';
+import { normalizedEmail, record, wireId } from '../swsd/recordShape.js';
 import { toIncidentSummary } from '../swsd/mappers/incident.js';
-import { passesUpdatedCutoff, planIncidentDates } from './incidentDates.js';
-import { assignmentParams, requireAssignmentScope, requireRequesterScope } from './incidentScope.js';
+import { planIncidentDates } from './incidentDates.js';
+import { verifyIncidentPredicates } from './incidentPredicates.js';
+import { assignmentParams, requireAssignmentScope, requireIncidentLabels, requireRequesterScope } from './incidentScope.js';
 import { planIncidentText } from './incidentText.js';
 import { resolvePersonalGroup } from './personalGroupResolver.js';
 import { resolveRequesterIds } from './requesterResolver.js';
@@ -69,28 +71,44 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
   if (input.sort_order) params.sort_order = input.sort_order;
   const response = await client.get<unknown>('/incidents.json', params);
   const rows = requireListArray(response.body);
-  const observed = new PageWalk(input.page).observe(input.page, response, rows.map(row => {
+  const requireScope = (row: unknown) => {
     requireAssignmentScope(row, input.assigned_to_group, assignee);
     if (requesterEmail && requesterIds) requireRequesterScope(row, 'requester', requesterEmail, requesterIds);
     if (creatorEmail && creatorIds) requireRequesterScope(row, 'created_by', creatorEmail, creatorIds);
+  };
+  const observed = new PageWalk(input.page).observe(input.page, response, rows.map(row => {
+    requireScope(row);
     const summary = toIncidentSummary(row);
     const raw = record(row);
     return summary && raw ? { id: summary.id, summary, raw } : null;
   }));
   const incidents = [];
+  let incomplete = observed.incomplete;
+  const localMatch = (row: Record<string, unknown>) => {
+    const subcategory = Object.hasOwn(row, 'subcategory') ? row.subcategory : row.sub_category;
+    const checks = [
+      input.unassigned ? assigneeIsEmpty(row.assignee) : true,
+      subcategories.size ? labelMatches(subcategory, subcategories) : true,
+      origins.size ? labelMatches(row.origin, origins) : true,
+      input.custom_field ? customFieldMatches(row.custom_fields_values, input.custom_field) : true,
+      text.match ? text.match(row) : true,
+    ];
+    return checks.includes(false) ? false : checks.includes(undefined) ? undefined : true;
+  };
   for (const { summary, raw } of observed.items) {
-    if (!passesUpdatedCutoff(summary.updated_at, cutoff) ||
-      (input.unassigned && raw.assignee !== null) ||
-      (subcategories.size && (!summary.subcategory || !subcategories.has(fold(summary.subcategory)))) ||
-      (origins.size && (!summary.origin || !origins.has(fold(summary.origin)))) ||
-      (input.custom_field && !customFieldMatches(raw.custom_fields_values, input.custom_field)) ||
-      (text.match && !text.match(raw))) continue;
-    incidents.push(summary);
+    const { match, row } = await verifyIncidentPredicates(client, summary.id, raw, cutoff, localMatch, current => {
+      requireScope(current);
+      requireIncidentLabels(current, input);
+    });
+    if (match === undefined) incomplete = true;
+    else if (match) incidents.push(IncidentSummaryOutput.parse(toIncidentSummary(row)));
   }
   const local = Boolean(text.match || input.unassigned || input.custom_field || subcategories.size || origins.size || cutoff);
   return {
+    incomplete,
     incidents,
-    pagination: withTotalScope(observed.pagination, local, Object.keys(constraints).length > 0, incidents.length, observed.complete),
+    pagination: withTotalScope(observed.pagination, local, Object.keys(constraints).length > 0, incidents.length,
+      observed.complete && !incomplete),
     applied_filters,
     scan: {
       candidates_scanned: rows.length, matches_in_page: incidents.length,
@@ -99,9 +117,31 @@ export async function queryIncidents(client: SwsdClient, input: ListIncidentsInp
   };
 }
 
-function customFieldMatches(value: unknown, filter: NonNullable<ListIncidentsInput['custom_field']>): boolean {
-  return Array.isArray(value) && value.some(entry => {
+function assigneeIsEmpty(value: unknown) {
+  if (value === null) return true;
+  const assignee = record(value);
+  return assignee && (wireId(assignee.id) || wireId(assignee.group_id) || normalizedEmail(assignee.email) ||
+    (typeof assignee.name === 'string' && assignee.name.trim())) ? false : undefined;
+}
+
+function labelMatches(value: unknown, labels: Set<string>) {
+  if (value === null) return false;
+  const name = typeof value === 'string' ? value : record(value)?.name;
+  return typeof name === 'string' ? Boolean(name.trim()) && labels.has(fold(name)) : undefined;
+}
+
+function customFieldMatches(value: unknown, filter: NonNullable<ListIncidentsInput['custom_field']>) {
+  if (value === null) return false;
+  const rows = record(value)?.custom_fields_value ?? value;
+  if (!Array.isArray(rows)) return undefined;
+  let unreadable = false;
+  for (const entry of rows) {
     const field = record(entry);
-    return typeof field?.name === 'string' && fold(field.name) === fold(filter.name) && field.value === filter.value;
-  });
+    if (typeof field?.name !== 'string') unreadable = true;
+    else if (fold(field.name) === fold(filter.name)) {
+      if (!Object.hasOwn(field, 'value')) unreadable = true;
+      else if (field.value === filter.value) return true;
+    }
+  }
+  return unreadable ? undefined : false;
 }

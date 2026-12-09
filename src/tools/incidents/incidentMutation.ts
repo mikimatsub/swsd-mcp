@@ -98,6 +98,12 @@ function addresses(value: unknown): Map<string, string> | undefined {
   return result;
 }
 
+export function sameCcRecipients(expected: string[], value: unknown) {
+  const current = addresses(value);
+  if (!current) return undefined;
+  return current.size === expected.length && expected.every(email => current.has(email.toLowerCase()));
+}
+
 export function ccEdits(additions: string[] = [], removals: string[] = []) {
   const add = new Map(additions.map(address => [address.toLowerCase(), address]));
   const remove = new Set(removals.map(address => address.toLowerCase()));

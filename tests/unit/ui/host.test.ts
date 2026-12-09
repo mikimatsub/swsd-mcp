@@ -102,8 +102,9 @@ describe('mountApp — toolresult routing', () => {
       isError: false,
       content: [],
       structuredContent: { incidents: [] },
+      _meta: { 'swsd/incomplete': true },
     });
-    expect(onResult).toHaveBeenCalledWith({ incidents: [] });
+    expect(onResult).toHaveBeenCalledWith({ incidents: [] }, { 'swsd/incomplete': true });
     expect(onError).not.toHaveBeenCalled();
   });
 

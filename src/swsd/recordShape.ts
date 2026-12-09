@@ -24,3 +24,15 @@ export function unwrapRecord(value: unknown, key: string): Record<string, unknow
 export function normalizedEmail(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim().toLowerCase() || undefined : undefined;
 }
+
+/** A personal group can be returned as a user with a separate group identity. */
+export function groupRecord(value: unknown) {
+  const raw = unwrapRecord(value, 'group');
+  const recordId = wireId(raw?.id);
+  if (!raw || recordId === undefined) return undefined;
+  const isUser = typeof raw.is_user === 'boolean' ? raw.is_user : undefined;
+  if (!Object.hasOwn(raw, 'group_id')) return { raw, id: recordId, isUser };
+  const id = wireId(raw.group_id);
+  if (id === undefined || (isUser !== true && id !== recordId)) return undefined;
+  return { raw, id, isUser, userId: isUser === true ? recordId : undefined };
+}

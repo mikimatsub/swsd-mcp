@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { toolError } from '../mcp/errors.js';
 import { InputError } from '../utils/idResolver.js';
 import { redactSecrets, redactText } from '../utils/secrets.js';
+import { PaginationIntegrityError } from './pagination.js';
 
 export class SwsdHttpError extends Error {
   constructor(
@@ -35,8 +36,8 @@ export class SwsdDecodeError extends Error {
   }
 }
 
-export function mapSwsdError(err: unknown): CallToolResult {
-  if (err instanceof SwsdHttpError) return mapHttpError(err);
+export function mapSwsdError(err: unknown, validationHint?: (details: string) => string | undefined): CallToolResult {
+  if (err instanceof SwsdHttpError) return mapHttpError(err, validationHint);
   if (err instanceof SwsdDecodeError) {
     return toolError(
       err.message,
@@ -49,7 +50,7 @@ export function mapSwsdError(err: unknown): CallToolResult {
       'Check SWSD_BASE_URL, your network connection, and tenant region (US vs EU).',
     );
   }
-  if (err instanceof InputError) {
+  if (err instanceof InputError || err instanceof PaginationIntegrityError) {
     // InputError messages are already user-friendly (e.g. "No incident found
     // with number 99999 in this tenant. ..."). No "Unexpected error:" prefix —
     // the resolver throws this for legitimate user-input failures, not bugs.
@@ -59,7 +60,7 @@ export function mapSwsdError(err: unknown): CallToolResult {
   return toolError(`Unexpected error: ${String(err)}`);
 }
 
-function mapHttpError(err: SwsdHttpError): CallToolResult {
+function mapHttpError(err: SwsdHttpError, validationHint?: (details: string) => string | undefined): CallToolResult {
   const body = bodyToString(err.body);
   switch (err.status) {
     case 400:
@@ -86,7 +87,7 @@ function mapHttpError(err: SwsdHttpError): CallToolResult {
     }
     case 422: {
       const flattened = flatten422(err.body);
-      return toolError(`Validation failed:\n${flattened}`, 'Fix the listed fields and retry.');
+      return toolError(`Validation failed:\n${flattened}`, validationHint?.(flattened) ?? 'Fix the listed fields and retry.');
     }
     case 429: {
       const ra = err.retryAfter ? ` Retry-After: ${err.retryAfter}.` : '';

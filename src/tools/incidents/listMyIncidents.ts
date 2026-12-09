@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { ListMyIncidentsInput } from '../../schemas/listMyIncidents.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import { CandidateScanOutput, IncidentListFiltersOutput, IncidentSummaryOutput } from '../../schemas/incidentOutput.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
@@ -24,7 +25,7 @@ export function registerListMyIncidents(server: McpServer, ctx: ToolContext): vo
         'role=requester resolves your requester record. Both apply scope across all SWSD pages. ' +
         'Use assigned_to_group to add a Group Assignment queue. Text matches title, description and number on the fetched candidate page. ' +
         'A candidate page can have zero matches and still have a next page.',
-      inputSchema: ListMyIncidentsInput,
+      inputSchema: validateListFilters(ListMyIncidentsInput),
       outputSchema: z.object({
         incidents: z.array(IncidentSummaryOutput),
         pagination: PaginationWithScopeOutput,
@@ -47,12 +48,14 @@ export function registerListMyIncidents(server: McpServer, ctx: ToolContext): vo
           return toolError('role=requester always means the authenticated user. Use swsd_list_incidents for another requester.');
         }
         const identity = role === 'requester' ? { requester_email: me.email } : { assignee_email: me.email };
-        const result = await queryIncidents(ctx.client, { ...input, ...identity }, role === 'assignee' ? resolved.raw : undefined);
+        const { incomplete, ...result } = await queryIncidents(ctx.client, { ...input, ...identity },
+          role === 'assignee' ? resolved.raw : undefined);
         const caveat = role === 'assignee' && me.available_for_assignment === false
           ? ' This user has available_for_assignment=false; existing assignments may still appear. For group scope, use swsd_list_incidents with assigned_to_group=<group_id>.' : '';
         return structuredResult({ ...result, role, ...identity },
           `Found ${result.incidents.length} tickets ${role === 'requester' ? 'requested by' : 'assigned to'} you (${me.email}) ` +
-          `on page ${result.pagination.page}. Total: ${result.pagination.total ?? 'unknown'} (${result.pagination.total_scope}).${caveat}`);
+          `on page ${result.pagination.page}. Total: ${result.pagination.total ?? 'unknown'} (${result.pagination.total_scope}).${caveat}` +
+          (incomplete ? ' SWSD returned incomplete results.' : ''), incomplete ? { 'swsd/incomplete': true } : undefined);
       } catch (err) {
         return mapSwsdError(err);
       }

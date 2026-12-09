@@ -9,9 +9,12 @@ import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toGenericRecordDetail } from '../../swsd/mappers/record.js';
 import { PageWalk } from '../../swsd/pagination.js';
-import { unwrapRecord } from '../../swsd/recordShape.js';
+import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
+import { findListItem } from '../../swsd/list-helper.js';
+import { compareIncidentTimestamps, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifiedWriteResult, verifyWrite, writeDateFields } from '../shared/writeResult.js';
 
 const InternalId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Label = z.string().min(1).max(MAX_LABEL_CHARS);
@@ -42,18 +45,6 @@ const SUBRESOURCES = {
     update: WarrantyRefInput.extend(WarrantyFields.partial().shape),
     delete: WarrantyRefInput.extend(Confirmation.shape),
     fields: Object.keys(WarrantyFields.shape), identity: ['service', 'provider'],
-    apiNames: {} as Record<string, string>,
-  },
-  item: {
-    kind: 'contract item', stem: 'contract_item', root: 'item',
-    parent: 'contract_id', child: 'item_id', collection: 'contracts', children: 'items',
-    add: ContractInput.extend(ItemFields.shape),
-    // SWSD contract items expose no stable ids (SolarWinds support confirmed), so only add is offered.
-    update: ContractInput.extend(ItemFields.partial().shape),
-    delete: ContractInput.extend(Confirmation.shape),
-    fields: Object.keys(ItemFields.shape), identity: ['name', 'version', 'tag'],
-    // SWSD names the item quantity `qty`; the tool input keeps the readable name.
-    apiNames: { quantity: 'qty' } as Record<string, string>,
   },
 } as const;
 
@@ -121,7 +112,7 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
       try {
         const fields: Record<string, unknown> = {};
         for (const key of cfg.fields) {
-          if (input[key] !== undefined) fields[cfg.apiNames[key] ?? key] = input[key];
+          if (input[key] !== undefined) fields[key] = input[key];
         }
         const changed = cfg.fields.filter((key) => input[key] !== undefined);
         if (update && changed.length === 0) {
@@ -135,15 +126,35 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
           action: (update ? 'update ' : 'add ') + cfg.kind,
         });
         if (gated) return gated;
-        const { body } = update
-          ? await ctx.client.put<unknown>(path, payload)
-          : await ctx.client.post<unknown>(path, payload);
-        const record = readRecord(body, cfg.root);
-        if (!record) return toolError('Could not parse ' + (update ? 'updated-' : 'created-') + cfg.root + ' response from SWSD.');
-        return structuredResult(
+        const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
+        const map = (raw: unknown) => readRecord(raw, cfg.root);
+        if (update && !map(response.body) && !isWriteAcknowledgement(response)) {
+          return unresolvedWrite(response, `updated-${cfg.root}`, `${cfg.kind} update accepted`);
+        }
+        const parentId = input[cfg.parent] as number;
+        const receipt = unwrapRecord(response.body, cfg.root);
+        const childId = update ? wireId(input[cfg.child]) : wireId(receipt?.id);
+        const requested = update ? fields : writeDateFields(fields);
+        let record;
+        let evidence;
+        if (childId !== undefined && Object.keys(requested).length) {
+          evidence = await verifyWrite(response, cfg.root, childId, requested, async () =>
+            (await findListItem(ctx.client, collectionPath(cfg, parentId) + '.json',
+              cfg.children, cfg.root, childId, map)).item);
+          const unverified = unverifiedWrite(response, cfg.kind, { [cfg.parent]: parentId, [cfg.child]: childId }, evidence,
+            update ? 'update' : 'creation', { id: childId, number: wireId(receipt?.number) });
+          if (unverified) return unverified;
+          record = map(evidence!.raw);
+        } else {
+          record = await mutationRecord(response, cfg.root, map);
+        }
+        if (!record) return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.root}`,
+          `${cfg.kind} ${update ? 'update' : 'creation'} accepted`);
+        return verifiedWriteResult(
           { [cfg.root]: record, ...(update ? { changed_fields: changed } : {}) },
           (update ? 'Updated ' : 'Added ') + cfg.kind + ' ' + String(record.id) +
             (update ? ' (' + changed.join(', ') + ').' : '.'),
+          evidence,
         );
       } catch (err) {
         return mapSwsdError(err);
@@ -222,5 +233,147 @@ export const registerUpdateHardwareWarranty = (server: McpServer, ctx: ToolConte
   registerSubresourceWrite(server, ctx, SUBRESOURCES.warranty, true);
 export const registerDeleteHardwareWarranty = (server: McpServer, ctx: ToolContext): void =>
   registerSubresourceDelete(server, ctx, SUBRESOURCES.warranty);
-export const registerAddContractItem = (server: McpServer, ctx: ToolContext): void =>
-  registerSubresourceWrite(server, ctx, SUBRESOURCES.item, false);
+
+function contractItemQuantity(item: Record<string, unknown>) {
+  const raw = item.quantity ?? item.qty;
+  if (raw == null) return null;
+  const quantity = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  return typeof quantity === 'number' && Number.isSafeInteger(quantity) && quantity >= 0 ? quantity : undefined;
+}
+
+type ContractItem = Record<string, unknown>;
+
+function matchesContractItemFields(left: ContractItem, right: ContractItem) {
+  const quantity = contractItemQuantity(left);
+  return left.name === right.name && (left.version ?? null) === (right.version ?? null) &&
+    (left.tag ?? null) === (right.tag ?? null) && quantity !== undefined && quantity === contractItemQuantity(right);
+}
+
+function matchesContractItemTimestamp(expected: unknown, actual: unknown) {
+  const left = parseIncidentTimestamp(expected);
+  const right = parseIncidentTimestamp(actual);
+  if (!left || !right || typeof expected !== 'string' || typeof actual !== 'string') return false;
+  if (expected.length === 10) return expected === actual.slice(0, 10);
+  return actual.length > 10 && compareIncidentTimestamps(left, right) === 0;
+}
+
+function matchesContractItemReceipt(created: ContractItem, stored: ContractItem) {
+  const createdId = wireId(created.id);
+  const storedId = wireId(stored.id);
+  return (createdId === undefined || storedId === undefined || createdId === storedId) &&
+    (created.created_at == null || matchesContractItemTimestamp(created.created_at, stored.created_at));
+}
+
+function sameContractItemCreation(before: ContractItem, after: ContractItem) {
+  const beforeId = wireId(before.id);
+  const afterId = wireId(after.id);
+  if (beforeId !== undefined && afterId !== undefined) return beforeId === afterId;
+  return before.created_at == null ? after.created_at == null
+    : matchesContractItemTimestamp(before.created_at, after.created_at);
+}
+
+async function readContractItems(client: ToolContext['client'], path: string, id: number) {
+  const body = await readWriteDetail(client, path).catch(() => undefined);
+  const contract = unwrapRecord(body, 'contract');
+  if (wireId(contract?.id) !== id || !Array.isArray(contract?.items)) return undefined;
+  const items: ContractItem[] = [];
+  const ids = new Set<number>();
+  for (const row of contract.items as unknown[]) {
+    const item = unwrapRecord(row, 'item');
+    if (!item || typeof item.name !== 'string' || contractItemQuantity(item) === undefined ||
+        (item.version != null && typeof item.version !== 'string') || (item.tag != null && typeof item.tag !== 'string')) return undefined;
+    const itemId = wireId(item.id);
+    if (itemId !== undefined) {
+      if (ids.has(itemId)) return undefined;
+      ids.add(itemId);
+    }
+    items.push(item);
+  }
+  return items;
+}
+
+function addedContractItem(before: ContractItem[], after: ContractItem[]) {
+  if (after.length !== before.length + 1) return undefined;
+  // Account for one occurrence of each previous item, including ID-less duplicates.
+  const added = [...after];
+  for (const previous of before) {
+    const previousId = wireId(previous.id);
+    const index = added.findIndex(item => {
+      const itemId = wireId(item.id);
+      if (previousId !== undefined && itemId !== undefined) return previousId === itemId;
+      return matchesContractItemFields(previous, item) && sameContractItemCreation(previous, item);
+    });
+    if (index === -1) return undefined;
+    added.splice(index, 1);
+  }
+  return added[0];
+}
+
+const contractItemRemovalNote = 'SWSD exposes no item ID for this item. To remove it, edit or delete the contract in SWSD.';
+const contractItemClockSkewMs = 2 * 60 * 1_000;
+
+function hasRecentContractItemCreation(created: Record<string, unknown>, stored: Record<string, unknown>, requestStartedAt: number) {
+  const timestamp = created.created_at ?? stored.created_at;
+  return typeof timestamp === 'string' && timestamp.length > 10 && parseIncidentTimestamp(timestamp) !== undefined &&
+    Date.parse(timestamp) >= requestStartedAt - contractItemClockSkewMs;
+}
+
+export function registerAddContractItem(server: McpServer, ctx: ToolContext): void {
+  server.registerTool(
+    'swsd_add_contract_item',
+    {
+      description: 'Add an SWSD contract item. Requires internal contract_id and name. ' +
+        'Verifies the stored item by reading the contract. When SWSD exposes no item ID, remove the item by editing or deleting the contract in SWSD. ' +
+        'WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.',
+      inputSchema: ContractInput.extend(ItemFields.shape),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
+    },
+    async ({ contract_id, quantity, ...fields }) => {
+      const parentPath = `/contracts/${contract_id}.json`;
+      const path = `/contracts/${contract_id}/items.json`;
+      const payload = { item: { ...fields, ...(quantity === undefined ? {} : { qty: quantity }) } };
+      const gated = checkWriteMode(ctx, { method: 'POST', path, body: payload, action: 'add contract item' });
+      if (gated) return gated;
+      try {
+        const before = await readContractItems(ctx.client, parentPath, contract_id);
+        const requestStartedAt = Date.now();
+        const response = await ctx.client.post(path, payload);
+        const created = unwrapRecord(response.body, 'item');
+        const id = wireId(created?.id);
+        const unverified = () => acknowledgedWrite(response.status,
+          id === undefined ? 'Contract item creation accepted' : `SWSD accepted the add request for item ${id} on contract ${contract_id}`,
+          { contract_id, ...(id !== undefined && { item_id: id, id }) },
+          'Check the contract in SWSD before repeating the operation.');
+        if (!created || created.name !== fields.name ||
+            (fields.version !== undefined && (created.version ?? '') !== fields.version) ||
+            (fields.tag !== undefined && (created.tag ?? '') !== fields.tag) ||
+            (quantity !== undefined && contractItemQuantity(created) !== quantity)) return unverified();
+
+        const after = await readContractItems(ctx.client, parentPath, contract_id);
+        if (!before || !after) return unverified();
+        const previousIds = new Set(before.map(item => wireId(item.id)).filter(itemId => itemId !== undefined));
+        if (id !== undefined && previousIds.has(id)) return unverified();
+        // Use the checked receipt to account for defaults SWSD supplies for omitted fields.
+        const matches = after.filter(item => {
+          const itemId = wireId(item.id);
+          return (itemId === undefined || !previousIds.has(itemId)) &&
+            matchesContractItemFields(created, item) && matchesContractItemReceipt(created, item);
+        });
+        const recent = matches.filter(item =>
+          hasRecentContractItemCreation(created, item, requestStartedAt) &&
+          !before.some(previous => sameContractItemCreation(previous, item)));
+        const item = recent.length === 1 ? recent[0] : addedContractItem(before, after);
+        if (!item || !matches.includes(item)) return unverified();
+
+        const itemId = wireId(item.id);
+        const note = itemId === undefined ? contractItemRemovalNote : undefined;
+        return structuredResult(
+          { item: itemId === undefined ? item : { ...item, id: itemId }, verified: true, ...(note ? { note } : {}) },
+          `Added and verified contract item ${fields.name}.${note ? ` ${note}` : ''}`,
+        );
+      } catch (err) {
+        return mapSwsdError(err);
+      }
+    },
+  );
+}

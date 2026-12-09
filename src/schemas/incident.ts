@@ -173,6 +173,7 @@ export const CreateIncidentInput = z.object({
     .describe('Department name (see swsd_list_departments).'),
   group_name: GroupName.min(1).optional().describe('Exact full name of the Group Assignment queue.'),
   subcategory_name: SubcategoryName,
+  due_at: IsoDateOrDateTimeInput.optional().describe('Incident due date or datetime with an explicit timezone.'),
   cc: CcEmails.optional().describe('Initial CC email addresses (up to 50).'),
   custom_fields: CustomFieldsArray,
 });
@@ -193,6 +194,7 @@ export const UpdateIncidentInput = z.object({
   department_name: z.string().max(MAX_LABEL_CHARS).optional().describe('New department name.'),
   group_name: GroupName.optional().describe('Exact full queue name. Use an empty string to clear Group Assignment.'),
   subcategory_name: SubcategoryName,
+  due_at: CreateIncidentInput.shape.due_at,
   requester_email: EmailInput.optional().describe('Email of the new requester.'),
   cc: CcEmails.optional().describe('CC addresses to add. An empty list makes no additions.'),
   cc_remove: CcEmails.optional().describe('CC addresses to remove. The tool preserves other recipients when replacing the upstream CC list.'),

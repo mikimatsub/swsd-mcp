@@ -1,11 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateIncidentTaskInput } from '../../schemas/task.js';
-import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
+import { buildTaskWritePayload } from '../../swsd/mappers/task.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { createdTaskResult } from './taskWrite.js';
+import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerCreateIncidentTask(server: McpServer, ctx: ToolContext): void {
@@ -16,6 +16,7 @@ export function registerCreateIncidentTask(server: McpServer, ctx: ToolContext):
         'Create a new sub-task on a SWSD incident. Required: `incident_id`, `name`. ' +
         'Optional: `description` (plain text or HTML), `due_at` (ISO 8601), ' +
         '`assignee_email`. The created task is returned for follow-up calls. ' +
+        'Use a date-only due_at (YYYY-MM-DD) for reliable calendar dates. SWSD may shift times. ' +
         'WRITE — does not retry on transient failure.',
       inputSchema: CreateIncidentTaskInput,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
@@ -29,7 +30,7 @@ export function registerCreateIncidentTask(server: McpServer, ctx: ToolContext):
           due_at,
           assignee_email,
         });
-        const path = `/incidents/${String(resolvedIncidentId)}/tasks.json`;
+        const path = incidentTaskPath(resolvedIncidentId);
         const gated = checkWriteMode(ctx, {
           method: 'POST',
           path,
@@ -37,15 +38,8 @@ export function registerCreateIncidentTask(server: McpServer, ctx: ToolContext):
           action: `create task on incident ${String(resolvedIncidentId)}`,
         });
         if (gated) return gated;
-        const { body: respBody } = await ctx.client.post<unknown>(path, payload);
-        const task = toTask(respBody);
-        if (!task) {
-          return toolError('Could not parse created-task response from SWSD.');
-        }
-        return structuredResult(
-          { task },
-          `Created task ${String(task.id)} on incident ${String(resolvedIncidentId)}: ${task.name || '(no name)'}`,
-        );
+        const response = await ctx.client.post(path, payload);
+        return await createdTaskResult(ctx.client, response, 'incidents', resolvedIncidentId, payload.task);
       } catch (err) {
         return mapSwsdError(err);
       }

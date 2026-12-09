@@ -2,7 +2,34 @@ import { z } from 'zod';
 import { PaginationParams } from './common.js';
 import { EmailInput, IsoDateOrDateTimeInput, MAX_LONG_TEXT_CHARS } from './limits.js';
 
+export const TaskDueDateInput = IsoDateOrDateTimeInput.optional()
+  .describe('Due date or datetime in ISO 8601. Use YYYY-MM-DD for reliable calendar dates. SWSD may shift times.');
+
+export const IncludeTaskCompletionTimestamp = z.boolean().optional()
+  .describe('Include completed_at when supplied by SWSD.');
+
+export const TaskOutput = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  description: z.string().optional(),
+  description_no_html: z.string().optional(),
+  state: z.string(),
+  completed: z.boolean(),
+  position: z.number().int().optional(),
+  assignee: z.object({
+    id: z.number().int().optional(),
+    name: z.string().optional(),
+    email: z.string().optional(),
+  }).optional(),
+  due_at: z.string().optional(),
+  created_at: z.string().optional(),
+  updated_at: z.string().optional(),
+});
+
+export const TaskCompletionTimestamp = z.string().nullable().optional();
+
 export const ListIncidentTasksInput = PaginationParams.extend({
+  include_completed_at: IncludeTaskCompletionTimestamp,
   incident_id: z
     .number()
     .int()
@@ -30,9 +57,7 @@ export const CreateIncidentTaskInput = z.object({
     .max(MAX_LONG_TEXT_CHARS)
     .optional()
     .describe('Long-form task description. Plain text or HTML.'),
-  due_at: IsoDateOrDateTimeInput
-    .optional()
-    .describe('Due date / datetime in ISO 8601 (e.g., "2026-06-01" or RFC 3339).'),
+  due_at: TaskDueDateInput,
   assignee_email: EmailInput
     .optional()
     .describe('Email of the SWSD user to assign the task to.'),
@@ -61,7 +86,7 @@ export const UpdateTaskInput = z.object({
   task_id: UpdateTaskStateInput.shape.task_id,
   name: CreateIncidentTaskInput.shape.name.optional(),
   assignee_email: EmailInput.optional().describe('Email of the SWSD user to assign the task to.'),
-  due_at: z.iso.datetime({ offset: true }).max(64).optional().describe('Due datetime in ISO 8601 with a timezone.'),
+  due_at: TaskDueDateInput,
   is_complete: z.boolean().optional().describe('Whether the task is complete.'),
 });
 

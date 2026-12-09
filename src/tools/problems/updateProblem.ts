@@ -8,7 +8,9 @@ import {
   toProblemDetail,
 } from '../../swsd/mappers/problem.js';
 import { resolveProblemRef } from '../../utils/idResolver.js';
+import { problemStateForWrite } from '../../swsd/problemState.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { readWriteDetail, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateProblem(server: McpServer, ctx: ToolContext): void {
@@ -42,12 +44,16 @@ export function registerUpdateProblem(server: McpServer, ctx: ToolContext): void
           action: `update problem ${String(resolvedId)}`,
         });
         if (gated) return gated;
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const problem = toProblemDetail(body);
-        if (!problem) {
-          return toolError('Could not parse updated-problem response from SWSD.');
-        }
         const changed = Object.keys(payload.problem);
+        const response = await ctx.client.put(path, payload);
+        const verify = await verifyWrite(response, 'problem', resolvedId, payload.problem,
+          () => readWriteDetail(ctx.client, path), {
+            readBack: fields.state !== undefined,
+            stored: (row, field) => field === 'state' && typeof row.state === 'string' ? problemStateForWrite(row.state) : row[field],
+          });
+        const unverified = unverifiedWrite(response, 'Problem', { problem_id: resolvedId }, verify);
+        if (unverified) return unverified;
+        const problem = toProblemDetail(verify!.raw);
         return structuredResult(
           { problem, changed_fields: changed },
           `Updated problem ${String(resolvedId)} (${changed.join(', ')}).`,

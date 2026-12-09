@@ -1,6 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { ToolContext } from '../../config/toolRegistry.js';
-import { toTask } from '../../swsd/mappers/task.js';
+import { taskCompletion, toTask } from '../../swsd/mappers/task.js';
+import { record } from '../../swsd/recordShape.js';
+import { findIncidentTask } from '../../swsd/incidentTasks.js';
 import { registerSafeSubresourceDelete } from '../shared/safeDelete.js';
 
 export function registerDeleteTask(server: McpServer, ctx: ToolContext): void {
@@ -10,12 +12,12 @@ export function registerDeleteTask(server: McpServer, ctx: ToolContext): void {
     collection: 'tasks',
     idField: 'task_id',
     envelopeKey: 'task',
-    summarize: (raw) => {
+    read: findIncidentTask,
+    summarize: (value) => {
+      const raw = record(value);
       const task = toTask(raw);
-      if (!task) return null;
-      const complete = raw && typeof raw === 'object' && 'is_complete' in raw
-        && typeof raw.is_complete === 'boolean' ? raw.is_complete : (task.state ? task.completed : null);
-      return { id: task.id, name: task.name, is_complete: complete };
+      if (!raw || !task) return null;
+      return { id: task.id, name: task.name, is_complete: taskCompletion(raw) ?? null };
     },
   });
 }

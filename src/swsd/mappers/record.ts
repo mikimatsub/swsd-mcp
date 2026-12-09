@@ -1,3 +1,5 @@
+import { wireId } from '../recordShape.js';
+
 export interface GenericRecordSummary {
   id: number;
   number?: number;
@@ -58,12 +60,12 @@ export interface LifecycleWriteFields {
 
 export function toGenericRecordSummary(raw: unknown): GenericRecordSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     status: stringOrUndefined(raw.status),
@@ -89,8 +91,8 @@ export function toGenericRecordSummary(raw: unknown): GenericRecordSummary | nul
 
 export function toGenericRecordDetail(raw: unknown): GenericRecordDetail | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   return { ...raw, id };
 }
 

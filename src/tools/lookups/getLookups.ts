@@ -16,6 +16,8 @@ import {
   toUserSummary,
 } from '../../swsd/mappers/lookup.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
+import { GroupIdentityOutput, GroupResultFormat, GroupSummaryOutput } from './listGroups.js';
+import { InputError } from '../../utils/idResolver.js';
 
 const READ_ANNOTATIONS = {
   readOnlyHint: true,
@@ -44,14 +46,11 @@ const GroupMemberOutput = z.object({
   email: z.string().optional(),
 });
 
-const GroupOutput = z.object({
-  id: z.number().int(),
-  name: z.string(),
-  description: z.string().optional(),
-  disabled: z.boolean(),
-  member_count: z.number().int().optional(),
+const GroupOutput = GroupSummaryOutput.extend({
   members: z.array(GroupMemberOutput),
 });
+const GroupDetailIdentity = GroupIdentityOutput.extend({ members: GroupOutput.shape.members });
+const GroupLookupInput = GetLookupByIdInput.extend({ result_format: GroupResultFormat });
 
 const SiteOutput = z.object({
   id: z.number().int(),
@@ -88,6 +87,7 @@ interface LookupSpec<T extends Record<string, unknown>> {
   key: string;
   description: string;
   output: z.ZodType;
+  identityFormat?: { input: typeof GroupLookupInput; legacy: typeof GroupOutput };
   map: (raw: unknown) => T | null;
 }
 
@@ -100,14 +100,17 @@ function registerGetLookup<T extends Record<string, unknown>>(
     spec.tool,
     {
       description: spec.description,
-      inputSchema: GetLookupByIdInput,
-      outputSchema: z.object({ [spec.key]: spec.output }),
+      inputSchema: spec.identityFormat?.input ?? GetLookupByIdInput,
+      outputSchema: spec.identityFormat
+        ? z.union([z.object({ [spec.key]: spec.identityFormat.legacy }), z.object({ [spec.key]: spec.output })])
+        : z.object({ [spec.key]: spec.output }),
       annotations: READ_ANNOTATIONS,
     },
     async (input) => {
       try {
         const { body } = await ctx.client.get<unknown>(
           `/${spec.collection}/${String(input.id)}.json`,
+          undefined, undefined, { detail: true },
         );
         const record = spec.map(unwrapRecord(body, spec.key));
         if (!record || record.id !== input.id) {
@@ -117,8 +120,10 @@ function registerGetLookup<T extends Record<string, unknown>>(
           );
         }
         const name = typeof record.name === 'string' && record.name ? `: ${record.name}` : '';
+        const projected = spec.identityFormat && !('result_format' in input && input.result_format === 'identity')
+          ? spec.identityFormat.legacy.parse(record) : record;
         return structuredResult(
-          { [spec.key]: record },
+          { [spec.key]: projected },
           `${spec.label[0]?.toUpperCase() ?? ''}${spec.label.slice(1)} ${String(input.id)}${name}`,
         );
       } catch (err) {
@@ -157,13 +162,15 @@ export function registerGetGroup(server: McpServer, ctx: ToolContext): void {
     description:
       'Fetch one SWSD group (assignment team) by id, including its members ' +
       '(membership_id, name, and user id/email when available). Answers "who is on this team?". Use swsd_list_groups ' +
-      'first to find the id.',
-    output: GroupOutput,
+      'first to find the id. Use result_format=identity for group type and separate user ID.',
+    output: GroupDetailIdentity,
+    identityFormat: { input: GroupLookupInput, legacy: GroupOutput },
     map: (raw) => {
       const group = toGroupSummary(raw);
       if (!group) return null;
       const members = toGroupMembers(raw);
-      return { ...group, member_count: members.length, members };
+      if (!members) throw new InputError('SWSD returned unreadable or repeated group memberships. Retry the group read.');
+      return { ...group, members };
     },
   });
 }

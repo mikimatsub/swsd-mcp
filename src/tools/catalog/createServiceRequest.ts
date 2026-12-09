@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { wireId } from '../../swsd/recordShape.js';
 import { CreateServiceRequestInput } from '../../schemas/serviceRequest.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
@@ -7,6 +8,7 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { decodeJwtPayload, getUserIdFromJwtClaims } from '../../swsd/jwt.js';
 import { toUserMeRecord } from '../../swsd/mappers/me.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const IncidentResponseOutput = z.object({
@@ -84,7 +86,7 @@ export function registerCreateServiceRequest(
             );
           }
           const usersResult = await ctx.client.get<unknown>(
-            `/users/${String(userId)}.json`,
+            `/users/${String(userId)}.json`, undefined, undefined, { detail: true },
           );
           const me = toUserMeRecord(usersResult.body);
           if (me === null || me.email === undefined) {
@@ -129,28 +131,16 @@ export function registerCreateServiceRequest(
           action: `create service request from catalog item ${String(input.catalog_item_id)}`,
         });
         if (gated) return gated;
-        const { body: response } = await ctx.client.post<unknown>(path, payload);
+        const response = await ctx.client.post(path, payload);
+        const r = await mutationRecord<Record<string, unknown> & { id: number }>(response, 'incident', record => {
+          const id = wireId(record?.id);
+          return id === undefined ? null : { ...record, id };
+        });
+        if (!r) return unresolvedWrite(response, 'created service request', 'Service request creation accepted',
+          { catalog_item_id: input.catalog_item_id });
+        const { id } = r;
 
-        // Step 3: Validate + map the response.
-        if (typeof response !== 'object' || response === null) {
-          return toolError(
-            'SWSD returned an unexpected response shape on POST /catalog_items/{id}/service_requests.json',
-            'The response body was not a JSON object.',
-          );
-        }
-        const r = response as Record<string, unknown>;
-        const id = typeof r.id === 'number' && Number.isFinite(r.id) ? r.id : null;
-        if (id === null) {
-          return toolError(
-            'SWSD response missing numeric id on the created service request.',
-            'The endpoint accepted the request but did not return a usable incident id.',
-          );
-        }
-
-        const number =
-          typeof r.number === 'number' && Number.isFinite(r.number)
-            ? r.number
-            : undefined;
+        const number = wireId(r.number);
         const numberPart = number !== undefined ? String(number) : String(id);
         const varCount = input.request_variables.length;
         const varWord = varCount === 1 ? 'request_variable' : 'request_variables';

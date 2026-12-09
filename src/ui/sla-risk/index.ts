@@ -52,7 +52,7 @@ export interface Payload {
   incidents: RiskIncident[];
   counts?: Record<string, number>;
   now?: string;
-  pagination?: { has_more?: boolean };
+  pagination?: { has_more?: boolean; page_limit_reached?: boolean };
   scan?: {
     earlier_pages_excluded?: boolean;
     incomplete?: boolean;
@@ -138,6 +138,7 @@ export function renderTitle(titleEl: HTMLElement | null, shown: number, paginati
   const scope = [
     scan?.earlier_pages_excluded && 'earlier pages skipped',
     pagination?.has_more && 'more pages available',
+    pagination?.page_limit_reached && 'page limit reached',
     scan?.incomplete && 'incomplete results',
     scan?.display_cap_applied && 'display limit reached',
   ].filter(Boolean).join(', ');

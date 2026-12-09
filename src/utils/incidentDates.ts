@@ -50,8 +50,9 @@ export function planIncidentDates(input: DateFilters, now = new Date()) {
 }
 
 /** The exact cutoff is local because SWSD's coarse lower bound may skip same-day rows. */
-export function passesUpdatedCutoff(updatedAt: string | undefined, cutoff?: IncidentTimestamp): boolean {
+export function passesUpdatedCutoff(updatedAt: unknown, cutoff?: IncidentTimestamp): boolean | undefined {
   if (!cutoff) return true;
+  if (typeof updatedAt !== 'string' || !updatedAt.includes('T')) return undefined;
   const updated = parseIncidentTimestamp(updatedAt);
-  return updated !== undefined && compareIncidentTimestamps(updated, cutoff) >= 0;
+  return updated && compareIncidentTimestamps(updated, cutoff) >= 0;
 }

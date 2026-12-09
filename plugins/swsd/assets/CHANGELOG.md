@@ -7,8 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-12-08
+
 ### Added
 
+- Release testing: this release was checked against a live SolarWinds
+  Service Desk tenant. A read suite covered the list, search, queue, SLA,
+  stats and lookup tools, and a real write pass exercised the create, update,
+  link and delete tools on clearly labeled test records. Each change was read
+  back. Test records were deleted afterwards, except test groups, which SWSD
+  keeps as disabled records. Creating users, updating printers, and group
+  assignment or membership changes were not run live.
+- Attachments: use `swsd_delete_attachment` in the Operations profile to
+  preview a file and its parent record. The tool checks that the file still
+  belongs to that parent when you confirm the attachment.
+- Attachments: the incident deletion preview shows which files are attached.
+  SWSD normally keeps those files after deleting the incident. To remove them,
+  include `delete_attachments: true` and confirm the exact set from the
+  preview. If the set changes, the tool asks for a fresh confirmation. If any
+  file removal fails, the tool reports the individual results and keeps the
+  incident.
+- Tasks: pass `include_completed_at: true` on task lists to show a completion
+  time when SWSD supplies a verifiable timestamp. On `swsd_list_tasks`, use
+  `result_format: "parent_link"` to include the link to the parent incident,
+  problem, change, or release when SWSD supplies it.
+- Groups: use `result_format: "identity"` on group lists and details to tell
+  teams from personal groups when SWSD supplies that information. Personal
+  groups show the separate user and assignment group identities when available.
+- Ticket stats: use `result_format: "coverage"` to see how many pages and rows
+  each date query scanned, why each scan stopped, and the breakdowns observed.
+  Exact totals are shown where the tool can verify them. A null total means
+  the evidence was insufficient.
 - Install a Windows launcher for **SWSD Setup** in the per-user Programs <!-- swsd-setup -->
   folder. It opens without a PowerShell console and restores the existing
   window when you select the Start shortcut again.
@@ -20,6 +49,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Ticket stats: scope both date queries to an assignment queue, using either
+  its identifier or a unique team name. The two queries now share a default
+  budget of ten pages with 100 tickets requested per page. The previous budget
+  was five pages with 25 requested per page.
+- Ticket stats: successful default responses retain the 3.6.0
+  integer totals, top-level breakdowns, median, and scan fields. A
+  complete ticket scan can still report results when resolution or SLA details
+  are sparse, with notes explaining which counts are qualified. If the ticket
+  scan is incomplete, the default call asks you to use the coverage format or
+  narrow the date range.
+- Problems: create, update, and list filters accept problem states as displayed
+  in SWSD, such as "On Hold" and "Known Issue", as well as the API spellings.
+- Comments: attempts to add a private comment on a problem, change, or release
+  stop before posting because SWSD can store those comments publicly. Incident
+  comments still support private visibility. Both tools reject privacy aliases
+  such as `private_comment` and `comment_visibility` before posting or
+  previewing a comment. Use the boolean `is_private` field.
+- Required fields: the tools now ask for a serial number when creating
+  hardware, a manufacturer when creating a contract, a vendor and buyer email
+  when creating a purchase order, and a vendor type when creating a vendor.
+  The tools check these SWSD requirements before sending a create request.
+  These fields remain optional in the published input schemas.
+- Groups: deleting a group now reports that it was disabled after checking its
+  saved state. SWSD retains the group's configuration item. A repeat confirmed
+  delete reports the existing disabled state without submitting another delete.
+- Prompts: morning triage and SLA review use a verified assignment team when
+  scoped to a team name. They ask the assistant to distinguish the counts shown
+  from the records scanned and call out incomplete results or display limits.
+- Windows app: the plugin and companion source are at 3.4.5 with a matching
+  launcher path and bundled release notes. The bundled runtime is the published
+  3.6.0 package, and the Windows tool catalog describes that runtime.
 - Refresh the Windows plugin and companion to 3.4.6 with the published
   3.6.0 runtime. Install and repair validate the client before activating
   it. Repair also keeps a working server newer than the bundled version.
@@ -35,6 +95,151 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Contract status: creating a contract could silently leave it in Draft, and
+  updating its status could be rejected. Both tools now send the status in the
+  format SWSD accepts, read it back, and report when the saved status differs.
+  If only the write response shows a mismatch, the tool identifies that
+  response and reports the saved status as unverified.
+- Contract items: adding a line item could report a parse error after SWSD had
+  saved it. The tool compares the full item list before and after adding the
+  item. An existing item ID cannot prove an addition, and a recent timestamp
+  alone cannot prove an addition when the first read is unavailable.
+  If verification is inconclusive, check the contract before trying again.
+  To remove an item without an identifier, edit or delete the contract in SWSD.
+- Directory paging: user lookups by email now follow pages when SWSD's links
+  name a different path for the same user directory. This restores affected
+  assignee lookups for incidents, queues, SLA risk, and tasks.
+- Personal groups: listing your assigned incidents works when SWSD describes
+  your personal group with a user record. The tools use the separate personal
+  assignment group identity to find the work assigned to you.
+- Categories: search and browsing work when SWSD sends the entire category list
+  on every page. The tools page through it without repeating entries and keep
+  parent categories distinct from subcategories.
+- Directory search: name searches for users, groups, roles, and categories
+  can scan up to 10,000 rows and make up to 101 requests. They report exact
+  match counts only after the scan is complete. Group browsing works past page
+  100 when SWSD supplies consistent paging. Short unpaged role lists no longer
+  fail because the same rows were counted twice.
+- User search: type name words in any order, with optional commas or accents.
+  Exact name matches appear first, and email search still works. Group and
+  role searches also rank exact name matches first and still match substrings.
+- Users: if SWSD rejects a new user's email under its Allowed Domains rule,
+  the error explains the rule and says no user was created.
+- Problems: state filters that returned empty results despite matching records
+  now check each page of problems directly. The tools also check priority and
+  user filters, fill in missing data from the verified problem record, and
+  continue when a page has no matches. Problem-number lookups scan candidates
+  for the exact display number.
+- Problems: creating or updating a problem with a state now verifies what
+  SWSD saved. Updating to "On Hold" or "Known Issue" sends the API spelling
+  SWSD accepts.
+- Catalog and knowledge: catalog item and solution filters now check the
+  fetched records. A page with no matches can still have a next page. Candidate
+  counts describe what SWSD returned, and the exact match count is shown only
+  when it can be established.
+- Custom fields: the tool checks that records seen during its initial paging
+  checks are still present when it reads with a larger page size. It recognizes
+  a repeated unpaged list and reports when it cannot verify a complete list.
+- Ticket stats: the created and updated queries now both honor the assignment
+  team filter. Tickets found in both queries count once. When equally recent
+  copies agree or only one supplies a readable field, the tool uses that
+  information. Contradictory or unreadable evidence qualifies the breakdowns.
+- Ticket stats: unreadable or conflicting category labels appear under Unknown
+  while the verified ticket total is kept. An incomplete assignee breakdown is
+  labeled separately from the ticket and unassigned counts.
+- SLA risk and queues: deadlines and violations are checked together before a
+  breach is counted. The tools recognize violations identified only by SLA
+  type and say when risks could not be verified. Ticket stats keep verified
+  creation times for calculating resolution duration. Queue and SLA results
+  describe the tickets shown and flag incomplete scanning.
+- Tasks: cross-ticket task lists fall back to the older collection when SWSD
+  returns HTTP 404 for the newer one. The fix for incident task pagination
+  uses SWSD's paging information unless SWSD reports zero pages and zero
+  records alongside task rows. In that case paging uses the returned rows.
+- Task updates: when SWSD answers `swsd_update_task` or
+  `swsd_update_task_state` with a bare "ok", the tools read the task back.
+  Marking a task complete uses the completion flag SWSD accepts and checks
+  saved completion evidence. Lists can recognize older completed tasks from a
+  recorded completion time.
+- Task deletion: task previews and deletion checks use the task detail or the
+  parent's task list, within its scan limit, when needed.
+- Record tasks: creating a task on a problem, change, or release verifies the
+  requested name and assignee against the write response or the parent's task
+  list. A mismatch includes the created task's ID. When the list omits a field,
+  a mismatch observed in the write response is still reported.
+- Task due times: create and update check the saved value in the parent task
+  list. The observed 12-hour shift succeeds with a warning. Other unexplained
+  differences return the saved deadline as unverified without claiming a
+  change. If the saved value is unavailable, any due time shown from the write
+  response is marked unverified. Use a date-only value to set the calendar day.
+- Time tracking: updates that returned a parse error after SWSD saved them now
+  read the time entry back and check the stored values. Lists also accept
+  entries wrapped in a time-track object.
+- Vendors: creating or changing a vendor sends the vendor type in the format
+  SWSD accepts and checks the saved type. Validation messages explain which
+  type to supply when SWSD rejects it.
+- Write dates: saving a timestamp could report an error when SWSD dropped or
+  rounded milliseconds. These writes now succeed with a warning when SWSD
+  only changes precision or the time zone offset. Date-only inputs still use
+  the calendar day in SWSD's saved time zone.
+- Comment privacy: when a new comment can be identified, the tools read its
+  saved visibility and report if it differs or cannot be verified. The message
+  identifies the comment so you can check it in SWSD.
+- Write results: affected tools recognize empty and short acknowledgements.
+  Where the record can be identified, supported updates read back the saved
+  result when needed and verify every field they report as changed. If a
+  confirming read is unavailable, the tool can report the acknowledgement
+  with a warning to check SWSD before trying again.
+- Write mismatches: an error after a record was saved could omit its ID. The
+  error now identifies the record, including its number when available, so
+  you can inspect the result before retrying. It identifies whether the
+  mismatch was observed in the write response or the saved record.
+- Attachments and memberships: when SWSD acknowledges a file upload or a group
+  membership addition without returning the record, the tools report that
+  acknowledgement and ask you to check the result before trying again.
+- Write results: solution and catalog service request tools accept wrapped
+  responses as well as bare records. Affected tools accept numeric record
+  references supplied as strings. Incident edits also check the stored CC
+  recipients without treating case or ordering changes as a different list.
+- Hardware: when you set an IP address, the tool also checks the value under
+  SWSD's alternate IP field in the saved record.
+- Group writes: a confirming read that fails after SWSD accepts an identifiable
+  group write reports the group identifier and tells you how to verify the
+  team before trying the write again.
+- Group details: conflicting or repeated membership records are flagged
+  instead of being shown as verified members.
+- Delete safety: affected tools bind confirmation to the record shown in the
+  preview and check whether a deletion receipt refers to the expected record.
+  Assignment group updates and deletes verify that the selected record is a
+  team. Site, department, category, and configuration item deletes recognize
+  the different ways SWSD confirms removal. If a configuration item returns
+  HTTP 401 with the Unauthorized message after a successful delete, the first
+  list page must omit the target and have consistent pagination. A detail read
+  must return the expected ID for another item from that page. If either check
+  fails, the tool reports the deletion as unverified.
+- Paging: lists handle short or oversized pages, empty tails, empty collections
+  that report zero pages, and page links with parameters in any order.
+  Conflicting counts, overlaps, and duplicate records are flagged instead of
+  being included in totals.
+- Directory paging: short unpaged directories stay complete, setup lists
+  honor paging links, and deep pages with consistent paging usually need only
+  one request. Caller page boundaries stay aligned through changes in upstream
+  page size, and continuations that provide only a count are checked for
+  consistency.
+- Incident search: visible HTML in descriptions can match, while text hidden
+  by an inline `display: none` is skipped. Missing titles, descriptions,
+  and update times can be checked against the verified record detail. The
+  exact match count stays unknown when the detail cannot establish a match.
+- Incident filters: queue, assignee, and label filters are checked again when
+  detail is fetched for an incident. Affected tools reject unsupported scope
+  filters and recognizable assignment typos before doing a broader search.
+  Use `assignee_email` on tools that support filtering by person.
+- Display numbers: a record with an unreadable display number can still be
+  opened by its internal record identifier.
+- Widgets: incident lists show partial-page warnings carried with the results.
+  Ticket stats tiles label lower bounds and counts based on recorded
+  resolutions. Counts from saved partial 3.6.0 scans appear as observations,
+  and narrow tiles can display the full Unknown label.
 - Opening **SWSD Setup** from Start could flash a PowerShell window and <!-- swsd-setup -->
   close because its shortcut pointed to a version-specific script that
   had been removed. The launcher can use the active client, the newest
@@ -1234,7 +1439,8 @@ Detailed history available via `git log`.
 * **2026-05-03**: `0.1.0`: initial dual-transport foundation +
   incident reads (4 tools)
 
-[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.6.0...HEAD
+[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.7.0...HEAD
+[3.7.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.1...v3.6.0
 [3.5.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.4.1...v3.5.0

@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.mikimatsub/swsd",
   "description": "MCP server for SolarWinds Service Desk tickets, catalog, knowledge, ITSM operations, and workflows.",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "websiteUrl": "https://mcp-swsd.pages.dev",
   "repository": {
     "url": "https://github.com/mikimatsub/swsd-mcp",
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "swsd-mcp",
-      "version": "3.6.0",
+      "version": "3.7.0",
       "transport": {
         "type": "stdio"
       },
@@ -33,7 +33,7 @@
         },
         {
           "name": "SWSD_PROFILE",
-          "description": "Tool registration profile: 'triage' (23 read-heavy tools), 'agent' (54 default), 'knowledge' (17 KB-author), 'operations' (148 every tool), 'custom' (explicit SWSD_TOOLS and/or SWSD_PROFILE_FILE selection).",
+          "description": "Tool registration profile: 'triage' (23 read-heavy tools), 'agent' (54 default), 'knowledge' (17 KB-author), 'operations' (149 every tool), 'custom' (explicit SWSD_TOOLS and/or SWSD_PROFILE_FILE selection).",
           "isRequired": false,
           "format": "string",
           "default": "agent",

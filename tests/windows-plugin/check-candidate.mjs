@@ -34,6 +34,8 @@ const npm = (args, capture = false, cwd = root) => run(process.execPath, [npmCli
 const ps = (file, args = [], capture = false) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-File', file, ...args], capture);
 try {
   assert.equal(process.platform, 'win32', 'Windows plugin checks require Windows');
+  npm(['ci', '--ignore-scripts', '--strict-peer-deps', '--no-fund'], false, runtime);
+  run(process.execPath, ['tests/windows-plugin/check-tool-catalog.mjs', join(runtime, 'node_modules/swsd-mcp/dist')]);
   const [packed] = JSON.parse(npm(['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], true));
   const lock = JSON.parse(original.toString('utf8'));
   assert.match(packed.integrity, /^sha512-/);
@@ -54,8 +56,8 @@ try {
   writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
   npm(['ci', '--ignore-scripts', '--strict-peer-deps', '--no-fund'], false, runtime);
   npm(['audit', '--audit-level=low'], false, runtime);
-  run(process.execPath, ['tests/windows-plugin/check-tool-catalog.mjs', join(runtime, 'node_modules/swsd-mcp/dist')]);
-  for (const file of ['check-install', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics']) {
+  run(process.execPath, ['tests/windows-plugin/check-tool-catalog.mjs', join(runtime, 'node_modules/swsd-mcp/dist'), '--candidate']);
+  for (const file of ['check-install', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics', 'check-dpi']) {
     ps(`tests/windows-plugin/${file}.ps1`);
   }
   if (!headless) {

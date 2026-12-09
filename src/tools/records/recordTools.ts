@@ -9,14 +9,15 @@ import {
   UpdateReleaseInput,
 } from '../../schemas/record.js';
 import { GetAssetInput, ListAssetsInput, ListHardwareAssetsInput } from '../../schemas/asset.js';
-import { EmailInput, MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS } from '../../schemas/limits.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
+import { EmailInput, IsoDateOrDateTimeInput, MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS } from '../../schemas/limits.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { unwrapRecord } from '../../swsd/recordShape.js';
-import { requireListArray } from '../../swsd/list-helper.js';
+import { record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
+import { fetchAndMap } from '../../swsd/list-helper.js';
 import {
   buildLifecycleWritePayload,
   toGenericRecordDetail,
@@ -24,6 +25,7 @@ import {
   type LifecycleWriteFields,
 } from '../../swsd/mappers/record.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifiedWriteResult, verifyWrite, writeDateFields } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const PersonOutput = z
@@ -77,6 +79,7 @@ interface RecordConfig {
     update?: z.ZodType<{ id: number } & Record<string, unknown>>;
     delete?: boolean;
     required?: string;
+    requiredBeforePost?: readonly string[];
   };
 }
 
@@ -102,7 +105,7 @@ const CreateHardwareAssetInput = z.object({
   user_email: EmailInput.optional(),
   technical_contact_email: EmailInput.optional(),
   ip_address: RecordLabelInput.optional(),
-  serial_number: RecordLabelInput.optional().describe('Hardware serial number, sent as bio.ssn.'),
+  serial_number: RecordLabelInput.trim().min(1).optional().describe('SWSD requires a hardware serial number on create. Sent as bio.ssn.'),
 });
 const CreateMobileDeviceInput = z.object({
   ...AssetFields,
@@ -139,6 +142,7 @@ const UpdatePrinterInput = z.object({
 
 const RecordTextInput = z.string().max(MAX_LONG_TEXT_CHARS);
 const RecordDateInput = z.iso.date().max(MAX_LABEL_CHARS);
+const ContractDateInput = z.union([RecordDateInput, IsoDateOrDateTimeInput.options[1]]);
 const CurrencyInput = z.string().max(MAX_LABEL_CHARS).regex(/^[A-Z]{3}$/, 'Use a three-letter uppercase currency code.');
 const ProcurementLocationFields = {
   site_name: RecordLabelInput.optional(),
@@ -154,18 +158,18 @@ const CreateContractInput = z.object({
   name: RecordLabelInput,
   type: RecordLabelInput.optional(),
   status_name: RecordLabelInput.optional(),
-  manufacturer_name: RecordLabelInput.optional(),
-  start_date: RecordDateInput.optional(),
-  end_date: RecordDateInput.optional(),
+  manufacturer_name: RecordLabelInput.trim().min(1).optional().describe('SWSD requires the manufacturer name on create.'),
+  start_date: ContractDateInput.optional(),
+  end_date: ContractDateInput.optional(),
   ...ProcurementLocationFields,
   note: RecordTextInput.optional(),
 });
 const CreatePurchaseOrderInput = z.object({
   name: RecordLabelInput,
   state: RecordLabelInput.optional(),
-  vendor_name: RecordLabelInput.optional(),
+  vendor_name: RecordLabelInput.trim().min(1).optional().describe('SWSD requires the name of an existing vendor on create.'),
   requester_email: EmailInput.optional(),
-  buyer_email: EmailInput.optional(),
+  buyer_email: EmailInput.optional().describe('SWSD requires the buyer email address on create.'),
   order_date: RecordDateInput.optional(),
   due_date: RecordDateInput.optional(),
   currency: CurrencyInput.optional(),
@@ -175,7 +179,7 @@ const CreatePurchaseOrderInput = z.object({
 });
 const CreateVendorInput = z.object({
   name: RecordLabelInput,
-  vendor_type: RecordLabelInput.optional(),
+  vendor_type: RecordLabelInput.trim().min(1).optional().describe('SWSD requires an existing vendor type name on create.'),
   url: z.url({ protocol: /^https?$/ }).max(MAX_LABEL_CHARS).optional(),
   contact_name: RecordLabelInput.optional(),
   contact_email: EmailInput.optional(),
@@ -253,7 +257,8 @@ const READ_CONFIGS = {
       create: CreateHardwareAssetInput,
       update: CreateHardwareAssetInput.partial().extend({ id: RecordIdInput }),
       delete: true,
-      required: 'name',
+      required: 'name and serial_number',
+      requiredBeforePost: ['serial_number'],
     },
   },
   mobileDevices: {
@@ -353,7 +358,8 @@ const READ_CONFIGS = {
       create: CreateContractInput,
       update: CreateContractInput.partial().extend({ id: RecordIdInput }),
       delete: true,
-      required: 'name',
+      required: 'name and manufacturer_name',
+      requiredBeforePost: ['manufacturer_name'],
     },
   },
   purchaseOrders: {
@@ -371,7 +377,8 @@ const READ_CONFIGS = {
       create: CreatePurchaseOrderInput,
       update: CreatePurchaseOrderInput.partial().extend({ id: RecordIdInput }),
       delete: true,
-      required: 'name',
+      required: 'name, vendor_name, and buyer_email',
+      requiredBeforePost: ['vendor_name', 'buyer_email'],
     },
   },
   vendors: {
@@ -389,7 +396,8 @@ const READ_CONFIGS = {
       create: CreateVendorInput,
       update: CreateVendorInput.partial().extend({ id: RecordIdInput }),
       delete: true,
-      required: 'name',
+      required: 'name and vendor_type',
+      requiredBeforePost: ['vendor_type'],
     },
   },
   changeCatalogs: {
@@ -455,6 +463,7 @@ function layoutParams(
 }
 
 function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig): void {
+  const scopeFilters = ['state', 'states', 'state_is_not'];
   server.registerTool(
     cfg.toolList,
     {
@@ -463,7 +472,8 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
         (cfg.toolGet ? `; call ${cfg.toolGet} for full detail.` : '.') +
         (cfg.hardwareSearch ? ' Search whole words across hardware fields with query. Use a trailing * for a prefix.' :
           ' Only documented pagination/layout parameters are exposed for this endpoint.'),
-      inputSchema: cfg.hardwareSearch ? ListHardwareAssetsInput : cfg.supportsLayout ? ListRecordsInput : ListAssetsInput,
+      inputSchema: cfg.hardwareSearch ? validateListFilters(ListHardwareAssetsInput, scopeFilters)
+        : validateListFilters(cfg.supportsLayout ? ListRecordsInput : ListAssetsInput, scopeFilters),
       outputSchema: z.object({
         [cfg.summaryKey]: z.array(GenericSummaryOutput),
         pagination: PaginationOutput,
@@ -479,14 +489,12 @@ function registerListTool(server: McpServer, ctx: ToolContext, cfg: RecordConfig
           ...layoutParams(input.detail_level, cfg.supportsLayout),
           ...(query ? { query } : {}),
         };
-        const { body, pagination } = await ctx.client.get<unknown>(
+        const { items: records, pagination } = await fetchAndMap(
+          ctx.client,
           pathJson(cfg.collectionPath),
+          row => toGenericRecordSummary(readRecord(row, cfg.readRoot)),
           params,
         );
-        const rows = requireListArray(body);
-        const records = rows
-          .map((row) => toGenericRecordSummary(readRecord(row, cfg.readRoot)))
-          .filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { [cfg.summaryKey]: records, pagination },
           `Returned ${String(records.length)} ${cfg.labelPlural} (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,
@@ -564,11 +572,22 @@ function registerCreateTool(
           action: `create ${cfg.labelSingular}`,
         });
         if (gated) return gated;
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const record = toGenericRecordDetail(body);
-        if (!record) return toolError(`Could not parse created-${cfg.root} response from SWSD.`);
+        const response = await ctx.client.post(path, payload);
+        let record = await mutationRecord(response, cfg.root, toGenericRecordDetail);
+        if (!record) return unresolvedWrite(response, `created-${cfg.root}`, `${cfg.labelSingular} creation accepted`);
+        const requested = writeDateFields(payload[cfg.root]!);
+        let evidence;
+        if (Object.keys(requested).length) {
+          const { id } = record;
+          evidence = await verifyWrite(response, cfg.root, id, requested,
+            () => readWriteDetail(ctx.client, pathJson(`${cfg.collectionPath}/${id}`)));
+          const unverified = unverifiedWrite(response, cfg.labelSingular, { id }, evidence, 'creation',
+            { id, number: wireId(record.number) });
+          if (unverified) return unverified;
+          record = toGenericRecordDetail(evidence!.raw)!;
+        }
         const name = typeof record.name === 'string' ? `: ${record.name}` : '';
-        return structuredResult({ [cfg.root]: record }, `Created ${cfg.labelSingular} ${String(record.id)}${name}`);
+        return verifiedWriteResult({ [cfg.root]: record }, `Created ${cfg.labelSingular} ${String(record.id)}${name}`, evidence);
       } catch (err) {
         return mapSwsdError(err);
       }
@@ -604,11 +623,14 @@ function registerUpdateTool(
           action: `update ${cfg.labelSingular} ${String(id)}`,
         });
         if (gated) return gated;
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const record = toGenericRecordDetail(body);
-        if (!record) return toolError(`Could not parse updated-${cfg.root} response from SWSD.`);
-        const name = typeof record.name === 'string' ? `: ${record.name}` : '';
-        return structuredResult({ [cfg.root]: record }, `Updated ${cfg.labelSingular} ${String(record.id)}${name}`);
+        const response = await ctx.client.put(path, payload);
+        const verify = await verifyWrite(response, cfg.root, id, payload[cfg.root]!,
+          () => readWriteDetail(ctx.client, path));
+        const unverified = unverifiedWrite(response, cfg.labelSingular, { id }, verify);
+        if (unverified) return unverified;
+        const detail = toGenericRecordDetail(verify!.raw)!;
+        const name = typeof detail.name === 'string' ? `: ${detail.name}` : '';
+        return verifiedWriteResult({ [cfg.root]: detail }, `Updated ${cfg.labelSingular} ${String(detail.id)}${name}`, verify);
       } catch (err) {
         return mapSwsdError(err);
       }
@@ -620,12 +642,16 @@ function recordWriteFields(root: string, input: Record<string, unknown>): Record
   const fields: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
     if (key === 'id' || value === undefined) continue;
-    if (['status_name', 'site_name', 'department_name', 'asset_type_name', 'vendor_name', 'category_name'].includes(key)) {
+    if (root === 'contract' && key === 'status_name') {
+      fields.status = value;
+    } else if (['status_name', 'site_name', 'department_name', 'asset_type_name', 'vendor_name', 'category_name'].includes(key)) {
       fields[key.slice(0, -5)] = { name: value };
     } else if (['owner_email', 'user_email', 'technical_contact_email', 'requester_email', 'buyer_email'].includes(key)) {
       fields[key.slice(0, -6)] = { email: value };
     } else if (root === 'hardware' && key === 'serial_number') {
       fields.bio = { ssn: value };
+    } else if (root === 'vendor' && key === 'vendor_type') {
+      fields.vendor_type = { name: value };
     } else {
       fields[key] = value;
     }
@@ -657,6 +683,12 @@ function registerRecordWrite(
     },
     async (input: Record<string, unknown>) => {
       try {
+        if (!update && write.requiredBeforePost) {
+          const missing = write.requiredBeforePost.filter(field => input[field] === undefined);
+          if (missing.length) {
+            return toolError(`SWSD requires ${missing.join(' and ')} to create a ${cfg.labelSingular}. No POST request was sent.`);
+          }
+        }
         const fields = recordWriteFields(write.root, input);
         const changed = Object.keys(fields);
         if (update && changed.length === 0) {
@@ -671,25 +703,62 @@ function registerRecordWrite(
           action: `${action} ${cfg.labelSingular}${update ? ` ${String(input.id)}` : ''}`,
         });
         if (gated) return gated;
-        const { body } = update
-          ? await ctx.client.put<unknown>(path, payload)
-          : await ctx.client.post<unknown>(path, payload);
-        const raw = body && typeof body === 'object' && write.root in body
-          ? (body as Record<string, unknown>)[write.root]
-          : body;
-        const record = toGenericRecordDetail(raw);
-        if (!record) {
-          return toolError(`Could not parse ${update ? 'updated' : 'created'}-${write.root} response from SWSD.`);
+        const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
+        const id = update ? wireId(input.id) : undefined;
+        const requested = update ? { ...fields } : writeDateFields(fields);
+        const verifyContractStatus = write.root === 'contract' && fields.status !== undefined;
+        if (verifyContractStatus) requested.status = fields.status;
+        if (write.root === 'vendor' && fields.vendor_type !== undefined) requested.vendor_type = fields.vendor_type;
+        if (write.root === 'hardware' && fields.ip_address !== undefined) requested.ip_address = fields.ip_address;
+        const receipt = unwrapRecord(response.body, write.root);
+        const returnedId = wireId(receipt?.id);
+        const recordId = id ?? returnedId;
+        const canVerify = returnedId === recordId || isWriteAcknowledgement(response) ||
+          (verifyContractStatus && update && returnedId === undefined);
+        let detail;
+        let evidence;
+        if (recordId !== undefined && Object.keys(requested).length && canVerify) {
+          evidence = await verifyWrite(response, write.root, recordId,
+            requested, () => readWriteDetail(ctx.client, pathJson(`${cfg.collectionPath}/${recordId}`)), {
+              readBack: verifyContractStatus,
+              stored: (row, key) => {
+                if (key === 'ip_address') return row.ip ?? row.ip_address;
+                if (key === 'vendor_type') return record(row.vendor_type) ?? (row.vendor_type === null ? null : undefined);
+                return row[key];
+              },
+            });
+          const unverified = unverifiedWrite(response, cfg.labelSingular, { id: recordId }, evidence, update ? 'update' : 'creation',
+            { id: recordId, number: wireId(receipt?.number) });
+          if (unverified) return unverified;
+          detail = toGenericRecordDetail(evidence!.raw);
+        } else {
+          detail = await mutationRecord(response, write.root, toGenericRecordDetail,
+            id === undefined ? undefined : { client: ctx.client, path, id });
         }
-        const name = typeof record.name === 'string' ? `: ${record.name}` : '';
-        return structuredResult(
-          { [detailKey]: record, ...(update ? { changed_fields: changed } : {}) },
+        if (!detail) {
+          return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${write.root}`,
+            `${cfg.labelSingular} ${update ? 'update' : 'creation'} accepted`,
+            update ? { id } : {});
+        }
+        const name = typeof detail.name === 'string' ? `: ${detail.name}` : '';
+        return verifiedWriteResult(
+          { [detailKey]: detail, ...(update ? { changed_fields: changed } : {}) },
           update
-            ? `Updated ${cfg.labelSingular} ${String(record.id)} (${changed.join(', ')}).`
-            : `Created ${cfg.labelSingular} ${String(record.id)}${name}`,
+            ? `Updated ${cfg.labelSingular} ${String(detail.id)} (${changed.join(', ')}).`
+            : `Created ${cfg.labelSingular} ${String(detail.id)}${name}`,
+          evidence,
         );
       } catch (err) {
-        return mapSwsdError(err);
+        return mapSwsdError(err, validation => {
+          if (write.root === 'vendor' && /reseller_type_id|please select vendor type/i.test(validation)) {
+            return 'Set vendor_type to an existing SWSD vendor type name, such as Vendor if available on this tenant.';
+          }
+          if (write.root === 'contract' && /manufacturer_name/i.test(validation)) return 'Supply manufacturer_name for the contract.';
+          if (write.root === 'purchase_order' && /please specify (?:vendor|buyer)/i.test(validation)) {
+            return 'Supply vendor_name and buyer_email for an existing SWSD vendor and buyer.';
+          }
+          if (write.root === 'hardware' && /serial number cannot be blank/i.test(validation)) return 'Supply serial_number for the hardware asset.';
+        });
       }
     },
   );
@@ -702,6 +771,7 @@ function registerRecordDelete(server: McpServer, ctx: ToolContext, cfg: RecordCo
     toolName: cfg.toolGet.replace('swsd_get_', 'swsd_delete_'),
     collectionPath: cfg.collectionPath,
     envelopeKey: cfg.write.root,
+    verifyAfter: cfg.write.root === 'configuration_item' ? 'configuration-item' : undefined,
   });
 }
 

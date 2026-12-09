@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { ChangeCalendarInput, ChangeCalendarOutput, type CalendarItem } from '../../schemas/changeCalendar.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
@@ -25,7 +26,7 @@ export function registerChangeCalendar(server: McpServer, ctx: ToolContext): voi
       'At most 200 conflict details are returned; conflict_count counts all pairs and conflicts_truncated flags omitted details. ' +
       'scan reports pages_fetched per kind, rows_scanned, unscheduled and truncated; when truncated is true, ' +
       'unscanned records may contain more matches or conflicts. No server-side search or date ordering is assumed.',
-    inputSchema: ChangeCalendarInput,
+    inputSchema: validateListFilters(ChangeCalendarInput),
     outputSchema: ChangeCalendarOutput,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     _meta: { ui: { resourceUri: UI_RESOURCE_URI } },

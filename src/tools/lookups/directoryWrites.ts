@@ -19,7 +19,7 @@ import {
 } from '../../schemas/lookup.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
-import { mapSwsdError } from '../../swsd/errors.js';
+import { mapSwsdError, SwsdHttpError } from '../../swsd/errors.js';
 import {
   toCategorySummary,
   toDepartmentSummary,
@@ -30,6 +30,8 @@ import {
 } from '../../swsd/mappers/lookup.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite, writeVerificationError } from '../shared/writeResult.js';
+import { groupRecord, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 
 interface DirectoryConfig {
   kind: string;
@@ -106,12 +108,71 @@ function registerDirectoryWrite(
           action: `${action} ${cfg.kind}${update ? ` ${String(input.id)}` : ''}`,
         });
         if (gated) return gated;
-        const { body } = update
-          ? await ctx.client.put<unknown>(path, payload)
-          : await ctx.client.post<unknown>(path, payload);
-        const record = cfg.map(unwrap(body, cfg.kind));
+        if (update && cfg.kind === 'group') {
+          const { body } = await ctx.client.get(path, undefined, undefined, { detail: true });
+          const team = groupRecord(body);
+          if (team?.isUser !== false || team.id !== input.id) {
+            return toolError('Could not verify the requested SWSD team. No PUT request was sent.');
+          }
+        }
+        const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
+        const targetId = update ? wireId(input.id) : undefined;
+        const target = targetId === undefined ? undefined : { client: ctx.client, path, id: targetId };
+        const { body } = response;
+        let resultBody = body;
+        let readBackGroup = false;
+        if (cfg.kind === 'group') {
+          let group = groupRecord(body);
+          const verificationError = (reason: string, id = targetId ?? group?.id) => id === undefined
+            ? toolError(`SWSD acknowledged the group creation. ${reason}`, 'Find the group in the directory before repeating the write.')
+            : writeVerificationError(response.status, 'group', update ? 'update' : 'creation',
+              { id, number: group?.id === id ? wireId(group?.raw.number) : undefined }, reason, { group_id: id },
+              `Retry verification only with swsd_get_group {"id":${id},"result_format":"identity"}. Verify that group.id is ${id} and group.is_user is false.`);
+          if (!group) {
+            if (!isWriteAcknowledgement(response)) return verificationError('The write response did not verify the team identity.');
+            const team = await mutationRecord(response, 'group', raw => {
+              const verified = groupRecord(raw);
+              return verified?.isUser === false ? verified : null;
+            }, target);
+            if (!team) return unresolvedWrite(response, update ? 'updated-group' : 'created-group',
+              `Group ${action} accepted`, update ? { group_id: input.id } : {});
+            group = team;
+            resultBody = team.raw;
+            readBackGroup = true;
+          }
+          if (group && group.isUser === undefined && (!update || group.id === input.id)) {
+            try {
+              const detail = await ctx.client.get(`/groups/${group.id}.json`, undefined, undefined, { detail: true });
+              const verified = groupRecord(detail.body);
+              if (verified?.id !== group.id || verified.isUser !== false) {
+                return verificationError('The detail response did not verify the team identity.');
+              }
+              resultBody = detail.body;
+              readBackGroup = true;
+            } catch (err) {
+              const status = err instanceof SwsdHttpError ? ` (HTTP ${err.status})` : '';
+              return verificationError(`The verification read failed${status}.`);
+            }
+          }
+          if (groupRecord(resultBody)?.isUser !== false || (update && group?.id !== input.id)) {
+            return verificationError('The write response did not verify the team identity.');
+          }
+        }
+        if (targetId !== undefined) {
+          if (wireId(unwrapRecord(resultBody, cfg.kind)?.id) !== targetId && !isWriteAcknowledgement(response)) {
+            return unresolvedWrite(response, `updated-${cfg.kind}`, `${cfg.kind} update accepted`);
+          }
+          const evidence = await verifyWrite(response, cfg.kind, targetId, fields, async () => {
+            const detail = readBackGroup ? resultBody : await readWriteDetail(ctx.client, path);
+            return cfg.kind !== 'group' || groupRecord(detail)?.isUser === false ? detail : undefined;
+          }, { readBack: readBackGroup });
+          const unverified = unverifiedWrite(response, cfg.kind, { id: targetId }, evidence);
+          if (unverified) return unverified;
+          resultBody = evidence!.raw;
+        }
+        const record = update || cfg.kind === 'group' ? cfg.map(resultBody) : await mutationRecord(response, cfg.kind, cfg.map);
         if (!record) {
-          return toolError(`Could not parse ${update ? 'updated' : 'created'}-${cfg.kind} response from SWSD.`);
+          return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.kind}`, `${cfg.kind} ${action} accepted`);
         }
         return structuredResult(
           { [cfg.kind]: record, ...(update ? { changed_fields: changed } : {}) },
@@ -120,7 +181,10 @@ function registerDirectoryWrite(
             : `Created ${cfg.kind} ${String(record.id)}: ${record.name}`,
         );
       } catch (err) {
-        return mapSwsdError(err);
+        return mapSwsdError(err, validation => !update && cfg.kind === 'user' &&
+          /access to the service desk is restricted|emails? from (?:the )?approved domain/i.test(validation)
+          ? 'This tenant’s Allowed Domains rule restricts user email domains. No user was created. Use an approved email domain or ask your SWSD administrator about the rule.'
+          : undefined);
       }
     },
   );
@@ -132,6 +196,12 @@ function registerDirectoryDelete(server: McpServer, ctx: ToolContext, cfg: Direc
     toolName: `swsd_delete_${cfg.kind}`,
     collectionPath: cfg.collectionPath,
     envelopeKey: cfg.kind,
+    verifyAfter: cfg.kind === 'site' || cfg.kind === 'department' ? 'null-id'
+      : cfg.kind === 'group' || cfg.kind === 'category' ? cfg.kind : true,
+    verify: cfg.kind === 'group' ? (body, id) => {
+      const group = groupRecord(body);
+      return group?.isUser === false && group.id === id;
+    } : undefined,
   });
 }
 
@@ -206,10 +276,12 @@ export function registerAddGroupMember(server: McpServer, ctx: ToolContext): voi
         });
         if (gated) return gated;
         // The membership API takes query parameters and no request body.
-        const { body } = await ctx.client.rawRequest(path, { method: 'POST', query });
-        const id = membershipId(body);
+        const response = await ctx.client.rawRequest(path, { method: 'POST', query });
+        const id = membershipId(response.body);
         if (id === null) {
-          return toolError('Could not parse created-membership id from SWSD. Verify group membership before retrying.');
+          return isWriteAcknowledgement(response)
+            ? acknowledgedWrite(response.status, 'Group membership creation accepted', { group_id: input.group_id, user_id: input.user_id })
+            : toolError('Could not parse created-membership id from SWSD. Verify group membership before retrying.');
         }
         return structuredResult(
           { membership_id: id, group_id: input.group_id, user_id: input.user_id },

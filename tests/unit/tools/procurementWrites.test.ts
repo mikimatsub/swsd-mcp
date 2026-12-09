@@ -22,7 +22,7 @@ const CASES = [
       start_date: '2026-01-01', end_date: '2027-01-01', ...LOCATION_INPUT, note: DESCRIPTION,
     },
     payload: {
-      name: NAME, type: 'Synthetic support', status: { name: 'Active' }, manufacturer_name: 'Synthetic manufacturer',
+      name: NAME, type: 'Synthetic support', status: 'Active', manufacturer_name: 'Synthetic manufacturer',
       start_date: '2026-01-01', end_date: '2027-01-01', ...LOCATION_PAYLOAD, note: DESCRIPTION,
     },
     labels: ['name', 'type', 'status_name', 'manufacturer_name', ...LOCATION_LABELS],
@@ -52,7 +52,7 @@ const CASES = [
       zip: '10001', note: DESCRIPTION,
     },
     payload: {
-      name: NAME, vendor_type: 'Synthetic supplier', url: 'https://vendor.example.com',
+      name: NAME, vendor_type: { name: 'Synthetic supplier' }, url: 'https://vendor.example.com',
       contact_name: 'Synthetic contact', contact_email: 'contact@example.com', contact_phone: '+1-202-555-0142',
       telephone: '+1-202-555-0143', address: '42 Synthetic Street', city: 'Synthetic city', state: 'NY',
       zip: '10001', note: DESCRIPTION,
@@ -150,8 +150,12 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
       const response = shape === 'flat' ? raw : { [spec.root]: raw };
       client.setPostResponse(response);
       client.setPutResponse(response);
+      client.setLookupBody(response);
       const result = await invoke(input);
-      expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: payload }]);
+      expect(client.calls).toEqual([
+        { type: update ? 'put' : 'post', path, body: payload },
+        ...(spec.stem === 'contract' ? [{ type: 'get', path: `/contracts/${ID}.json`, params: {} }] : []),
+      ]);
       expect(result.isError).toBeUndefined();
       const changed = Object.keys(spec.payload);
       expect(result.structuredContent).toEqual({
@@ -162,36 +166,49 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
 
     it('sends only provided fields and strips unsupported inputs', async () => {
       const { client, invoke } = setup(name);
-      client.setPostResponse({ id: ID });
-      client.setPutResponse({ id: ID });
       const clearedField = spec.texts[0];
-      const minimal = update ? { id: ID, [clearedField]: '' } : { name: NAME };
+      const createFields = ['name', 'manufacturer_name', 'vendor_name', 'buyer_email', 'vendor_type'];
+      const minimal = update ? { id: ID, [clearedField]: '' }
+        : Object.fromEntries(Object.entries(spec.fields).filter(([key]) => createFields.includes(key)));
+      const additional = spec.stem === 'contract' ? { manufacturer_name: spec.payload.manufacturer_name }
+        : spec.stem === 'purchase_order' ? { vendor: spec.payload.vendor, buyer: spec.payload.buyer }
+          : spec.stem === 'vendor' ? { vendor_type: spec.payload.vendor_type } : {};
+      const expected = update ? { [clearedField]: '' } : { name: NAME, ...additional };
+      const stored = { id: ID, ...(update ? { [clearedField]: '' } : additional) };
+      client.setPostResponse(stored);
+      client.setPutResponse(stored);
       const result = await invoke({ ...minimal, unknown_field: 'ignored', line_items: [{ name: 'Synthetic line' }], purchase_order_items_attributes: [{ name: 'Synthetic line' }] });
       expect(client.calls).toEqual([{
         type: update ? 'put' : 'post', path,
-        body: { [spec.root]: update ? { [clearedField]: '' } : { name: NAME } },
+        body: { [spec.root]: expected },
       }]);
       expect(result.structuredContent).toEqual({
-        [spec.stem]: { id: ID }, ...(update ? { changed_fields: [clearedField] } : {}),
+        [spec.stem]: stored, ...(update ? { changed_fields: [clearedField] } : {}),
       });
     });
 
     if (spec.stem === 'change_catalog') {
       it('sends state_id and never the read-only state label', async () => {
         const { client, invoke } = setup(name);
-        client.setPostResponse({ id: 1234567 });
-        client.setPutResponse({ id: 1234567 });
+        client.setPostResponse({ id: ID });
+        client.setPutResponse({ id: ID, ...spec.payload });
         await invoke({ ...input, state: 'Draft' });
         expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: payload }]);
       });
     }
 
     it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))(
-      'rejects an unparseable write response: $response', async ({ response }) => {
+      'handles a write response without a usable record: $response', async ({ response }) => {
         const { client, invoke } = setup(name);
         client.setPostResponse(response);
         client.setPutResponse(response);
         const result = await invoke(input);
+        if (response === null || (update && spec.stem === 'contract')) {
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ acknowledged: true });
+          expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
+          return;
+        }
         expect(result.isError).toBe(true);
         expect(JSON.stringify(result.content)).toContain('Could not parse');
         expect(result.structuredContent).toBeUndefined();
@@ -233,13 +250,14 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
     });
 
     if (spec.dates.length) {
-      it('accepts ISO calendar dates and rejects invalid dates or datetimes', () => {
+      it('validates calendar dates and accepts offset datetimes on contracts', () => {
         const { schema } = setup(name);
         for (const field of spec.dates) {
           for (const value of ['2026-01-01', '2028-02-29']) {
             expect(schema.safeParse({ ...input, [field]: value }).success, field).toBe(true);
           }
-          for (const value of ['', '2026-02-29', '2026-02-30', '2026-13-01', '01/01/2026', '2026-01-01T00:00:00Z', 'x'.repeat(MAX_LABEL_CHARS + 1), 42]) {
+          expect(schema.safeParse({ ...input, [field]: '2026-01-01T00:00:00.548Z' }).success, field).toBe(spec.stem === 'contract');
+          for (const value of ['', '2026-02-29', '2026-02-30', '2026-13-01', '01/01/2026', '2026-01-01T00:00:00', 'x'.repeat(MAX_LABEL_CHARS + 1), 42]) {
             expect(schema.safeParse({ ...input, [field]: value }).success, field).toBe(false);
           }
         }
@@ -351,16 +369,71 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
         }
       });
     } else {
-      it('requires every create identity field', () => {
+      it('keeps the published create identity fields', () => {
         const { schema } = setup(name);
+        expect(z.toJSONSchema(schema).required).toEqual(['name']);
         expect(schema.safeParse({}).success).toBe(false);
         expect(schema.safeParse({ name: NAME }).success).toBe(true);
-        for (const field of Object.keys({ name: NAME })) {
-          expect(schema.safeParse({ ...input, [field]: undefined }).success, field).toBe(false);
-        }
       });
     }
   });
+});
+
+describe.each([
+  { action: 'create', input: { name: NAME, manufacturer_name: 'Synthetic manufacturer', status_name: 'Active' } },
+  { action: 'update', input: { id: ID, status_name: 'Terminated' } },
+] as const)('contract status on $action', ({ action, input }) => {
+  const name = `swsd_${action}_contract`;
+  const path = `/contracts/${ID}.json`;
+
+  it('reports a mismatch when the write shows the requested status but the stored status differs', async () => {
+    const { client, invoke } = setup(name);
+    const receipt = { id: ID, status: input.status_name };
+    client.setPostResponse({ contract: receipt });
+    client.setPutResponse(receipt);
+    client.setLookupBody({ id: ID, status: 'Draft' });
+    const result = await invoke(input);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('stored status did not match');
+    expect(client.calls.at(-1)).toEqual({ type: 'get', path, params: {} });
+  });
+
+  it('reports an acknowledged write when the stored status cannot be read', async () => {
+    const { client, invoke } = setup(name);
+    const receipt = { id: ID, status: input.status_name };
+    client.setPostResponse(receipt);
+    client.setPutResponse(receipt);
+    client.setLookupBody({ id: ID });
+    expect((await invoke(input)).structuredContent).toMatchObject({ acknowledged: true, verified: false, id: ID });
+  });
+
+  it.each(['unavailable', 'missing status', 'different identity'])('attributes a mismatch to the receipt when read-back is %s', async readBack => {
+    const { client, invoke } = setup(name);
+    const receipt = { id: ID, status: 'Draft' };
+    client.setPostResponse(receipt);
+    client.setPutResponse(receipt);
+    client.setLookupBody(readBack === 'different identity' ? { id: ID + 1, status: 'Draft' } : { id: ID });
+    if (readBack === 'unavailable') vi.spyOn(client, 'get').mockRejectedValueOnce(new SwsdHttpError(503, 'Unavailable'));
+    const result = await invoke(input);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, verified: false, id: ID, mismatched_fields: ['status'] });
+    expect(result.structuredContent?.changed_fields).toBeUndefined();
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/receipt.*status.*stored.*unverified/i) });
+  });
+});
+
+it('verifies a saved contract status through the update target when the response has no ID', async () => {
+  const { client, invoke } = setup('swsd_update_contract');
+  client.setPutResponse({ status: 'Terminated' });
+  client.setLookupBody({ id: ID, status: 'Terminated' });
+  const path = `/contracts/${ID}.json`;
+  expect((await invoke({ id: ID, status_name: 'Terminated' })).structuredContent).toEqual({
+    contract: { id: ID, status: 'Terminated' }, changed_fields: ['status'],
+  });
+  expect(client.calls).toEqual([
+    { type: 'put', path, body: { contract: { status: 'Terminated' } } },
+    { type: 'get', path, params: {} },
+  ]);
 });
 
 describe.each(CASES)('swsd_delete_$stem', (spec) => {
@@ -460,7 +533,7 @@ describe('change catalog reads', () => {
 
   it.each(['flat', 'envelope'])('maps %s list rows to change_catalogs and sends pagination', async (shape) => {
     const { client, invoke, tool } = setup('swsd_list_change_catalogs');
-    client.setLookupBody([shape === 'flat' ? raw : { change_catalog: raw }, null, { name: 'Missing id' }]);
+    client.setLookupBody([shape === 'flat' ? raw : { change_catalog: raw }]);
     const result = await invoke({ page: 2, per_page: 10 });
     expect(client.calls).toEqual([{ type: 'get', path: '/change_catalogs.json', params: { page: 2, per_page: 10 } }]);
     expect(result.isError).toBeUndefined();
@@ -469,7 +542,7 @@ describe('change catalog reads', () => {
         id: ID, number: 7, name: NAME, state: 'Approved', priority: 'High', category: 'Synthetic category',
         site: 'Synthetic site', department: 'Synthetic department',
       }],
-      pagination: { page: 1, per_page: 25, has_more: false },
+      pagination: { page: 2, per_page: 10, has_more: false },
     });
     expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true });
   });

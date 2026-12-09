@@ -60,6 +60,7 @@ interface Payload {
   incidents: Incident[];
   pagination?: Pagination;
   applied_filters?: Record<string, unknown>;
+  scan?: { incomplete?: boolean };
 }
 
 let all: Incident[] = [];
@@ -76,6 +77,10 @@ const emptyEl = document.getElementById('empty') as HTMLParagraphElement | null;
 if (!rootEl || !titleEl || !searchEl || !rowsEl || !emptyEl) {
   throw new Error('incident-list UI: missing one of #root, #title, #search, #rows, #empty');
 }
+const notice = el('p', { role: 'status' }, ['Partial results. SWSD returned an incomplete incident page.']);
+notice.hidden = true;
+const header = titleEl.closest('header');
+(header ?? titleEl).after(notice);
 
 /**
  * Snapshot each sortable header's original label text BEFORE the first render
@@ -91,12 +96,13 @@ document.querySelectorAll<HTMLTableCellElement>('th[data-sort]').forEach((th) =>
 mountApp<Payload>({
   name: 'swsd-mcp/incident-list',
   version: '2.0.1',
-  onResult: (data) => {
+  onResult: (data, meta) => {
     clearError(rootEl);
     if (Array.isArray(data?.incidents)) {
       all = data.incidents;
     }
     pagination = data?.pagination;
+    notice.hidden = meta?.['swsd/incomplete'] !== true && data?.scan?.incomplete !== true;
     render();
   },
   onError: ({ message }) => {

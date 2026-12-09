@@ -85,8 +85,12 @@ namespace SwsdDesktop {
   await writeFile(join(temporary, 'Start-Swsd.ps1'), await readFile(join(root, 'scripts/Start-Swsd.ps1')));
   await mkdir(join(temporary, 'assets'));
   await copyFile(join(root, 'assets/tool-catalog.json'), join(temporary, 'assets/tool-catalog.json'));
-  const upcoming = ['swsd_list_tasks', 'swsd_link_records_to_incident'];
+  const upcoming = ['swsd_list_tasks', 'swsd_link_records_to_incident', 'swsd_delete_attachment'];
   const customTools = ['swsd_get_me', ...upcoming];
+  const catalogCheck = join(temporary, 'catalog.ps1');
+  await writeFile(catalogCheck,
+    "$ErrorActionPreference='Stop'\n. (Join-Path $PSScriptRoot 'Common.ps1')\n@(Get-SwsdRuntimeCatalog).name | ConvertTo-Json\n");
+  assert.deepEqual(JSON.parse(await ps(catalogCheck)).sort(), [...PROFILE_TOOLS.operations].sort());
   for (const profile of ['custom','triage','agent','knowledge','operations','full']) {
   // Save through the same function as the dropdown, then launch a separate server process.
   const saveProfile = profile === 'custom'

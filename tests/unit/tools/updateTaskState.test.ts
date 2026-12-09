@@ -22,8 +22,8 @@ describe('swsd_update_task_state', () => {
     tool = getRegisteredTool(server, 'swsd_update_task_state');
   });
 
-  it('completed: true → PUT { task: { state: "Completed" } }', async () => {
-    client.setPutResponse({
+  it('sets is_complete and accepts a documented state on read-back', async () => {
+    client.setLookupBody({
       id: 12345,
       name: 'Verify backup integrity',
       state: 'Completed',
@@ -37,7 +37,7 @@ describe('swsd_update_task_state', () => {
     const put = client.calls.find((c) => c.type === 'put');
     expect(put?.path).toBe('/incidents/180457930/tasks/12345.json');
     expect(put?.type === 'put' ? put.body : {}).toEqual({
-      task: { state: 'Completed' },
+      task: { is_complete: true },
     });
 
     expect(result.isError).toBeUndefined();
@@ -45,13 +45,13 @@ describe('swsd_update_task_state', () => {
     expect(sc.task).toMatchObject({ state: 'Completed', completed: true });
   });
 
-  it('completed: false → PUT { task: { state: "New" } } and resolves number-form incident_id', async () => {
+  it('clears is_complete and resolves number-form incident_id', async () => {
     // Use a 5-digit number so the resolver runs alongside the PUT.
     client.setBodyForPath(
       (p) => p === '/incidents.json',
       [{ id: 180457930, number: 60310 }],
     );
-    client.setPutResponse({
+    client.setLookupBody({
       id: 12345,
       name: 'Verify backup integrity',
       state: 'New',
@@ -71,11 +71,11 @@ describe('swsd_update_task_state', () => {
       query: 60310,
     });
 
-    // PUT uses the RESOLVED 9-digit id and the "New" state for completed=false
+    // PUT uses the resolved internal ID.
     const put = client.calls.find((c) => c.type === 'put');
     expect(put?.path).toBe('/incidents/180457930/tasks/12345.json');
     expect(put?.type === 'put' ? put.body : {}).toEqual({
-      task: { state: 'New' },
+      task: { is_complete: false },
     });
   });
 });

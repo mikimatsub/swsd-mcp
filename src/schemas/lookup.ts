@@ -33,7 +33,7 @@ export const ListUsersInput = z.object({
     .string()
     .max(MAX_QUERY_CHARS)
     .optional()
-    .describe('Optional name or email substring filter.'),
+    .describe('Match all name tokens in any order, ignoring case and accents, or an email substring.'),
   email: EmailInput
     .optional()
     .describe('Filter to a specific email exactly.'),

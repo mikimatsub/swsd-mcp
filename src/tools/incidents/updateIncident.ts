@@ -3,13 +3,14 @@ import { UpdateIncidentInput } from '../../schemas/incident.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
+import { buildIncidentWritePayload, toIncidentDetail } from '../../swsd/mappers/incident.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import {
-  ccEdits, incidentEditVerifier, incidentPath, incidentSnapshot, readIncidentForMerge,
-  requireUnchangedFields, validateIncidentEdit, verifyIncidentWrite, withIncidentMerge,
+  ccEdits, incidentPath, readIncidentForMerge, sameCcRecipients,
+  requireUnchangedFields, validateIncidentEdit, withIncidentMerge,
 } from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { readWriteDetail, unverifiedWrite, verifiedWriteResult, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateIncident(server: McpServer, ctx: ToolContext): void {
@@ -55,11 +56,22 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
           const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload, action: `update incident ${resolvedId}` });
           if (gated) return gated;
           if (before && mergedCC?.changed) await requireUnchangedFields(ctx, before, ['cc']);
-          const { body } = await ctx.client.put<unknown>(path, payload);
-          const verify = incidentEditVerifier({ ...fields, cc: mergedCC?.recipients });
-          const incident = verify ? await verifyIncidentWrite(ctx, resolvedId, body, verify) : incidentSnapshot(body, resolvedId);
-          if (!incident) return toolError('Incident update sent, outcome unverified. Check SWSD before trying again.');
-          return structuredResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`);
+          const response = await ctx.client.put(path, payload);
+          const verify = await verifyWrite(response, 'incident', resolvedId, payload.incident,
+            () => readWriteDetail(ctx.client, path, { layout: 'long' }), {
+              stored: (raw, field) => {
+                if (field === 'subcategory') return Object.hasOwn(raw, 'subcategory') ? raw.subcategory : raw.sub_category;
+                if (field === 'cc' && mergedCC) {
+                  const same = sameCcRecipients(mergedCC.recipients, raw.cc);
+                  return same === undefined ? undefined : same ? mergedCC.recipients : raw.cc;
+                }
+                return raw[field];
+              },
+            });
+          const unverified = unverifiedWrite(response, 'Incident', { incident_id: resolvedId }, verify);
+          if (unverified) return unverified;
+          const incident = toIncidentDetail(verify!.raw);
+          return verifiedWriteResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`, verify);
         };
         return merge ? await withIncidentMerge(ctx, resolvedId, update) : await update();
       } catch (err) {

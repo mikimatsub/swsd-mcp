@@ -37,6 +37,9 @@ h1 { margin: 0; font-size: 18px; line-height: 24px; }
 .kpi { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-alt); }
 .kpi-label { display: block; color: var(--fg-muted); font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kpi-value { display: block; font-size: 24px; line-height: 32px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+/* Text placeholders must fit narrow tiles without truncating. */
+.kpi-value.unknown { font-size: 16px; color: var(--fg-muted); }
+.kpi.breached .kpi-value.unknown { color: inherit; }
 .kpi.breached { background: var(--risk-breached-bg); color: var(--risk-breached-fg); }
 .kpi.breached .kpi-label { color: inherit; }
 .resolution { margin: 12px 0 16px; color: var(--fg-muted); }

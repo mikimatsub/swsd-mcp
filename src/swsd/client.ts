@@ -2,7 +2,7 @@ import { downloadAttachment, type AttachmentDownload } from './attachmentDownloa
 import type { Env } from '../config/env.js';
 import { buildHeaders } from './headers.js';
 import { serializeQuery } from './query.js';
-import { extractPagination, type PaginationMeta } from './pagination.js';
+import { bodyPagination, extractPagination, type PaginationMeta } from './pagination.js';
 import { SwsdDecodeError, SwsdHttpError, SwsdNetworkError } from './errors.js';
 import { redactValue } from '../utils/secrets.js';
 import { record } from './recordShape.js';
@@ -21,7 +21,12 @@ export interface SwsdRawResult {
   status: number;
 }
 
-export interface SwsdRequestInit {
+interface SwsdRequestOptions {
+  /** Skip automatic retries and cap this request's timeout below the configured maximum. */
+  singleAttemptTimeoutMs?: number;
+}
+
+export interface SwsdRequestInit extends SwsdRequestOptions {
   method?: string;
   query?: Record<string, unknown>;
   body?: unknown;
@@ -34,12 +39,17 @@ export interface SwsdMutationResult<T> {
   status: number;
 }
 
+interface SwsdGetOptions extends SwsdRequestOptions {
+  detail?: true;
+  pagination?: 'body';
+}
+
 export interface SwsdClient {
   download(path: string, maxBytes: number): Promise<AttachmentDownload>;
-  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string): Promise<SwsdGetResult<T>>;
+  get<T = unknown>(path: string, params?: Record<string, unknown>, collectionKey?: string, options?: SwsdGetOptions): Promise<SwsdGetResult<T>>;
   post<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
   put<T = unknown>(path: string, body: unknown): Promise<SwsdMutationResult<T>>;
-  delete<T = unknown>(path: string): Promise<SwsdMutationResult<T>>;
+  delete<T = unknown>(path: string, options?: SwsdRequestOptions): Promise<SwsdMutationResult<T>>;
   rawRequest(path: string, init: SwsdRequestInit): Promise<SwsdRawResult>;
 }
 
@@ -59,6 +69,7 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
     url: string,
     init: RequestInit,
     retryable: boolean,
+    timeoutMs: number,
   ): Promise<Response> {
     let attempt = 0;
     let delay = RETRY_BASE_DELAY_MS;
@@ -66,10 +77,10 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       try {
         // Per-request timeout via AbortSignal.timeout. If the call hangs,
         // fetch rejects with DOMException name "TimeoutError" — handled
-        // by the catch below and retried for GET only.
+        // by the catch below and retried for GET unless explicitly disabled.
         const res = await fetch(url, {
           ...init,
-          signal: AbortSignal.timeout(env.SWSD_REQUEST_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (retryable && (res.status === 429 || res.status >= 500) && attempt < maxRetries) {
           const ra = res.headers.get('retry-after');
@@ -96,7 +107,8 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
     const qs = init.query ? serializeQuery(init.query) : '';
     const url = `${baseUrl}${ensureLeadingSlash(path)}${qs ? `?${qs}` : ''}`;
     const method = (init.method ?? 'GET').toUpperCase();
-    const isRetryable = method === 'GET';
+    const isRetryable = method === 'GET' && init.singleAttemptTimeoutMs === undefined;
+    const timeoutMs = Math.min(env.SWSD_REQUEST_TIMEOUT_MS, init.singleAttemptTimeoutMs ?? env.SWSD_REQUEST_TIMEOUT_MS);
 
     const isMultipart =
       typeof FormData !== 'undefined' && init.body instanceof FormData;
@@ -117,7 +129,7 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
           : JSON.stringify(init.body);
     }
 
-    const res = await fetchWithRetry(url, requestInit, isRetryable);
+    const res = await fetchWithRetry(url, requestInit, isRetryable, timeoutMs);
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel().catch(() => undefined);
       throw new SwsdHttpError(res.status, 'SWSD redirect was not followed. Check SWSD_BASE_URL and tenant region.');
@@ -153,14 +165,20 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       path: string,
       params: Record<string, unknown> = {},
       collectionKey?: string,
+      options?: SwsdGetOptions,
     ): Promise<SwsdGetResult<T>> {
       const page = coerceInt(params.page, 1);
       const perPage = coerceInt(params.per_page, DEFAULT_PER_PAGE);
-      const merged = { ...params, page, per_page: perPage };
-      const { body, headers } = await rawRequest(path, { method: 'GET', query: merged });
+      const merged = options?.detail ? params : { ...params, page, per_page: perPage };
+      const { body, headers } = await rawRequest(path, {
+        method: 'GET', query: merged, singleAttemptTimeoutMs: options?.singleAttemptTimeoutMs,
+      });
       const rows = collectionKey ? record(body)?.[collectionKey] ?? body : body;
       const bodyLength = Array.isArray(rows) ? rows.length : 1;
       const collection = new URL(baseUrl + ensureLeadingSlash(path));
+      if (options?.pagination === 'body') {
+        return { body: body as T, headers, pagination: bodyPagination(page, perPage, bodyLength), collection };
+      }
       const { lastPage, ...pagination } = extractPagination(headers, page, perPage, bodyLength, collection);
       return { body: body as T, pagination, headers, lastPage, collection };
     },
@@ -168,8 +186,8 @@ export function createSwsdClient({ env, token }: CreateClientOpts): SwsdClient {
       const res = await rawRequest(path, { method: 'POST', body });
       return { body: res.body as T, headers: res.headers, status: res.status };
     },
-    async delete<T>(path: string): Promise<SwsdMutationResult<T>> {
-      const res = await rawRequest(path, { method: 'DELETE' });
+    async delete<T>(path: string, options?: SwsdRequestOptions): Promise<SwsdMutationResult<T>> {
+      const res = await rawRequest(path, { method: 'DELETE', ...options });
       return { body: res.body as T, headers: res.headers, status: res.status };
     },
     async put<T>(path: string, body: unknown): Promise<SwsdMutationResult<T>> {

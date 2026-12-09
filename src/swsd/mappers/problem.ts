@@ -1,16 +1,17 @@
-import { unwrapRecord } from '../recordShape.js';
+import { unwrapRecord, wireId } from '../recordShape.js';
+import { problemStateForWrite } from '../problemState.js';
 import type { ProblemSummary, ProblemDetail } from '../types.js';
 
 /** Project the documented problem envelope or an existing bare row. */
 export function toProblemSummary(value: unknown): ProblemSummary | null {
   const raw = unwrapRecord(value, 'problem');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     priority: stringOrUndefined(raw.priority),
@@ -29,9 +30,9 @@ export function toProblemSummary(value: unknown): ProblemSummary | null {
 export function toProblemDetail(value: unknown): ProblemDetail | null {
   const raw = unwrapRecord(value, 'problem');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
-  return { ...raw, id };
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
+  return { ...raw, id, number: wireId(raw.number) };
 }
 
 export interface ProblemWriteFields {
@@ -65,7 +66,7 @@ export function buildProblemWritePayload(
   if (fields.subcategory !== undefined) problem.subcategory = { name: fields.subcategory };
   if (fields.assignee_email !== undefined) problem.assignee = { email: fields.assignee_email };
   if (fields.requester_email !== undefined) problem.requester = { email: fields.requester_email };
-  if (fields.state !== undefined) problem.state = fields.state;
+  if (fields.state !== undefined) problem.state = problemStateForWrite(fields.state);
   if (fields.root_cause !== undefined) problem.root_cause = fields.root_cause;
   if (fields.symptoms !== undefined) problem.symptoms = fields.symptoms;
   if (fields.workaround !== undefined) problem.workaround = fields.workaround;

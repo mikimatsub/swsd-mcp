@@ -1,4 +1,6 @@
 import type { TaskSummary } from '../types.js';
+import { record, wireId } from '../recordShape.js';
+import { parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 
 /**
  * Wire shape for SWSD incident sub-tasks (from `/incidents/{id}/tasks.json`,
@@ -16,25 +18,30 @@ import type { TaskSummary } from '../types.js';
  *     "updated_at":  "<ISO>"
  *   }
  *
- * The probe `incident_181277860_long.json` has `tasks: []` (no live sub-tasks
- * on that ticket), so this mapper reads every field defensively. The shape
- * above is documented in `.research/v2.1-audit-findings.md` Section C "Gap:
- * Tasks (sub-tasks of incidents)".
- *
- * Boolean `is_complete` is authoritative when supplied. Otherwise completion
- * falls back to `state === "Completed"` (not "Done" or "Closed"). Normalize
- * contradictory/missing states to Completed or New, matching updateTaskState.
+ * Live task rows can instead supply only completed_at for completion.
  */
+export function taskCompletion(raw: Record<string, unknown>): boolean | undefined {
+  if (typeof raw.is_complete === 'boolean') return raw.is_complete;
+  if (typeof raw.state === 'string' && raw.state.trim()) return raw.state.trim().toLowerCase() === 'completed';
+  return completionTimestamp(raw) === undefined ? undefined : raw.completed_at != null;
+}
 
-export function toTask(raw: unknown): TaskSummary | null {
-  if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+export function completionTimestamp(raw: Record<string, unknown>): string | null | undefined {
+  const value = raw.completed_at;
+  if (value === null) return null;
+  return typeof value === 'string' && value.includes('T') && parseIncidentTimestamp(value) ? value : undefined;
+}
+
+export function toTask(value: unknown): TaskSummary | null {
+  const raw = record(value);
+  if (!raw) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
   const rawState = stringOrEmpty(raw.state);
-  const completed = typeof raw.is_complete === 'boolean' ? raw.is_complete : rawState === 'Completed';
+  const completed = taskCompletion(raw) ?? false;
   const state = typeof raw.is_complete === 'boolean'
-    ? completed ? 'Completed' : rawState && rawState !== 'Completed' ? rawState : 'New'
-    : rawState;
+    ? completed ? 'Completed' : rawState && rawState.trim().toLowerCase() !== 'completed' ? rawState : 'New'
+    : rawState || (completed ? 'Completed' : '');
   return {
     id,
     name: stringOrEmpty(raw.name),
@@ -42,6 +49,7 @@ export function toTask(raw: unknown): TaskSummary | null {
     description_no_html: stringOrUndefined(raw.description_no_html),
     state,
     completed,
+    completed_at: completionTimestamp(raw),
     position: numberOrUndefined(raw.position),
     assignee: nestedAssignee(raw.assignee),
     due_at: stringOrUndefined(raw.due_at),
@@ -57,6 +65,13 @@ export interface TaskWriteFields {
   assignee_email?: string;
   state?: string;
   is_complete?: boolean;
+}
+
+export function toListedTask(raw: unknown, includeCompletedAt?: boolean) {
+  const task = toTask(raw);
+  if (!task) return null;
+  const { completed_at, ...summary } = task;
+  return { ...summary, ...(includeCompletedAt && completed_at !== undefined && { completed_at }) };
 }
 
 /**

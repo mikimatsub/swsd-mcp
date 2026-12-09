@@ -53,8 +53,6 @@ describe('directory get-by-id lookups', () => {
       memberships: [
         { id: 4100001, name: 'Avery Example', email: 'avery@example.test', is_user: true },
         { id: 5100009, name: 'Nested group', is_user: false },
-        { name: 'no id' },
-        'junk',
       ],
     });
     const r = await call({ id: 5100001 });
@@ -62,6 +60,16 @@ describe('directory get-by-id lookups', () => {
     expect(group.members).toEqual([{ membership_id: 4100001, name: 'Avery Example', email: 'avery@example.test' }]);
     expect(group.member_count).toBe(1);
     expect(r.content[0]).toMatchObject({ text: 'Group 5100001: Network Team' });
+  });
+
+  it.each([{ name: 'No membership ID' }, 'Malformed membership'])('swsd_get_group reports corrupt membership evidence (%j)', async membership => {
+    const { client, call } = setup(registerGetGroup, 'swsd_get_group');
+    client.setLookupBody({
+      id: 5100001, name: 'Network Team', memberships: [{ id: 4100001, user: 'Example member' }, membership],
+    });
+    const result = await call({ id: 5100001 });
+    expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('group memberships') }] });
+    expect(result.structuredContent).toBeUndefined();
   });
 
   it('swsd_get_group accepts documented membership labels and validates output without a user id', async () => {

@@ -13,7 +13,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Add contract item",
-    "short": "Add an SWSD contract item",
+    "short": "Add a contract item. Remove items without IDs from the contract in SWSD",
     "kind": "edit",
     "example": "Add contract item in SWSD"
   },
@@ -87,7 +87,7 @@
     ],
     "area": "Comments & tasks",
     "friendly": "Add record comment",
-    "short": "Add a comment to a SWSD problem, change, or release",
+    "short": "Add a public comment to a problem, change, or release",
     "kind": "edit",
     "example": "Add record comment in SWSD"
   },
@@ -233,7 +233,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Create contract",
-    "short": "Create a SWSD contract",
+    "short": "Create a contract with a name and manufacturer",
     "kind": "edit",
     "example": "Create contract in SWSD"
   },
@@ -287,7 +287,7 @@
     ],
     "area": "Assets & CMDB",
     "friendly": "Create hardware asset",
-    "short": "Create a SWSD hardware asset",
+    "short": "Create a hardware asset with a name and serial number",
     "kind": "edit",
     "example": "Create hardware asset in SWSD"
   },
@@ -398,7 +398,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Create purchase order",
-    "short": "Create a SWSD purchase order",
+    "short": "Create a purchase order with a name, vendor, and buyer",
     "kind": "edit",
     "example": "Create purchase order in SWSD"
   },
@@ -544,9 +544,28 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Create vendor",
-    "short": "Create a SWSD vendor",
+    "short": "Create a vendor with a name and vendor type",
     "kind": "edit",
     "example": "Create vendor in SWSD"
+  },
+  {
+    "name": "swsd_delete_attachment",
+    "description": "DESTRUCTIVE — delete an attachment from a SWSD record. Provide object_type, the internal parent id and attachment_id. First preview the attachment, then ask the user to confirm and call again with confirm:true and confirm_id set to the attachment ID. Both calls verify that the attachment belongs to the parent. Dry-run mode previews and disabled mode blocks.",
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true,
+      "idempotentHint": true
+    },
+    "profiles": [
+      "operations"
+    ],
+    "unreleased": true,
+    "area": "Attachments",
+    "friendly": "Delete attachment",
+    "short": "Permanently delete this attachment after preview",
+    "kind": "delete",
+    "example": "Preview deleting attachment 42 from this incident"
   },
   {
     "name": "swsd_delete_catalog_item",
@@ -706,7 +725,7 @@
     ],
     "area": "Directory",
     "friendly": "Delete group",
-    "short": "Permanently delete this group after preview",
+    "short": "Disable a group after preview. SWSD keeps its configuration item",
     "kind": "delete",
     "example": "Preview: delete group in SWSD"
   },

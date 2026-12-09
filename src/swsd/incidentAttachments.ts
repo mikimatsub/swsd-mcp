@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { attachmentPath } from './attachmentDownload.js';
 import { InputError } from '../utils/idResolver.js';
+import { MAX_INCIDENT_ATTACHMENTS } from '../schemas/attachment.js';
 
 export interface IncidentAttachment {
   ref: string;
@@ -37,7 +38,9 @@ export function collectIncidentAttachments(incident: Record<string, unknown>, co
       ...(typeof raw.size === 'number' && Number.isSafeInteger(raw.size) && raw.size >= 0 ? { size: raw.size } : {}),
       ...(typeof raw.content_type === 'string' && raw.content_type.length < 128 ? { content_type: raw.content_type } : {}),
     });
-    if (items.size > 1000) throw new InputError('This incident has more than 1000 attachments. View its files in SWSD.');
+    if (items.size > MAX_INCIDENT_ATTACHMENTS) {
+      throw new InputError(`This incident has more than ${MAX_INCIDENT_ATTACHMENTS} attachments. View its files in SWSD.`);
+    }
   }
   function html(value: unknown, source: IncidentAttachment['source'], commentId?: number) {
     if (typeof value !== 'string') return;
