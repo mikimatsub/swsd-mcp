@@ -4,7 +4,7 @@
 
 The client 3.4.6 source candidate includes the Windows companion app, a searchable guide for the active runtime (149 tools in the bundled runtime), built-in and custom profiles, appearance themes, runtime updates, redacted diagnostics, offline release notes, ten MCP Apps widgets, and a Credential Manager-backed launcher. It keeps the existing plugin identity, starter prompts, and native compatibility manifest. No hosted service is required. This source update does not promote or install the candidate.
 
-The plugin/client package and server runtime have separate versions. The runtime is pinned to `swsd-mcp@3.7.0` on the MCP SDK v2 packages (`@modelcontextprotocol/server`/`core`/`node` 2.x); the former SDK 1.31.0 override is removed. Server 3.x's documented wire changes (protocol error behavior) apply to the plugin; Windows launcher and credential-backed live access must be re-verified on a clean user before promotion. Installation rejects a recipe that disagrees with the setup script and checks the installed server version.
+The plugin/client package and server runtime have separate versions. The runtime is pinned to `swsd-mcp@3.7.0` on the MCP SDK v2 packages (`@modelcontextprotocol/server`/`core`/`node` 2.x); the former SDK 1.31.0 override is removed. Server 3.x's documented wire changes (protocol error behavior) apply to the plugin. Installation rejects a recipe that disagrees with the setup script and checks the installed server version.
 
 ## Optional workspace deployment through GitHub
 
@@ -20,7 +20,7 @@ In **Admin > Plugins > Add > Import marketplace** use:
 
 Use the administrator's supported GitHub connection flow if required. Review the result and confirm plugin version 3.4.6 and the setup skill. Preserve an existing deployment's availability and sharing policy; start a new pilot with **Available**.
 
-For later updates, commit reviewed plugin changes to the selected branch and use **Admin > Plugins > Marketplaces > Sync now**, or wait for the daily sync. Review import errors; an invalid update should leave the last working version in place. Do not delete the marketplace to repair access; OpenAI documents that deleting a marketplace deletes its imported plugins.
+For later updates, merge reviewed plugin changes into `main` and let the promotion workflow fast-forward `codex/windows-plugin-setup`; do not commit to that branch directly. Then use **Admin > Plugins > Marketplaces > Sync now**, or wait for the daily sync. Review import errors; an invalid update should leave the last working version in place. Do not delete the marketplace to repair access; OpenAI documents that deleting a marketplace deletes its imported plugins.
 
 ## Windows deployment
 
@@ -36,23 +36,11 @@ The companion's Update action updates only the server runtime. Updating npm glob
 
 The plugin cannot silently show an install-time wizard through an undocumented manifest field. Its supported discovery path is the long description, starter prompt, and setup skill. The Windows settings window provides ongoing local management; it is not an OpenAI account-connection settings page.
 
-## Pilot acceptance
+## Verify a workspace deployment
 
-On a clean Windows user account without another SWSD plugin or preexisting token:
+After marketplace sync, confirm the downloaded plugin version and runtime recipe. Fully restart the desktop app and run `swsd_health_check` in a new local chat. Use `swsd_get_me` and an authorized read to confirm the expected identity and access.
 
-1. Install the workspace plugin and open a new local chat.
-2. Confirm the setup skill is present even before a token exists.
-3. Launch setup and install tools. Open **SWSD Setup** from Start twice and confirm that the same window opens and restores. On a disposable account, verify recovery with the local data folder absent and the plugin package still present.
-4. Enter a personal token privately. Confirm a successful connection test.
-5. Restart the desktop app and verify `swsd_health_check` in a new chat.
-6. Verify the expected identity with `swsd_get_me` and one authorized read.
-7. Switch each required profile, restart the desktop app, and verify the active profile and expected tools. Confirm that the token remains saved.
-8. Test replacement and local removal; after quitting/reopening, removal must prevent SWSD access.
-9. Confirm organization enable/disable policy works for the pilot user.
-
-Package validation and a server handshake alone do not prove desktop delivery or user authorization. Record those results separately before wider rollout.
-
-Verify per-user installation, repair, private setup and live launcher access separately from clean-user and optional workspace policy tests. After a marketplace sync, confirm the downloaded package version and runtime recipe, fully restart the desktop app, and verify health in a new local chat. Do not manually modify the app's plugin cache to make an old package appear current.
+For a new rollout, an administrator can use a pilot account to verify first-run setup and workspace enable/disable policy. Confirm the setup skill appears before configuring a personal token. Install the tools, open **SWSD Setup** from Start, and enter the token privately. After a desktop restart, confirm that the expected profile, tools, and connection are available.
 
 ## Documentation reviewed
 

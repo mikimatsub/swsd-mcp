@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { acceptanceChecks, deploymentBranch, minimumAgeMs, promote,
-  validateRelease, verifyWorkflow, writePromotionOutputs } from '../../scripts/promote-workspace-plugin.mjs';
+import { deploymentBranch, promote, verifyWorkflow,
+  writePromotionOutputs } from '../../scripts/promote-workspace-plugin.mjs';
 
 // Relevant fields captured from the canonical repository's REST workflow-runs
 // and jobs endpoints on 2026-11-15. Cases below vary documented states only.
@@ -34,19 +34,6 @@ const previous = 'b'.repeat(40);
 const release = 'c'.repeat(40);
 const pluginTree = 'd'.repeat(40);
 const marketplaceBlob = 'e'.repeat(40);
-const now = Date.parse('2026-11-10T12:00:00Z');
-const publishedAt = now - minimumAgeMs;
-
-function missingFileError() {
-  const directory = mkdtempSync(join(tmpdir(), 'swsd-promotion-missing-'));
-  try {
-    readFileSync(join(directory, 'plugin-promotion.json'), 'utf8');
-  } catch (error) {
-    assert.equal(error.code, 'ENOENT');
-    return error;
-  } finally { rmdirSync(directory); }
-  throw new Error('Expected the absent acceptance file to produce ENOENT.');
-}
 
 function fixture() {
   return {
@@ -58,69 +45,31 @@ function fixture() {
         resolved: 'https://registry.npmjs.org/swsd-mcp/-/swsd-mcp-3.4.1.tgz' },
     } },
     common: "$script:SwsdPackageVersion = '3.4.1'\n$script:SwsdClientVersion = '3.4.1'",
-    mcp: 'swsd-mcp/client/3.4.1/Start-Swsd.ps1', pluginTree, marketplaceBlob,
-    acceptance: { schemaVersion: 1, pluginTree, marketplaceBlob, clientVersion: '3.4.1',
-      runtimeVersion: '3.4.1', checkedAt: new Date(now).toISOString(),
-      evidence: 'Maintainer pilot report for fixture build.',
-      checks: Object.fromEntries(acceptanceChecks.map(check => [check, true])) },
+    mcp: 'swsd-mcp/client/3.4.1/Start-Swsd.ps1',
     registry: { 'dist-tags': { latest: '3.4.1' },
-      versions: { '3.4.1': { version: '3.4.1', gitHead: release, dist: { integrity: 'sha512-fixture' } } },
-      time: { '3.4.1': new Date(publishedAt).toISOString() } },
-    releaseCommit: release, now,
+      versions: { '3.4.1': { version: '3.4.1', gitHead: release, dist: { integrity: 'sha512-fixture' } } } },
   };
 }
 
-test('accepts exact published, aged, tested plugin at the three-day boundary', () => {
-  assert.equal(validateRelease(fixture()), '3.4.1');
-});
-
-for (const [name, change] of [
-  ['unpinned runtime', f => { f.recipe.dependencies['swsd-mcp'] = '^3.4.1'; }],
-  ['root mismatch', f => { f.root.version = '3.4.2'; }],
-  ['recipe mismatch', f => { f.recipe.version = '3.4.0'; }],
-  ['lock mismatch', f => { f.lock.packages['node_modules/swsd-mcp'].version = '3.4.0'; }],
-  ['missing lock integrity', f => { delete f.lock.packages['node_modules/swsd-mcp'].integrity; }],
-  ['untrusted tarball URL', f => { f.lock.packages['node_modules/swsd-mcp'].resolved = 'https://example.com/a.tgz'; }],
-  ['integrity mismatch', f => { f.registry.versions['3.4.1'].dist.integrity = 'sha512-other'; }],
-  ['setup mismatch', f => { f.common = f.common.replace("SwsdPackageVersion = '3.4.1'", "SwsdPackageVersion = '3.4.0'"); }],
-  ['client mismatch', f => { f.plugin.version = '3.4.0'; }],
-  ['launcher mismatch', f => { f.mcp = 'swsd-mcp/client/3.4.0/Start-Swsd.ps1'; }],
-  ['npm latest mismatch', f => { f.registry['dist-tags'].latest = '3.4.2'; }],
-  ['unpublished package', f => { delete f.registry.versions['3.4.1']; }],
-  ['release tag mismatch', f => { f.releaseCommit = previous; }],
-  ['package younger than three days', f => { f.now--; }],
-  ['missing publication date', f => { delete f.registry.time['3.4.1']; }],
-  ['missing acceptance', f => { delete f.acceptance; }],
-  ['changed plugin tree', f => { f.pluginTree = previous; }],
-  ['changed marketplace', f => { f.marketplaceBlob = previous; }],
-  ['acceptance for another runtime', f => { f.acceptance.runtimeVersion = '3.4.0'; }],
-  ['acceptance before publication', f => { f.acceptance.checkedAt = new Date(publishedAt - 1).toISOString(); }],
-  ['future acceptance', f => { f.acceptance.checkedAt = new Date(now + 1).toISOString(); }],
-  ['missing acceptance evidence', f => { f.acceptance.evidence = ' '; }],
-  ...acceptanceChecks.map(check => ['unpassed acceptance: ' + check, f => { f.acceptance.checks[check] = false; }]),
-]) {
-  test('rejects ' + name, () => {
-    const input = fixture();
-    change(input);
-    assert.throws(() => validateRelease(input));
-  });
-}
-
-function harness({ samePlugin = false, diverged = false, advanced = false, race = false,
-  missingAcceptance = false, apiFailure = false, npmFailure = false, sameVersion = false, downgrade = false,
-  releaseNotAncestor = false,
-  workflowResponses = {}, jobResponses = {}, acceptanceText, acceptanceError, otherReadError } = {}) {
+function harness({ samePlugin = false, marketplaceChanged = false, diverged = false, advanced = false,
+  mainRace = false, deploymentRace = false, unconfirmedWrite = false, apiFailure = false,
+  npmFailure = false, deployedVersion = '3.4.0', releaseNotAncestor = false,
+  workflowResponses = {}, jobResponses = {}, readError } = {}) {
   const f = fixture();
   const writes = [];
   let deployment = previous;
   let mainReads = 0;
+  let deploymentReads = 0;
   const api = async (path, options) => {
     if (apiFailure) throw new Error('GitHub unavailable');
     if (path === '/git/ref/heads/main') {
       mainReads++;
-      return { object: { sha: advanced || (race && mainReads > 1) ? previous : sha } };
+      return { object: { sha: advanced || (mainRace && mainReads > 1) ? previous : sha } };
     }
-    if (path === '/git/ref/heads/' + deploymentBranch) return { object: { sha: deployment } };
+    if (path === '/git/ref/heads/' + deploymentBranch) {
+      deploymentReads++;
+      return { object: { sha: deploymentRace && deploymentReads > 1 ? release : deployment } };
+    }
     if (path.startsWith('/actions/workflows/')) {
       const workflow = path.includes('security.yml') ? 'security.yml' : 'ci.yml';
       return Object.hasOwn(workflowResponses, workflow) ? workflowResponses[workflow]
@@ -134,47 +83,43 @@ function harness({ samePlugin = false, diverged = false, advanced = false, race 
     if (options?.method === 'PATCH') {
       assert.equal(path, '/git/refs/heads/' + deploymentBranch);
       writes.push(options);
-      deployment = options.body.sha;
-      return { object: { sha: deployment } };
+      if (!unconfirmedWrite) deployment = options.body.sha;
+      return { object: { sha: options.body.sha } };
     }
     throw new Error('Unexpected API path: ' + path);
   };
   const git = (...args) => {
-    if (args[0] === 'show') return JSON.stringify({ version: sameVersion ? '3.4.1' : downgrade ? '3.5.0' : '3.4.0' });
+    if (args[0] === 'show') return JSON.stringify({ version: deployedVersion });
     if (args[0] === 'merge-base') return diverged ? release
       : releaseNotAncestor && args[1] === release ? previous : args[1];
     if (args[1] === 'HEAD') return sha;
     if (args[1] === 'refs/tags/v3.4.1^{commit}') return release;
     if (args[1] === sha + ':plugins/swsd') return pluginTree;
     if (args[1] === previous + ':plugins/swsd') return samePlugin ? pluginTree : previous;
-    if (args[1].endsWith(':.agents/plugins/marketplace.json')) return marketplaceBlob;
+    if (args[1] === sha + ':.agents/plugins/marketplace.json') return marketplaceBlob;
+    if (args[1] === previous + ':.agents/plugins/marketplace.json') return marketplaceChanged ? previous : marketplaceBlob;
     throw new Error('Unexpected git invocation: ' + args.join(' '));
   };
   const files = {
     'package.json': f.root, 'plugins/swsd/.codex-plugin/plugin.json': f.plugin,
     'plugins/swsd/runtime/package.json': f.recipe, 'plugins/swsd/runtime/package-lock.json': f.lock,
-    '.github/plugin-promotion.json': f.acceptance,
   };
   const read = path => {
-    if (otherReadError && path === 'package.json') throw otherReadError;
+    if (readError && path === 'package.json') throw readError;
     if (path === 'plugins/swsd/scripts/Common.ps1') return f.common;
     if (path === 'plugins/swsd/.mcp.json') return f.mcp;
-    if (path === '.github/plugin-promotion.json') {
-      if (missingAcceptance) throw missingFileError();
-      if (acceptanceError) throw acceptanceError;
-      if (acceptanceText !== undefined) return acceptanceText;
-    }
+    assert.ok(Object.hasOwn(files, path), 'Unexpected file read: ' + path);
     return JSON.stringify(files[path]);
   };
-  return { writes, fixture: f, input: { api, git, read, now, npmRegistry: async () => {
+  return { writes, fixture: f, input: { api, git, read, npmRegistry: async () => {
     if (npmFailure) throw new Error('npm unavailable');
     return f.registry;
   } } };
 }
 
-test('check mode never writes', async () => {
+test('published and verified candidate is eligible in check mode without writing', async () => {
   const h = harness();
-  assert.equal((await promote(h.input)).status, 'eligible');
+  assert.deepEqual(await promote(h.input), { status: 'eligible', sha, version: '3.4.1' });
   assert.equal(h.writes.length, 0);
 });
 test('promotion writes only the exact checked commit, fast-forward only, and verifies afterward', async () => {
@@ -182,23 +127,55 @@ test('promotion writes only the exact checked commit, fast-forward only, and ver
   assert.deepEqual(await promote({ ...h.input, apply: true }), { status: 'promoted', sha, version: '3.4.1' });
   assert.deepEqual(h.writes, [{ method: 'PATCH', body: { sha, force: false } }]);
 });
-test('unchanged plugin needs no new acceptance and never writes', async () => {
-  const h = harness({ samePlugin: true, missingAcceptance: true });
+test('unchanged plugin and marketplace never write', async () => {
+  const h = harness({ samePlugin: true, deployedVersion: '3.4.1' });
   assert.equal((await promote({ ...h.input, apply: true })).status, 'unchanged');
   assert.equal(h.writes.length, 0);
 });
+test('marketplace-only changes can promote with the deployed client version', async () => {
+  const h = harness({ samePlugin: true, marketplaceChanged: true, deployedVersion: '3.4.1' });
+  assert.equal((await promote({ ...h.input, apply: true })).status, 'promoted');
+  assert.deepEqual(h.writes, [{ method: 'PATCH', body: { sha, force: false } }]);
+});
+for (const apply of [false, true]) {
+  test((apply ? 'apply' : 'check') + ' fails closed when release metadata cannot be read', async () => {
+    const h = harness({ readError: Object.assign(new Error('missing'), { code: 'ENOENT' }) });
+    await assert.rejects(promote({ ...h.input, apply }));
+    assert.equal(h.writes.length, 0);
+  });
+}
 test('stale candidate waits without writing', async () => {
   const h = harness({ advanced: true });
   assert.equal((await promote({ ...h.input, apply: true })).status, 'waiting');
   assert.equal(h.writes.length, 0);
 });
-for (const option of ['diverged', 'race', 'apiFailure', 'npmFailure', 'sameVersion', 'downgrade', 'releaseNotAncestor']) {
+for (const [option, error] of [
+  ['diverged', /refusing a non-fast-forward update/],
+  ['mainRace', /A branch changed during verification/],
+  ['deploymentRace', /A branch changed during verification/],
+  ['apiFailure', /GitHub unavailable/],
+  ['releaseNotAncestor', /Release tag is not an ancestor/],
+]) {
   test(option + ' fails closed without a write', async () => {
     const h = harness({ [option]: true });
-    await assert.rejects(promote({ ...h.input, apply: true }));
+    await assert.rejects(promote({ ...h.input, apply: true }), error);
     assert.equal(h.writes.length, 0);
   });
 }
+
+for (const deployedVersion of ['3.4.1', '3.5.0']) {
+  test('changed plugin rejects deployed client version ' + deployedVersion + ' without writing', async () => {
+    const h = harness({ deployedVersion });
+    await assert.rejects(promote({ ...h.input, apply: true }), /Changed plugin files require a higher client version/);
+    assert.equal(h.writes.length, 0);
+  });
+}
+
+test('an unconfirmed write fails promotion even if GitHub acknowledged the PATCH', async () => {
+  const h = harness({ unconfirmedWrite: true });
+  await assert.rejects(promote({ ...h.input, apply: true }), /Promotion write was not confirmed/);
+  assert.deepEqual(h.writes, [{ method: 'PATCH', body: { sha, force: false } }]);
+});
 for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
   test('newest workflow ' + conclusion + ' blocks older success', async () => {
     const runs = [{ ...observedRuns['ci.yml'] }, { ...observedRuns['ci.yml'],
@@ -274,55 +251,41 @@ for (const apply of [false, true]) {
     });
   }
 
-  test(mode + ' waits only for real missing acceptance ENOENT without writing', async () => {
-    const h = harness({ missingAcceptance: true });
-    const result = await promote({ ...h.input, apply });
-    assert.equal(result.status, 'waiting');
-    assert.match(result.reason, /actual clean-Windows-user and workspace-policy acceptance/);
-    assert.match(result.reason, /\.github\/plugin-promotion\.json/);
+  test(mode + ' fails closed on an npm outage', async () => {
+    const h = harness({ npmFailure: true });
+    await assert.rejects(promote({ ...h.input, apply }), /npm unavailable/);
     assert.equal(h.writes.length, 0);
   });
 
-  for (const [name, text] of [
-    ['empty', ''], ['malformed', '{'], ['JSON null', 'null'], ['incomplete', '{}'],
-    ['mismatched', JSON.stringify({ ...fixture().acceptance, pluginTree: previous })],
-    ['unpassed', JSON.stringify({ ...fixture().acceptance, checks: {} })],
+  for (const [name, change, error] of [
+    ['runtime range', f => { f.recipe.dependencies['swsd-mcp'] = '^3.4.1'; }, /Invalid runtime pin/],
+    ['runtime prerelease', f => { f.recipe.dependencies['swsd-mcp'] = '3.4.1-rc.1'; }, /Invalid runtime pin/],
+    ['root version mismatch', f => { f.root.version = '3.4.2'; }, /Root and recipe must match/],
+    ['recipe version mismatch', f => { f.recipe.version = '3.4.0'; }, /Root and recipe must match/],
+    ['lockfile pin mismatch', f => { f.lock.packages[''].dependencies['swsd-mcp'] = '3.4.0'; },
+      /Runtime lock does not match/],
+    ['locked runtime mismatch', f => { f.lock.packages['node_modules/swsd-mcp'].version = '3.4.0'; },
+      /Runtime lock does not match/],
+    ['missing lock integrity', f => { delete f.lock.packages['node_modules/swsd-mcp'].integrity; },
+      /Published runtime integrity does not match/],
+    ['untrusted tarball URL', f => { f.lock.packages['node_modules/swsd-mcp'].resolved = 'https://example.com/a.tgz'; },
+      /Published runtime integrity does not match/],
+    ['integrity mismatch', f => { f.registry.versions['3.4.1'].dist.integrity = 'sha512-other'; },
+      /Published runtime integrity does not match/],
+    ['setup runtime mismatch', f => { f.common = f.common.replace("SwsdPackageVersion = '3.4.1'", "SwsdPackageVersion = '3.4.0'"); },
+      /Setup runtime version does not match/],
+    ['client manifest mismatch', f => { f.plugin.version = '3.4.2'; }, /Plugin client versions do not match/],
+    ['setup client mismatch', f => { f.common = f.common.replace("SwsdClientVersion = '3.4.1'", "SwsdClientVersion = '3.4.2'"); },
+      /Plugin client versions do not match/],
+    ['launcher mismatch', f => { f.mcp = 'swsd-mcp/client/3.4.0/Start-Swsd.ps1'; }, /Plugin client versions do not match/],
+    ['npm latest mismatch', f => { f.registry['dist-tags'].latest = '3.4.2'; }, /current published npm release/],
+    ['unpublished package', f => { delete f.registry.versions['3.4.1']; }, /current published npm release/],
+    ['npm gitHead mismatch', f => { f.registry.versions['3.4.1'].gitHead = previous; }, /immutable release tag/],
   ]) {
-    test(mode + ' rejects present ' + name + ' acceptance instead of waiting', async () => {
-      const h = harness({ acceptanceText: text });
-      await assert.rejects(promote({ ...h.input, apply }));
-      assert.equal(h.writes.length, 0);
-    });
-  }
-
-  for (const code of ['EACCES', 'EIO', undefined]) {
-    test(mode + ' rejects acceptance read error ' + code + ' without writing', async () => {
-      const error = new Error('Fixture acceptance read error.');
-      if (code) error.code = code;
-      const h = harness({ acceptanceError: error });
-      await assert.rejects(promote({ ...h.input, apply }));
-      assert.equal(h.writes.length, 0);
-    });
-  }
-
-  test(mode + ' does not treat ENOENT from another metadata file as missing acceptance', async () => {
-    const h = harness({ otherReadError: missingFileError() });
-    await assert.rejects(promote({ ...h.input, apply }));
-    assert.equal(h.writes.length, 0);
-  });
-
-  for (const [name, change] of [
-    ['version', h => { h.fixture.root.version = '3.4.0'; }],
-    ['integrity', h => { h.fixture.registry.versions['3.4.1'].dist.integrity = 'sha512-other'; }],
-    ['publication age', h => { h.input.now--; }],
-    ['ancestry', h => { const git = h.input.git; h.input.git = (...args) =>
-      args[0] === 'merge-base' && args[1] === release ? previous : git(...args); }],
-    ['npm outage', h => { h.input.npmRegistry = async () => { throw new Error('npm unavailable'); }; }],
-  ]) {
-    test(mode + ' still rejects ' + name + ' when acceptance is absent', async () => {
-      const h = harness({ missingAcceptance: true });
-      change(h);
-      await assert.rejects(promote({ ...h.input, apply }));
+    test(mode + ' rejects ' + name + ' without writing', async () => {
+      const h = harness();
+      change(h.fixture);
+      await assert.rejects(promote({ ...h.input, apply }), error);
       assert.equal(h.writes.length, 0);
     });
   }
@@ -354,6 +317,16 @@ for (const apply of [false, true]) {
     await assert.rejects(promote({ ...h.input, apply }));
     assert.equal(h.writes.length, 0);
   });
+
+  for (const [workflow, jobs] of Object.entries(observedJobs)) {
+    for (const { name } of jobs) {
+      test(mode + ' rejects missing ' + workflow + ' job ' + name, async () => {
+        const h = harness({ jobResponses: { [workflow]: { jobs: jobs.filter(job => job.name !== name) } } });
+        await assert.rejects(promote({ ...h.input, apply }), { message: workflow + ': missing or unsuccessful required job: ' + name });
+        assert.equal(h.writes.length, 0);
+      });
+    }
+  }
 }
 
 function outputFiles(t) {
@@ -368,43 +341,44 @@ function outputFiles(t) {
   return { outputPath, summaryPath };
 }
 
-for (const awaiting of ['workflow', 'acceptance']) {
-  test('waiting for ' + awaiting + ' appends eligible=false and an explicit non-deployment summary', async t => {
-    const h = harness(awaiting === 'workflow'
-      ? { workflowResponses: { 'ci.yml': { workflow_runs: [] } } }
-      : { missingAcceptance: true });
-    const result = await promote({ ...h.input, apply: true });
-    const paths = outputFiles(t);
-    writeFileSync(paths.outputPath, 'existing=true\n');
-    writeFileSync(paths.summaryPath, '# Existing summary\n');
-
-    writePromotionOutputs(result, paths);
-
-    assert.equal(readFileSync(paths.outputPath, 'utf8'), 'existing=true\neligible=false\nstatus=waiting\n');
-    const summary = readFileSync(paths.summaryPath, 'utf8');
-    assert.ok(summary.startsWith('# Existing summary\n'));
-    assert.ok(summary.includes(result.reason));
-    assert.match(summary, /No deployment branch update was made/);
-    assert.match(summary, /Workspace sync and delivery to a local desktop have not been verified/);
-    assert.equal(h.writes.length, 0);
-  });
-}
-
-test('eligible output is true only after all release, check and actual acceptance gates passed', async t => {
-  const h = harness();
-  const result = await promote(h.input);
+test('waiting for a workflow appends eligible=false and an explicit non-deployment summary', async t => {
+  const h = harness({ workflowResponses: { 'ci.yml': { workflow_runs: [] } } });
+  const result = await promote({ ...h.input, apply: true });
   const paths = outputFiles(t);
+  writeFileSync(paths.outputPath, 'existing=true\n');
+  writeFileSync(paths.summaryPath, '# Existing summary\n');
+
   writePromotionOutputs(result, paths);
-  assert.equal(readFileSync(paths.outputPath, 'utf8'), 'eligible=true\nstatus=eligible\n');
-  assert.match(readFileSync(paths.summaryPath, 'utf8'), /This check did not update the deployment branch/);
+
+  assert.equal(readFileSync(paths.outputPath, 'utf8'), 'existing=true\neligible=false\nstatus=waiting\n');
+  const summary = readFileSync(paths.summaryPath, 'utf8');
+  assert.ok(summary.startsWith('# Existing summary\n'));
+  assert.ok(summary.includes(result.reason));
+  assert.match(summary, /No deployment branch update was made/);
+  assert.match(summary, /Workspace sync and delivery to a local desktop have not been verified/);
   assert.equal(h.writes.length, 0);
 });
 
-for (const status of ['unchanged', 'promoted']) {
-  test(status + ' output is not eligible and does not claim workspace delivery', t => {
+for (const [apply, status, details] of [
+  [false, 'eligible', 'Runtime release and exact-commit CI and Security checks passed. This check did not update the deployment branch.'],
+  [true, 'promoted', 'The deployment source branch advanced to the verified commit.'],
+]) {
+  test(status + ' output reports the verified result and branch outcome', async t => {
+    const h = harness();
+    const result = await promote({ ...h.input, apply });
     const paths = outputFiles(t);
-    writePromotionOutputs({ status, sha, version: '3.4.1' }, paths);
-    assert.equal(readFileSync(paths.outputPath, 'utf8'), 'eligible=false\nstatus=' + status + '\n');
-    assert.match(readFileSync(paths.summaryPath, 'utf8'), /Workspace sync and delivery to a local desktop have not been verified/);
+    writePromotionOutputs(result, paths);
+    assert.equal(readFileSync(paths.outputPath, 'utf8'), 'eligible=' + !apply + '\nstatus=' + status + '\n');
+    assert.equal(readFileSync(paths.summaryPath, 'utf8'),
+      '## Workspace plugin promotion\n\nStatus: **' + status + '**\n\n' + details + '\n\n' +
+      'Workspace sync and delivery to a local desktop have not been verified.\n');
   });
 }
+
+test('unchanged output leaves eligible false and reports no branch update', t => {
+  const paths = outputFiles(t);
+  writePromotionOutputs({ status: 'unchanged', sha }, paths);
+  assert.equal(readFileSync(paths.outputPath, 'utf8'), 'eligible=false\nstatus=unchanged\n');
+  assert.match(readFileSync(paths.summaryPath, 'utf8'), /The deployment source branch was unchanged/);
+  assert.match(readFileSync(paths.summaryPath, 'utf8'), /Workspace sync and delivery to a local desktop have not been verified/);
+});

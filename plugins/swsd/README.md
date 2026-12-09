@@ -55,4 +55,4 @@ To remove the local app and tools, close apps using SWSD and select **Diagnostic
 - Local tools, companion files, and data live under `%LOCALAPPDATA%\swsd-mcp`. The Start launcher lives under the per-user Programs folder, normally `%LOCALAPPDATA%\Programs\SWSD Setup`.
 - Corporate script-signing, AppLocker, and WDAC policies still apply. This is a Windows desktop integration; installation does not create a web/mobile connection or hosted service.
 
-See [SWSD MCP documentation](https://mcp-swsd.pages.dev/) and `ADMIN.md` for deployment and acceptance checks.
+See [SWSD MCP documentation](https://mcp-swsd.pages.dev/) and the [Windows deployment guide](ADMIN.md).

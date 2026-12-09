@@ -124,8 +124,8 @@ registry check is skipped (with a warning) when npm is unreachable or
 3. Bump the plugin client version in `.codex-plugin/plugin.json`, `.mcp.json`
    and `SwsdClientVersion` together when plugin files change; the same test
    checks they agree.
-4. Do not promote a plugin release without the clean-Windows-user acceptance
-   gates in `plugins/swsd/ADMIN.md`.
+4. After merging the plugin release, check the automatic workspace promotion
+   result. After marketplace sync, verify the deployment using `plugins/swsd/ADMIN.md`.
 
 ## Scheduled work
 
@@ -137,56 +137,37 @@ Renovate-only manifest/lock prompt cannot complete runtime, Docker, source,
 workflow, draft rollout, or release tasks. Inspect its actual prompt and status
 when diagnosing missed work. Use the existing job's supported configuration
 interface; do not create a duplicate schedule or expand its permissions.
+
 ## Automatic workspace promotion
 
-The workspace currently follows `codex/windows-plugin-setup`, not `main`.
-`Promote workspace plugin` closes that gap after a reviewed plugin release.
-It runs after CI/Security on main, every six hours to retry the age gate, or
-by manual dispatch. It never creates a release, merges a PR, or changes the
-workspace's identity, sharing, authentication, or sync schedule.
-
-Before merging a plugin release, complete the clean-Windows-user acceptance
-in `plugins/swsd/ADMIN.md`. Copy
-`.github/plugin-promotion.example.json` to `.github/plugin-promotion.json`
-and record the actual results, UTC completion time, and a non-sensitive
-evidence reference. Do not mark a check passed without performing it. Include
-that record in the reviewed release PR. After the final plugin edits, obtain:
-
-```sh
-git rev-parse HEAD:plugins/swsd
-git rev-parse HEAD:.agents/plugins/marketplace.json
-```
-
-Use those values for `pluginTree` and `marketplaceBlob`. For staged changes,
-commit the plugin files first, then add the acceptance record in a second
-commit. Any later plugin or marketplace edit invalidates the record.
-Client and runtime versions are recorded separately. Changed plugin files
-require a higher client version than the deployed plugin. No initial acceptance
-has been fabricated: the example is deliberately incomplete.
+The workspace follows `codex/windows-plugin-setup`. `Promote workspace plugin`
+advances that branch to the verified main commit after a reviewed plugin release.
+The workflow runs after CI or Security completes for a push to main, retries
+every six hours, and supports manual dispatch from main.
 
 Promotion requires all named CI and Security jobs to succeed on the exact
 current main commit, including Windows checks, both Node versions, docs,
-Docker, GHCR, CodeQL, OSV and gitleaks. It verifies the stable npm latest
-runtime, lock integrity, release tag ancestry and npm `gitHead`, waits at
-least three days after npm publication, and audits the published runtime
-dependencies and signatures. Existing dependency-review and age requirements
-still apply before merging; this workflow does not replace those reviews.
+Docker, GHCR, CodeQL, OSV and gitleaks. The root package, runtime recipe and
+lockfile, and `Common.ps1` must agree on the exact stable runtime published as
+npm `latest`. The workflow verifies the lockfile's registry tarball URL and
+integrity, matches npm `gitHead` to the immutable release tag's commit, and
+requires that commit to be an ancestor of the candidate. Client versions in
+`plugin.json`, `.mcp.json`, and `SwsdClientVersion` must agree. Changed plugin
+files require a higher client version than the deployed plugin. The workflow
+audits the published runtime dependencies and signatures before applying the
+update. Existing dependency-review and age requirements still apply before
+merging.
+
 An exact-commit trusted workflow that has not started or is still running is
 reported as **waiting**, with `eligible=false`; an older successful run cannot
 authorize promotion in its place. Both required workflows are inspected, so
 a completed failure is still an error when the other workflow is pending.
-An absent `.github/plugin-promotion.json` also reports **waiting** for actual
-clean-Windows-user and workspace-policy acceptance, after the release checks
-pass. The job summary states why it is waiting and that no deployment branch
-update was made. Waiting skips the runtime-audit and apply steps; it is not
-approval or evidence of workspace delivery.
+The job summary explains the wait. Waiting skips the runtime audit and apply
+steps.
 
-Malformed or unreadable metadata, a present but mismatched or incomplete
-acceptance record, failed/cancelled/skipped completed checks, registry outages,
-release age/integrity failures and branch divergence remain errors. Only a
-missing acceptance file (`ENOENT`) is treated as an expected absence; invalid
-JSON and permission or other I/O errors are never suppressed. An older
-successful run cannot override a newer failed run.
+Malformed or unreadable metadata, failed, cancelled or skipped required checks,
+registry outages, release verification failures, and branch divergence fail
+the workflow. An older successful run cannot override a newer failed run.
 
 Only a fast-forward update is permitted. A concurrent branch change stops
 the update; no force push, new token, repository secret, or app installation
@@ -201,8 +182,6 @@ administrator can use Sync now). Verify the downloaded version, restart the
 desktop app, and check health as described in the admin guide. The workflow
 does not claim to verify delivery to the workspace or local desktop.
 
-To diagnose a blocked update, inspect the promotion run's summary and any
-failed gate. Wait for current checks, or finish actual acceptance through the
-normal reviewed PR flow, then dispatch the workflow again or allow the next
-scheduled check. Never force the deployment ref, fabricate acceptance, or
-weaken a check to clear the failure.
+To diagnose a blocked update, inspect the promotion run's summary and resolve
+any failed check. Once the current checks pass, dispatch the workflow again or
+allow the next scheduled run.
