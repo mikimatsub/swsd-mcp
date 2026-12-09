@@ -247,20 +247,24 @@ it.each([
   ['swsd_create_incident_task', '2026-12-16', '2026-12-16T12:00:00.000-05:00', false],
   ['swsd_update_task', '2026-12-16', '2026-12-16T12:00:00.000-05:00', false],
   ['swsd_update_task', '2026-12-16T15:00:00Z', '2026-12-16T10:00:00.000-05:00', false],
-] as const)('W5 %s reads due_at %s back as %s (warn=%s)', async (tool, due_at, stored, warn) => {
+] as const)('W5 %s reads due_at %s back as %s (mismatch=%s)', async (tool, due_at, stored, mismatch) => {
   const create = tool === 'swsd_create_incident_task';
-  const { data, requests } = await call(tool, { incident_id: id, name: 'Task', due_at, ...(!create && { task_id: 42 }) },
+  const { data, requests, result } = await call(tool, { incident_id: id, name: 'Task', due_at, ...(!create && { task_id: 42 }) },
     (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, name: 'Task', due_at: stored })
       : json(create ? { ...liveTask, due_at } : 'ok'));
   expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
     [create ? 'POST' : 'PUT', create ? writeTaskCollection : writeTaskPath], ['GET', writeTaskPath],
   ]);
   expect(JSON.parse(String(requests[0]?.body)).task.due_at).toBe(due_at);
-  expect(data?.task).toMatchObject({ due_at: stored });
-  if (warn) {
-    expect(data?.warning).toContain(stored);
-    expect(data?.warning).toContain('YYYY-MM-DD');
-  } else expect(data).not.toHaveProperty('warning');
+  expect(Boolean(result.isError)).toBe(mismatch);
+  if (mismatch) {
+    expect(data).toMatchObject({ id: 42, task_id: 42, incident_id: id, mismatched_fields: ['due_at'],
+      ...(create && { created: true }) });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining(create ? 'SWSD created task 42' : 'update to Task 42') });
+  } else {
+    expect(data?.task).toMatchObject({ due_at: stored });
+    expect(data?.warnings).toEqual(due_at.includes('T') ? [expect.stringContaining(stored)] : undefined);
+  }
 });
 
 const liveAttachments = [{ id: 51, filename: 'example.png' }, { id: 52, filename: 'example.txt' }];
@@ -528,7 +532,8 @@ it.each([
   const { result, requests } = await call('swsd_create_group', { name: 'Example team' }, (_url, request) =>
     request?.method === 'POST' ? json({ id: 31, name: 'Example team' }, undefined, 201) : json(body, undefined, status));
   expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([['POST', '/groups.json'], ['GET', '/groups/31.json']]);
-  expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/acknowledged.*group ID 31[\s\S]*Retry verification only/) }] });
+  expect(result).toMatchObject({ isError: true, structuredContent: { created: true, id: 31, group_id: 31 },
+    content: [{ text: expect.stringMatching(/SWSD created group 31[\s\S]*Retry verification only/) }] });
 });
 
 it('recovers an acknowledged group creation using the exact identity read in its hint', async () => {
@@ -3151,6 +3156,8 @@ it.each([
   });
   const unchanged = await run(key === 'comment' ? { body: 'Old' } : { name: 'Old', completed_at: null });
   expect(unchanged.result.isError).toBe(true);
+  expect(unchanged.data).toMatchObject({ id: target, acknowledged: true, verified: false });
+  expect(unchanged.result.content[0]).toMatchObject({ text: expect.stringContaining(String(target)) });
   expect(unchanged.result.content).toMatchObject([{ text: expect.stringContaining('did not match') }]);
   expect(unchanged.data?.changed_fields).toBeUndefined();
   for (const unverified of [await run({}), await run({}, 503)]) {
@@ -3318,25 +3325,26 @@ it('R9 #10 distinguishes an invalid completion timestamp from a trimmed legacy c
 });
 
 it.each(['problems', 'changes', 'releases'].flatMap(record_type => [
-  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T22:00:00.000-05:00', warn: true },
-  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T10:00:00.000-05:00', warn: false },
-  { due: '2026-12-16', stored: '2026-12-16T12:00:00.000-05:00', warn: false },
-  { due: '2026-12-16T15:00:00Z', stored: undefined, warn: true },
-].map(test => ({ record_type, ...test }))))('R9 #11 verifies $record_type due date $due against $stored', async ({ record_type, due, stored, warn }) => {
+  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T22:00:00.000-05:00', mismatch: true },
+  { due: '2026-12-16T15:00:00.548Z', stored: '2026-12-16T10:00:00.000-05:00', mismatch: false },
+  { due: '2026-12-16', stored: '2026-12-16T12:00:00.000-05:00', mismatch: false },
+  { due: '2026-12-16T15:00:00Z', stored: undefined, mismatch: false },
+].map(test => ({ record_type, ...test }))))('R9 #11 verifies $record_type due date $due against $stored', async ({ record_type, due, stored, mismatch }) => {
   const create = { record_type, record_id: id, name: 'Task', due_at: due };
   const { data, result, requests } = await call('swsd_create_record_task', create, (url, init) => {
     if (init?.method === 'POST') return json({ id: 42, name: 'Task', due_at: due });
     return stored ? json([{ task: { id: 42, name: 'Task', due_at: stored } }], capturedPaging(url, 1)) : json({}, undefined, 503);
   });
-  expect(result.isError).toBeUndefined();
+  expect(Boolean(result.isError)).toBe(mismatch);
   expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
   expect(JSON.parse(String(requests[0]?.body))).toMatchObject({ task: { due_at: due } });
   if (!stored) {
     expect(data).toMatchObject({ acknowledged: true, verified: false, task_id: 42, warning: expect.stringContaining('before repeating') });
+  } else if (mismatch) {
+    expect(data).toMatchObject({ created: true, id: 42, task_id: 42, mismatched_fields: ['due_at'] });
   } else {
     expect(data?.task).toMatchObject({ id: 42, due_at: stored });
-    if (warn) expect(data?.warning).toContain(stored);
-    else expect(data?.warning).toBeUndefined();
+    expect(data?.warnings).toEqual(due.includes('T') ? [expect.stringContaining(stored)] : undefined);
   }
 });
 
@@ -3362,7 +3370,7 @@ it.each([
 });
 
 it('R10 normalizes initial problem state and detects a write response that only echoes the requested state', async () => {
-  const created = { id, name: 'Example problem', state: 'Known_Issue' };
+  const created = { id, number: 304, name: 'Example problem', state: 'Known_Issue' };
   const run = (state: string) => call('swsd_create_problem', { name: created.name, state: 'Known Issue' }, (_url, init) =>
     init?.method === 'POST' ? json(created) : json({ ...created, state }));
   const good = await run('Known_Issue');
@@ -3371,6 +3379,7 @@ it('R10 normalizes initial problem state and detects a write response that only 
   const bad = await run('Open');
   expect(bad.result.isError).toBe(true);
   expect(bad.result.content[0]).toMatchObject({ text: expect.stringContaining('stored state did not match') });
+  expect(bad.data).toMatchObject({ id, number: 304, problem_id: id, created: true, mismatched_fields: ['state'] });
 });
 
 it('R10 matches and excludes problem states using swapped display and wire forms', async () => {
@@ -3401,6 +3410,89 @@ it('R10 warns when a warranty date changes calendar day despite being on the req
     (url, init) => init?.method === 'PUT' ? json(warranty) : json([warranty], capturedPaging(url, 1)));
   expect(result.isError).toBe(true);
   expect(result.content[0]).toMatchObject({ text: expect.stringContaining('stored end_date did not match') });
+});
+
+const requestedStart = '2026-12-10T04:38:30.548Z';
+const requestedEnd = '2026-12-11T04:38:30.549Z';
+const storedStart = '2026-12-09T23:38:30.000-05:00';
+const storedEnd = '2026-12-10T23:38:30.000-05:00';
+
+it('R12 accepts both whole-second timestamps in the captured change creation response', async () => {
+  const requested = { planned_start_at: requestedStart, planned_end_at: requestedEnd };
+  const stored = { planned_start_at: storedStart, planned_end_at: storedEnd };
+  const change = { id, number: 304, name: 'Change', ...stored };
+  const { data, requests, result } = await call('swsd_create_change', { name: change.name, ...requested },
+    () => json(change, undefined, 201));
+  expect(requests.map(request => request.method)).toEqual(['POST']);
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({ change: { name: change.name, ...requested } });
+  expect(result.isError).toBeUndefined();
+  expect(data).toMatchObject({ change, warnings: [expect.stringContaining(storedStart), expect.stringContaining(storedEnd)] });
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('Created change ' + id) });
+});
+
+it.each([
+  { tool: 'swsd_update_change', args: { id }, key: 'change', field: 'planned_start_at' },
+  { tool: 'swsd_create_release', args: { name: 'Release' }, key: 'release', field: 'planned_start_at' },
+  { tool: 'swsd_update_release', args: { id }, key: 'release', field: 'planned_end_at' },
+  { tool: 'swsd_add_hardware_warranty', args: { hardware_id: id, service: 'Warranty' }, key: 'warranty', field: 'end_date' },
+  { tool: 'swsd_update_hardware_warranty', args: { hardware_id: id, warranty_id: id }, key: 'warranty', field: 'end_date' },
+  { tool: 'swsd_create_contract', args: { name: 'Contract', manufacturer_name: 'Manufacturer' }, key: 'contract', field: 'start_date' },
+  { tool: 'swsd_update_contract', args: { id }, key: 'contract', field: 'end_date' },
+  { tool: 'swsd_create_incident', args: { name: 'Incident' }, key: 'incident', field: 'due_at' },
+  { tool: 'swsd_update_incident', args: { id }, key: 'incident', field: 'due_at' },
+  { tool: 'swsd_create_incident_task', args: { incident_id: id, name: 'Task' }, key: 'task', field: 'due_at' },
+  { tool: 'swsd_update_task', args: { incident_id: id, task_id: id }, key: 'task', field: 'due_at' },
+])('R12 accepts whole-second rounding for $tool $field', async ({ tool, args, key, field }) => {
+  const rounded = '2026-12-09T23:38:31.000-05:00';
+  const row = { id, number: 304, name: 'Example', [field]: rounded };
+  const { result, data, requests } = await call(tool, { ...args, [field]: requestedStart }, () => json({ [key]: row }));
+  expect(JSON.parse(String(requests[0]?.body))[key][field]).toBe(requestedStart);
+  expect(requests.filter(request => request.method !== 'GET')).toHaveLength(1);
+  expect(result.isError).toBeUndefined();
+  expect(data?.[key]).toMatchObject({ id, [field]: rounded });
+  expect(data?.warnings).toEqual([expect.stringContaining(rounded)]);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining(rounded) });
+});
+
+it.each([
+  { tool: 'swsd_create_purchase_order', args: { name: 'Order', vendor_name: 'Vendor', buyer_email: email }, field: 'order_date' },
+  { tool: 'swsd_update_purchase_order', args: { id }, field: 'due_date' },
+])('R12 $tool verifies the calendar date in a stored timestamp with milliseconds', async ({ tool, args, field }) => {
+  const calendarDate = '2026-12-09';
+  const row = { id, [field]: '2026-12-09T23:38:30.548-05:00' };
+  const { result, data, requests } = await call(tool, { ...args, [field]: calendarDate }, () => json({ purchase_order: row }));
+  expect(JSON.parse(String(requests[0]?.body)).purchase_order[field]).toBe(calendarDate);
+  expect(result.isError).toBeUndefined();
+  expect(data?.purchase_order).toMatchObject(row);
+  expect(data?.warnings).toBeUndefined();
+});
+
+it.each(['create', 'update'])('R12 %s reports identity for a real mismatch alongside a normalized date', async action => {
+  const tool = `swsd_${action}_change`;
+  const dateFields = { planned_start_at: requestedStart, planned_end_at: requestedEnd };
+  const saved = { id, planned_start_at: storedStart, planned_end_at: '2026-12-10T23:38:32.000-05:00' };
+  const { result, data, requests } = await call(tool, {
+    ...(action === 'create' ? { name: 'Change' } : { id }), ...dateFields,
+  }, (_url, init) => init?.method === 'GET' ? json(saved) : json({ change: { id, number: '304' } }));
+  expect(requests.map(request => request.method)).toEqual([action === 'create' ? 'POST' : 'PUT', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ id, number: 304, acknowledged: true, verified: false, mismatched_fields: ['planned_end_at'],
+    ...(action === 'create' && { created: true }) });
+  expect(result.content[0]).toMatchObject({
+    text: expect.stringContaining(`${action === 'create' ? 'SWSD created' : 'SWSD acknowledged the update to'} change ${id} (number 304)`),
+  });
+});
+
+it('R12 time-track writes keep server-managed timestamps and name the entry when saved minutes differ', async () => {
+  const timeTrack = { id: 42, name: 'Work log', minutes: '30', created_at: requestedStart, updated_at: storedEnd };
+  const update = { object_type: 'changes', id, time_track_id: 42, minutes_parsed: 30 };
+  const good = await call('swsd_update_time_track', update, () => json(timeTrack));
+  expect(JSON.parse(String(good.requests[0]?.body))).toEqual({ time_track: { minutes_parsed: 30 } });
+  expect(good.data?.time_track).toMatchObject({ id: 42, created_at: requestedStart, updated_at: storedEnd });
+  const bad = await call('swsd_update_time_track', update, () => json({ ...timeTrack, minutes: '15' }));
+  expect(bad.result.isError).toBe(true);
+  expect(bad.data).toMatchObject({ id: 42, time_track_id: 42, mismatched_fields: ['minutes_parsed'] });
+  expect(bad.result.content[0]).toMatchObject({ text: expect.stringContaining('Time entry 42') });
 });
 
 it.each(['create', 'update'])('R10 %s vendor sends a named vendor type and verifies its stored name', async action => {

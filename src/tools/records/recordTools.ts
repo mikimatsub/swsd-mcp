@@ -10,7 +10,7 @@ import {
 } from '../../schemas/record.js';
 import { GetAssetInput, ListAssetsInput, ListHardwareAssetsInput } from '../../schemas/asset.js';
 import { validateListFilters } from '../../schemas/listFilters.js';
-import { EmailInput, MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS } from '../../schemas/limits.js';
+import { EmailInput, IsoDateOrDateTimeInput, MAX_LABEL_CHARS, MAX_LONG_TEXT_CHARS } from '../../schemas/limits.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
@@ -25,7 +25,7 @@ import {
   type LifecycleWriteFields,
 } from '../../swsd/mappers/record.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite, writeDateFields } from '../shared/writeResult.js';
+import { isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifiedWriteResult, verifyWrite, writeDateFields } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const PersonOutput = z
@@ -141,6 +141,7 @@ const UpdatePrinterInput = z.object({
 
 const RecordTextInput = z.string().max(MAX_LONG_TEXT_CHARS);
 const RecordDateInput = z.iso.date().max(MAX_LABEL_CHARS);
+const ContractDateInput = z.union([RecordDateInput, IsoDateOrDateTimeInput.options[1]]);
 const CurrencyInput = z.string().max(MAX_LABEL_CHARS).regex(/^[A-Z]{3}$/, 'Use a three-letter uppercase currency code.');
 const ProcurementLocationFields = {
   site_name: RecordLabelInput.optional(),
@@ -157,8 +158,8 @@ const CreateContractInput = z.object({
   type: RecordLabelInput.optional(),
   status_name: RecordLabelInput.optional(),
   manufacturer_name: RecordLabelInput.trim().min(1).describe('Required on create. Name of the manufacturer.'),
-  start_date: RecordDateInput.optional(),
-  end_date: RecordDateInput.optional(),
+  start_date: ContractDateInput.optional(),
+  end_date: ContractDateInput.optional(),
   ...ProcurementLocationFields,
   note: RecordTextInput.optional(),
 });
@@ -570,16 +571,18 @@ function registerCreateTool(
         let record = await mutationRecord(response, cfg.root, toGenericRecordDetail);
         if (!record) return unresolvedWrite(response, `created-${cfg.root}`, `${cfg.labelSingular} creation accepted`);
         const requested = writeDateFields(payload[cfg.root]!);
+        let evidence;
         if (Object.keys(requested).length) {
           const { id } = record;
-          const evidence = await verifyWrite(response, cfg.root, id, requested,
+          evidence = await verifyWrite(response, cfg.root, id, requested,
             () => readWriteDetail(ctx.client, pathJson(`${cfg.collectionPath}/${id}`)));
-          const unverified = unverifiedWrite(response, cfg.labelSingular, { id }, evidence, 'creation');
+          const unverified = unverifiedWrite(response, cfg.labelSingular, { id }, evidence, 'creation',
+            { id, number: wireId(record.number) });
           if (unverified) return unverified;
           record = toGenericRecordDetail(evidence!.raw)!;
         }
         const name = typeof record.name === 'string' ? `: ${record.name}` : '';
-        return structuredResult({ [cfg.root]: record }, `Created ${cfg.labelSingular} ${String(record.id)}${name}`);
+        return verifiedWriteResult({ [cfg.root]: record }, `Created ${cfg.labelSingular} ${String(record.id)}${name}`, evidence);
       } catch (err) {
         return mapSwsdError(err);
       }
@@ -622,7 +625,7 @@ function registerUpdateTool(
         if (unverified) return unverified;
         const detail = toGenericRecordDetail(verify!.raw)!;
         const name = typeof detail.name === 'string' ? `: ${detail.name}` : '';
-        return structuredResult({ [cfg.root]: detail }, `Updated ${cfg.labelSingular} ${String(detail.id)}${name}`);
+        return verifiedWriteResult({ [cfg.root]: detail }, `Updated ${cfg.labelSingular} ${String(detail.id)}${name}`, verify);
       } catch (err) {
         return mapSwsdError(err);
       }
@@ -696,13 +699,15 @@ function registerRecordWrite(
         if (verifyContractStatus) requested.status = fields.status;
         if (write.root === 'vendor' && fields.vendor_type !== undefined) requested.vendor_type = fields.vendor_type;
         if (write.root === 'hardware' && fields.ip_address !== undefined) requested.ip_address = fields.ip_address;
-        const returnedId = wireId(unwrapRecord(response.body, write.root)?.id);
+        const receipt = unwrapRecord(response.body, write.root);
+        const returnedId = wireId(receipt?.id);
         const recordId = id ?? returnedId;
         const canVerify = returnedId === recordId || isWriteAcknowledgement(response) ||
           (verifyContractStatus && update && returnedId === undefined);
         let detail;
+        let evidence;
         if (recordId !== undefined && Object.keys(requested).length && canVerify) {
-          const evidence = await verifyWrite(response, write.root, recordId,
+          evidence = await verifyWrite(response, write.root, recordId,
             requested, () => readWriteDetail(ctx.client, pathJson(`${cfg.collectionPath}/${recordId}`)), {
               readBack: verifyContractStatus,
               stored: (row, key) => {
@@ -711,7 +716,8 @@ function registerRecordWrite(
                 return row[key];
               },
             });
-          const unverified = unverifiedWrite(response, cfg.labelSingular, { id: recordId }, evidence, update ? 'update' : 'creation');
+          const unverified = unverifiedWrite(response, cfg.labelSingular, { id: recordId }, evidence, update ? 'update' : 'creation',
+            { id: recordId, number: wireId(receipt?.number) });
           if (unverified) return unverified;
           detail = toGenericRecordDetail(evidence!.raw);
         } else {
@@ -724,11 +730,12 @@ function registerRecordWrite(
             update ? { id, changed_fields: changed } : {});
         }
         const name = typeof detail.name === 'string' ? `: ${detail.name}` : '';
-        return structuredResult(
+        return verifiedWriteResult(
           { [detailKey]: detail, ...(update ? { changed_fields: changed } : {}) },
           update
             ? `Updated ${cfg.labelSingular} ${String(detail.id)} (${changed.join(', ')}).`
             : `Created ${cfg.labelSingular} ${String(detail.id)}${name}`,
+          evidence,
         );
       } catch (err) {
         return mapSwsdError(err, validation => {

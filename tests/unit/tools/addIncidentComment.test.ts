@@ -117,6 +117,7 @@ describe('swsd_add_incident_comment — notification callbacks', () => {
     const result = await invoke({ incident_id: 180457930, body, is_private: true });
     expect(result.isError).toBe(true);
     expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/Privacy mismatch:.*88888.*as public.*private was requested/) });
+    expect(result.structuredContent).toMatchObject({ id: 88888, comment_id: 88888, created: true, mismatched_fields: ['is_private'] });
   });
 
   it('previews callbacks on the resolved incident without sending a write in dry-run', async () => {

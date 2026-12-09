@@ -250,13 +250,14 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
     });
 
     if (spec.dates.length) {
-      it('accepts ISO calendar dates and rejects invalid dates or datetimes', () => {
+      it('validates calendar dates and accepts offset datetimes on contracts', () => {
         const { schema } = setup(name);
         for (const field of spec.dates) {
           for (const value of ['2026-01-01', '2028-02-29']) {
             expect(schema.safeParse({ ...input, [field]: value }).success, field).toBe(true);
           }
-          for (const value of ['', '2026-02-29', '2026-02-30', '2026-13-01', '01/01/2026', '2026-01-01T00:00:00Z', 'x'.repeat(MAX_LABEL_CHARS + 1), 42]) {
+          expect(schema.safeParse({ ...input, [field]: '2026-01-01T00:00:00.548Z' }).success, field).toBe(spec.stem === 'contract');
+          for (const value of ['', '2026-02-29', '2026-02-30', '2026-13-01', '01/01/2026', '2026-01-01T00:00:00', 'x'.repeat(MAX_LABEL_CHARS + 1), 42]) {
             expect(schema.safeParse({ ...input, [field]: value }).success, field).toBe(false);
           }
         }

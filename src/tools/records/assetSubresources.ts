@@ -11,10 +11,10 @@ import { toGenericRecordDetail } from '../../swsd/mappers/record.js';
 import { PageWalk } from '../../swsd/pagination.js';
 import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { findListItem } from '../../swsd/list-helper.js';
-import { matchesStoredDate } from '../../utils/incidentTimestamp.js';
+import { compareIncidentTimestamps, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite, writeDateFields } from '../shared/writeResult.js';
+import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifiedWriteResult, verifyWrite, writeDateFields } from '../shared/writeResult.js';
 
 const InternalId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Label = z.string().min(1).max(MAX_LABEL_CHARS);
@@ -132,15 +132,17 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
           return unresolvedWrite(response, `updated-${cfg.root}`, `${cfg.kind} update accepted`);
         }
         const parentId = input[cfg.parent] as number;
-        const childId = update ? wireId(input[cfg.child]) : wireId(unwrapRecord(response.body, cfg.root)?.id);
+        const receipt = unwrapRecord(response.body, cfg.root);
+        const childId = update ? wireId(input[cfg.child]) : wireId(receipt?.id);
         const requested = update ? fields : writeDateFields(fields);
         let record;
+        let evidence;
         if (childId !== undefined && Object.keys(requested).length) {
-          const evidence = await verifyWrite(response, cfg.root, childId, requested, async () =>
+          evidence = await verifyWrite(response, cfg.root, childId, requested, async () =>
             (await findListItem(ctx.client, collectionPath(cfg, parentId) + '.json',
               cfg.children, cfg.root, childId, map)).item);
           const unverified = unverifiedWrite(response, cfg.kind, { [cfg.parent]: parentId, [cfg.child]: childId }, evidence,
-            update ? 'update' : 'creation');
+            update ? 'update' : 'creation', { id: childId, number: wireId(receipt?.number) });
           if (unverified) return unverified;
           record = map(evidence!.raw);
         } else {
@@ -148,10 +150,11 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
         }
         if (!record) return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.root}`,
           `${cfg.kind} ${update ? 'update' : 'creation'} accepted`);
-        return structuredResult(
+        return verifiedWriteResult(
           { [cfg.root]: record, ...(update ? { changed_fields: changed } : {}) },
           (update ? 'Updated ' : 'Added ') + cfg.kind + ' ' + String(record.id) +
             (update ? ' (' + changed.join(', ') + ').' : '.'),
+          evidence,
         );
       } catch (err) {
         return mapSwsdError(err);
@@ -245,8 +248,13 @@ function matchesContractItem(created: Record<string, unknown>, stored: Record<st
   const createdId = wireId(created.id);
   const storedId = wireId(stored.id);
   if (createdId !== undefined && storedId !== undefined && createdId !== storedId) return false;
-  return created.created_at == null || (typeof created.created_at === 'string' &&
-    matchesStoredDate(created.created_at, stored.created_at) === true);
+  if (created.created_at == null) return true;
+  // The receipt timestamp distinguishes otherwise identical items on the same contract.
+  const createdAt = parseIncidentTimestamp(created.created_at);
+  const storedAt = parseIncidentTimestamp(stored.created_at);
+  if (!createdAt || !storedAt || typeof created.created_at !== 'string' || typeof stored.created_at !== 'string') return false;
+  if (created.created_at.length === 10) return created.created_at === stored.created_at.slice(0, 10);
+  return stored.created_at.length > 10 && compareIncidentTimestamps(createdAt, storedAt) === 0;
 }
 
 const contractItemRemovalNote = 'SWSD exposes no item ID for this item. To remove it, edit or delete the contract in SWSD.';
@@ -270,7 +278,11 @@ export function registerAddContractItem(server: McpServer, ctx: ToolContext): vo
       try {
         const response = await ctx.client.post(path, payload);
         const created = unwrapRecord(response.body, 'item');
-        const unverified = () => acknowledgedWrite(response.status, 'Contract item creation accepted', { contract_id });
+        const id = wireId(created?.id);
+        const unverified = () => id === undefined
+          ? acknowledgedWrite(response.status, 'Contract item creation accepted', { contract_id })
+          : acknowledgedWrite(response.status, `SWSD created contract item ${id} on contract ${contract_id}`,
+            { contract_id, item_id: id, id, created: true });
         if (!created || created.name !== fields.name ||
             (fields.version !== undefined && (created.version ?? '') !== fields.version) ||
             (fields.tag !== undefined && (created.tag ?? '') !== fields.tag) ||
@@ -286,10 +298,10 @@ export function registerAddContractItem(server: McpServer, ctx: ToolContext): vo
         if (matches.length !== 1) return unverified();
 
         const item = matches[0]!;
-        const id = wireId(item.id);
-        const note = id === undefined ? contractItemRemovalNote : undefined;
+        const itemId = wireId(item.id);
+        const note = itemId === undefined ? contractItemRemovalNote : undefined;
         return structuredResult(
-          { item: id === undefined ? item : { ...item, id }, verified: true, ...(note ? { note } : {}) },
+          { item: itemId === undefined ? item : { ...item, id: itemId }, verified: true, ...(note ? { note } : {}) },
           `Added and verified contract item ${fields.name}.${note ? ` ${note}` : ''}`,
         );
       } catch (err) {

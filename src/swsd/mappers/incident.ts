@@ -85,6 +85,7 @@ export function toIncidentDetail(raw: unknown): IncidentDetail | null {
 
 export interface IncidentWriteFields {
   name?: string;
+  due_at?: string;
   description?: string;
   priority?: string;
   state?: string;
@@ -124,6 +125,7 @@ export function buildIncidentWritePayload(
 ): { incident: Record<string, unknown> } {
   const incident: Record<string, unknown> = {};
   if (fields.name !== undefined) incident.name = fields.name;
+  if (fields.due_at !== undefined) incident.due_at = fields.due_at;
   if (fields.description !== undefined) incident.description = fields.description;
   if (fields.priority !== undefined) incident.priority = fields.priority;
   if (fields.state !== undefined) incident.state = fields.state;

@@ -7,6 +7,7 @@ import { mapSwsdError } from '../../swsd/errors.js';
 import { record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { InputError, resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { writeVerificationError } from '../shared/writeResult.js';
 import {
   incidentPath, readIncidentForMerge, requireUnchangedFields, verifyIncidentWrite, withIncidentMerge,
 } from './incidentMutation.js';
@@ -160,7 +161,8 @@ export function registerLinkRecordsToIncident(server: McpServer, ctx: ToolContex
             }
             return true;
           });
-          if (!verified) return toolError('Link update sent, outcome unverified. Check the incident in SWSD before trying again.');
+          if (!verified) return writeVerificationError(response.status, 'incident', 'update', before,
+            'Link update sent, outcome unverified.', { incident_id: id });
           return structuredResult(result, `Linked records to incident ${id} and verified the retained links.`);
         });
       } catch (error) {

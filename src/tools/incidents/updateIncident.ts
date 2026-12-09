@@ -10,7 +10,7 @@ import {
   requireUnchangedFields, validateIncidentEdit, withIncidentMerge,
 } from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { readWriteDetail, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
+import { readWriteDetail, unverifiedWrite, verifiedWriteResult, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateIncident(server: McpServer, ctx: ToolContext): void {
@@ -71,7 +71,7 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
           const unverified = unverifiedWrite(response, 'Incident', { incident_id: resolvedId }, verify);
           if (unverified) return unverified;
           const incident = toIncidentDetail(verify!.raw);
-          return structuredResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`);
+          return verifiedWriteResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`, verify);
         };
         return merge ? await withIncidentMerge(ctx, resolvedId, update) : await update();
       } catch (err) {

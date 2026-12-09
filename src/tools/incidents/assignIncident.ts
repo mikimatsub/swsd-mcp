@@ -7,6 +7,7 @@ import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { incidentEditVerifier, incidentPath, incidentSnapshot, validateIncidentEdit, verifyIncidentWrite } from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { writeVerificationError } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerAssignIncident(server: McpServer, ctx: ToolContext): void {
@@ -38,10 +39,12 @@ export function registerAssignIncident(server: McpServer, ctx: ToolContext): voi
         const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload,
           action: `assign incident ${resolvedId} (${changes})` });
         if (gated) return gated;
-        const { body } = await ctx.client.put<unknown>(path, payload);
+        const { body, status } = await ctx.client.put<unknown>(path, payload);
         const verify = incidentEditVerifier(fields, true);
         const incident = verify ? await verifyIncidentWrite(ctx, resolvedId, body, verify) : incidentSnapshot(body, resolvedId);
-        if (!incident) return toolError('Assignment sent, outcome unverified. Check the incident in SWSD before trying again.');
+        if (!incident) return writeVerificationError(status, 'incident', 'update',
+          incidentSnapshot(body, resolvedId) ?? { id: resolvedId }, 'Assignment sent, outcome unverified.',
+          { incident_id: resolvedId });
         return structuredResult({ incident }, `Assigned incident ${resolvedId} (${changes}).`);
       } catch (err) {
         return mapSwsdError(err);

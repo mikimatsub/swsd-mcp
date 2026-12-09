@@ -1,15 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { UpdateTaskInput } from '../../schemas/task.js';
-import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { buildTaskWritePayload, taskCompletion, toTask } from '../../swsd/mappers/task.js';
 import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { acknowledgedWrite, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
-import { parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
-import { taskDueWarning, taskReadBack } from './taskWrite.js';
+import { unverifiedWrite, verifiedWriteResult, verifyWrite } from '../shared/writeResult.js';
+import { taskReadBack } from './taskWrite.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
@@ -41,11 +39,9 @@ export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        // Report a shifted due date with the stored task and a warning. Other fields must match.
-        const { due_at: requestedDue, ...verifiedPayload } = payload.task;
-        const verify = await verifyWrite(response, 'task', task_id, verifiedPayload,
+        const verify = await verifyWrite(response, 'task', task_id, payload.task,
           () => taskReadBack(ctx.client, resolvedIncidentId, task_id), {
-            readBack: requestedDue !== undefined,
+            readBack: due_at !== undefined,
             stored: (raw, field) => {
               if (field === 'is_complete') return taskCompletion(raw);
               return raw[field];
@@ -55,21 +51,10 @@ export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
         const unverified = unverifiedWrite(response, 'Task', ids, verify);
         if (unverified) return unverified;
         const task = toTask(verify!.raw)!;
-        if (due_at !== undefined && verify!.raw.due_at === null) {
-          return toolError('SWSD acknowledged the Task update, but the stored due_at did not match the request.',
-            'Check SWSD before repeating the operation.');
-        }
-        if (due_at !== undefined && !parseIncidentTimestamp(task.due_at)) {
-          return acknowledgedWrite(response.status, 'Task update accepted', ids);
-        }
-        const warning = taskDueWarning(due_at, task.due_at);
-        const verifiedFields = warning ? changed.filter(field => field !== 'due_at') : changed;
-        const summary = warning && !verifiedFields.length
-          ? `SWSD acknowledged the due date update for task ${task_id} on incident ${resolvedIncidentId}.`
-          : `Updated task ${task_id} on incident ${resolvedIncidentId} (${verifiedFields.join(', ')}).`;
-        return structuredResult(
-          { task: { ...task, is_complete: task.completed }, changed_fields: verifiedFields, ...(warning && { warning }) },
-          warning ? `${summary} ${warning}` : summary,
+        return verifiedWriteResult(
+          { task: { ...task, is_complete: task.completed }, changed_fields: changed },
+          `Updated task ${task_id} on incident ${resolvedIncidentId} (${changed.join(', ')}).`,
+          verify,
         );
       } catch (err) {
         return mapSwsdError(err);

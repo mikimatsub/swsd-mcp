@@ -47,7 +47,7 @@ export function registerCreateProblem(server: McpServer, ctx: ToolContext): void
               readBack: true,
               stored: row => typeof row.state === 'string' ? problemStateForWrite(row.state) : row.state,
             });
-          const unverified = unverifiedWrite(response, 'problem', { problem_id: id }, evidence, 'creation');
+          const unverified = unverifiedWrite(response, 'problem', { problem_id: id }, evidence, 'creation', problem);
           if (unverified) return unverified;
           problem = toProblemDetail(evidence!.raw)!;
         }

@@ -59,6 +59,11 @@ it('checks the published tool contracts plus intentional input changes', async (
       const additions = name === 'swsd_ticket_stats' ? ['result_format', 'group']
         : negotiatedTools.has(name) ? ['result_format'] : [];
       if (name === 'swsd_delete_incident') additions.push('delete_attachments', 'confirm_attachment_ids');
+      if (name === 'swsd_create_incident' || name === 'swsd_update_incident') {
+        additions.push('due_at');
+        const dueAt = currentProperties.due_at as { anyOf: { format: string }[] };
+        expect(dueAt.anyOf.map(branch => branch.format).sort()).toEqual(['date', 'date-time']);
+      }
       if (taskLists.has(name)) additions.push('include_completed_at');
       for (const key of additions) {
         expect(currentProperties, name).toHaveProperty(key);
@@ -69,6 +74,13 @@ it('checks the published tool contracts plus intentional input changes', async (
         const dueAt = currentProperties.due_at as { anyOf: { format: string }[] };
         expect(dueAt.anyOf.map(branch => branch.format).sort()).toEqual(['date', 'date-time']);
         currentProperties.due_at = dueAt.anyOf.find(branch => branch.format === 'date-time');
+      }
+      if (name === 'swsd_create_contract' || name === 'swsd_update_contract') {
+        for (const field of ['start_date', 'end_date']) {
+          const date = currentProperties[field] as { anyOf: { format: string }[] };
+          expect(date.anyOf.map(branch => branch.format).sort()).toEqual(['date', 'date-time']);
+          currentProperties[field] = date.anyOf.find(branch => branch.format === 'date');
+        }
       }
       // Round 1 increased the stats scan defaults to fit the observed tenant population.
       if (name === 'swsd_ticket_stats') {

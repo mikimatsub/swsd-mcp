@@ -133,19 +133,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Record tasks: creating a task on a problem, change, or release returns the
   available task details from SWSD's response or the parent's task list. This
   can include the name, assignee, due date, and completion state.
-- Task due times: the tools report the due time SWSD saved and warn when it
-  differs from the time requested or cannot be verified. Task create and
-  update also accept date-only values.
+- Task due times: task create and update accept date-only values and report
+  when the stored due time cannot be verified.
 - Time tracking: updates that returned a parse error after SWSD saved them now
   read the time entry back and check the stored values. Lists also accept
   entries wrapped in a time-track object.
 - Vendors: creating or changing a vendor sends the vendor type in the format
   SWSD accepts and checks the saved type. Validation messages explain which
   type to supply when SWSD rejects it.
-- Write dates: a date-only value is compared with the calendar date in SWSD's
-  saved time zone offset. Where a tool accepts a date and time, equivalent
-  offsets count as the same instant. This covers verified dates on hardware
-  warranties, procurement records, changes, releases, and tasks.
+- Write dates: saving a timestamp could report an error when SWSD dropped or
+  rounded milliseconds. These writes now succeed with a warning when SWSD
+  only changes precision or the time zone offset. Date-only inputs still use
+  the calendar day in SWSD's saved time zone.
 - Comment privacy: when a new comment can be identified, the tools read its
   saved visibility and report if it differs or cannot be verified. The message
   identifies the comment so you can check it in SWSD.
@@ -154,6 +153,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result when needed and report mismatches on the fields they verify. If a
   confirming read is unavailable, the tool can report the acknowledgement
   with a warning to check SWSD before trying again.
+- Write mismatches: an error after a record was saved could omit its ID. The
+  error now identifies the record, including its number when available, so
+  you can inspect the result before retrying.
 - Attachments and memberships: when SWSD acknowledges a file upload or a group
   membership addition without returning the record, the tools report that
   acknowledgement and ask you to check the result before trying again.

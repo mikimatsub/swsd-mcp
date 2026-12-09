@@ -30,7 +30,7 @@ import {
 } from '../../swsd/mappers/lookup.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, unresolvedWrite, writeVerificationError } from '../shared/writeResult.js';
 import { groupRecord, wireId } from '../../swsd/recordShape.js';
 
 interface DirectoryConfig {
@@ -122,11 +122,11 @@ function registerDirectoryWrite(
         let resultBody = body;
         if (cfg.kind === 'group') {
           let group = groupRecord(body);
-          const verificationError = (reason: string, id = targetId ?? group?.id) => toolError(
-            `SWSD acknowledged the group ${update ? 'update' : 'creation'}${id === undefined ? '' : ` for group ID ${id}`}. ${reason}`,
-            id === undefined ? 'Find the group in the directory before repeating the write.'
-              : `Retry verification only with swsd_get_group {"id":${id},"result_format":"identity"}. Verify that group.id is ${id} and group.is_user is false.`,
-          );
+          const verificationError = (reason: string, id = targetId ?? group?.id) => id === undefined
+            ? toolError(`SWSD acknowledged the group creation. ${reason}`, 'Find the group in the directory before repeating the write.')
+            : writeVerificationError(response.status, 'group', update ? 'update' : 'creation',
+              { id, number: group?.id === id ? wireId(group?.raw.number) : undefined }, reason, { group_id: id },
+              `Retry verification only with swsd_get_group {"id":${id},"result_format":"identity"}. Verify that group.id is ${id} and group.is_user is false.`);
           if (!group) {
             if (!isWriteAcknowledgement(response)) return verificationError('The write response did not verify the team identity.');
             const team = await mutationRecord(response, 'group', raw => {

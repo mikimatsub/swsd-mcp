@@ -100,13 +100,25 @@ export async function verifyWrite(
     stored?: (row: Record<string, unknown>, field: string) => unknown;
   } = {},
 ) {
+  const receipt = unwrapRecord(response.body, key);
+  const receiptNumber = wireId(receipt?.id) === id ? wireId(receipt?.number) : undefined;
   const inspect = (body: unknown) => {
     const raw = unwrapRecord(body, key);
     if (!raw || wireId(raw.id) !== id) return undefined;
-    const checks = Object.entries(fields).map(([field, expected]) =>
-      [field, compareField(field, expected, options.stored ? options.stored(raw, field) : raw[field])] as const);
-    return { raw, mismatched: checks.filter(([, match]) => match === false).map(([field]) => field),
-      missing: checks.filter(([, match]) => match === undefined).map(([field]) => field) };
+    const mismatched: string[] = [];
+    const missing: string[] = [];
+    const warnings: string[] = [];
+    for (const [field, expected] of Object.entries(fields)) {
+      const actual = options.stored ? options.stored(raw, field) : raw[field];
+      const match = compareField(field, expected, actual);
+      if (match === false) mismatched.push(field);
+      else if (match === undefined) missing.push(field);
+      else if (isDateField(field) && typeof expected === 'string' && expected.length > 10 &&
+        typeof actual === 'string' && actual !== expected) {
+        warnings.push(`SWSD stored ${field} as ${actual} (requested ${expected}) after timestamp precision or offset normalization.`);
+      }
+    }
+    return { raw, identity: { id, number: wireId(raw.number) ?? receiptNumber }, mismatched, missing, warnings };
   };
   const returned = inspect(response.body);
   if (!options.readBack && returned && !returned.mismatched.length && !returned.missing.length) return returned;
@@ -117,16 +129,55 @@ export async function verifyWrite(
   }
 }
 
+type WriteEvidence = Awaited<ReturnType<typeof verifyWrite>>;
+type WriteOperation = 'update' | 'creation';
+type WriteIdentity = { id: number; number?: number | undefined };
+
+function writeTarget(label: string, { id, number }: WriteIdentity) {
+  return `${label} ${id}${number === undefined ? '' : ` (number ${number})`}`;
+}
+
+export function writeVerificationError(
+  status: number, label: string, operation: WriteOperation, identity: WriteIdentity,
+  reason: string, fields: Record<string, unknown> = {}, hint = 'Inspect the record in SWSD before repeating the operation.',
+) {
+  const { id, number } = identity;
+  const created = operation === 'creation';
+  const target = writeTarget(label, identity);
+  const summary = created ? `SWSD created ${target}.` : `SWSD acknowledged the update to ${target}.`;
+  return {
+    ...structuredResult({ ...fields, id, ...(number === undefined ? {} : { number }),
+      ...(created ? { created: true } : {}), acknowledged: true, verified: false, status }, `${summary} ${reason}\n\nHint: ${hint}`),
+    isError: true as const,
+  };
+}
+
 export function unverifiedWrite(
   response: SwsdMutationResult<unknown>, label: string, ids: Record<string, unknown>,
-  evidence: Awaited<ReturnType<typeof verifyWrite>>, operation: 'update' | 'creation' = 'update',
+  evidence: WriteEvidence, operation: WriteOperation = 'update', knownIdentity?: WriteIdentity,
 ) {
   if (evidence?.mismatched.length) {
-    return toolError(`SWSD acknowledged the ${label} ${operation}, but the stored ${evidence.mismatched.join(', ')} did not match the request.`,
-      'Check SWSD before repeating the operation.');
+    return writeVerificationError(response.status, label, operation, evidence.identity,
+      `The stored ${evidence.mismatched.join(', ')} did not match the request.`,
+      { ...ids, mismatched_fields: evidence.mismatched });
   }
-  if (!evidence || evidence.missing.length) return acknowledgedWrite(response.status, `${label} ${operation} accepted`, ids);
+  if (!evidence || evidence.missing.length) {
+    const identity = evidence?.identity ?? knownIdentity;
+    if (identity && operation === 'creation') {
+      const { id, number } = identity;
+      return acknowledgedWrite(response.status, `SWSD created ${writeTarget(label, identity)}`,
+        { ...ids, id, ...(number === undefined ? {} : { number }), created: true });
+    }
+    return acknowledgedWrite(response.status, `${label} ${operation} accepted`, ids);
+  }
   return undefined;
+}
+
+export function verifiedWriteResult(fields: Record<string, unknown>, summary: string, evidence?: WriteEvidence) {
+  const warnings = evidence?.warnings ?? [];
+  return warnings.length
+    ? structuredResult({ ...fields, warnings }, `${summary}\n\n${warnings.join('\n')}`)
+    : structuredResult(fields, summary);
 }
 
 export function unresolvedWrite(response: SwsdMutationResult<unknown>, shape: string, action: string, fields?: Record<string, unknown>) {

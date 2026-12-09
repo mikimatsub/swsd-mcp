@@ -198,7 +198,12 @@ describe.each(CASES)('$kind directory writes', (spec) => {
       }
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain(spec.kind === 'group' ? 'SWSD acknowledged' : 'Could not parse');
-      expect(result.structuredContent).toBeUndefined();
+      if (update && spec.kind === 'group') {
+        expect(result.content[0]).toMatchObject({ text: expect.stringContaining(`update to group ${ID}`) });
+        expect(result.structuredContent).toMatchObject({ id: ID, group_id: ID, acknowledged: true, verified: false });
+      } else {
+        expect(result.structuredContent).toBeUndefined();
+      }
       expect(client.calls).toHaveLength(preflight.length + 1);
     });
 

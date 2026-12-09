@@ -146,7 +146,7 @@ describe.each(CASES)('$stem writes', (spec) => {
         const receipt = shape === 'flat' ? { ...spec.fields, created_at } : { item: { ...spec.api(spec.fields), id: '7', created_at } };
         client.setPostResponse(receipt);
         client.setLookupBody(previewBody(spec, [
-          { ...stored, created_at: '2026-12-08T09:00:00.000-05:00' }, { ...stored, quantity: '1' }, stored,
+          { ...stored, created_at: '2026-12-08T10:00:00.500-05:00' }, { ...stored, quantity: '1' }, stored,
         ], shape === 'envelope'));
         const result = await invoke(input);
         expect(client.calls).toEqual([
