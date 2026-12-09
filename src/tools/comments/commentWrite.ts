@@ -3,7 +3,16 @@ import { findListItem } from '../../swsd/list-helper.js';
 import { toCommentSummary } from '../../swsd/mappers/comment.js';
 import { record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { structuredResult } from '../../mcp/output.js';
+import { toolError } from '../../mcp/errors.js';
 import { unresolvedWrite, writeVerificationError } from '../shared/writeResult.js';
+
+export function rejectCommentPrivacyAlias(input: Record<string, unknown>) {
+  const alias = Object.keys(input).find(key => key !== 'is_private' &&
+    /^(?:is)?(?:private|internal|public|visibility|privacy)(?:only)?$/.test(key.toLowerCase().replace(/[-_ ]/g, '')));
+  if (alias) return toolError(`Unsupported comment privacy field ${JSON.stringify(alias)}. No comment was posted.`,
+    'Use the boolean is_private field to specify visibility.');
+  return undefined;
+}
 
 export async function createdCommentResult(
   client: SwsdClient, response: SwsdMutationResult<unknown>, path: string, context: string,

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { EnvSchema } from '../../../src/config/env.js';
@@ -142,6 +142,7 @@ describe.each(CASES)('$stem writes', (spec) => {
       const { client, invoke } = setup(name);
       if (spec.root === 'item') {
         const created_at = '2026-12-08T10:00:00.000-05:00';
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(created_at));
         const stored = { ...spec.fields, created_at, notes: 'Stored on the contract' };
         const receipt = shape === 'flat' ? { ...spec.fields, created_at } : { item: { ...spec.api(spec.fields), id: '7', created_at } };
         client.setPostResponse(receipt);
@@ -175,8 +176,10 @@ describe.each(CASES)('$stem writes', (spec) => {
       const fields = update ? spec.partial : spec.minimal;
       client.setPutResponse({ id: ID, ...fields });
       if (spec.root === 'item') {
+        const created_at = '2026-12-08T15:00:00.000Z';
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(created_at));
         client.setPostResponse({ item: { ...fields, qty: '1', version: null, tag: null } });
-        client.setLookupBody(previewBody(spec, [{ ...fields, quantity: 1 }]));
+        client.setLookupBody(previewBody(spec, [{ ...fields, quantity: 1, created_at }]));
       }
       const result = await invoke({ ...ref, ...fields, unknown: 'ignored', qty: 9, price: 12, notes: 'ignored' });
       expect(client.calls).toEqual([
@@ -436,6 +439,27 @@ describe('contract item verification', () => {
   const spec = CASES[1]!;
   const item = { ...spec.fields, created_at: '2026-12-08T15:00:00.000Z' };
   const input = { contract_id: PARENT_ID, ...spec.fields };
+
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.created_at));
+  });
+
+  it.each([
+    { receiptTime: undefined, storedTime: '2025-12-08T15:00:00.000Z', verified: false },
+    { receiptTime: undefined, storedTime: undefined, verified: false },
+    { receiptTime: '2025-12-08T15:00:00.000Z', storedTime: '2025-12-08T15:00:00.000Z', verified: false },
+    { receiptTime: undefined, storedTime: '2026-12-08T14:58:00.000Z', verified: true },
+    { receiptTime: undefined, storedTime: '2026-12-08T14:57:59.999Z', verified: false },
+  ])('checks id-less creation evidence ($receiptTime / $storedTime)', async ({ receiptTime, storedTime, verified }) => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse({ ...spec.fields, created_at: receiptTime });
+    client.setLookupBody({ id: PARENT_ID, items: [{ ...spec.fields, created_at: storedTime }] });
+    const result = await invoke(input);
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject(verified ? { verified, item: { created_at: storedTime } }
+      : { contract_id: PARENT_ID, acknowledged: true, verified });
+    expect(client.calls.map(call => call.type)).toEqual(['post', 'get']);
+  });
 
   it.each([
     ['no match', PARENT_ID, [{ ...item, name: 'Other' }, { ...item, version: '2' }, { ...item, tag: 'Other' },

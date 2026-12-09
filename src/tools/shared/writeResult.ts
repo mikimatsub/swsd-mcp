@@ -3,7 +3,7 @@ import type { SwsdClient, SwsdMutationResult } from '../../swsd/client.js';
 import { normalizedEmail, record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
-import { matchesStoredDate } from '../../utils/incidentTimestamp.js';
+import { matchesStoredDate, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
 
 /** Empty and message-only receipts are supported. Reported identities must agree with the target. */
 export function deletionReceiptMatches(value: unknown, id: number) {
@@ -98,6 +98,7 @@ export async function verifyWrite(
   read: () => Promise<unknown>, options: {
     readBack?: boolean;
     stored?: (row: Record<string, unknown>, field: string) => unknown;
+    warnOnDateTimeShift?: string;
   } = {},
 ) {
   const receipt = unwrapRecord(response.body, key);
@@ -111,7 +112,11 @@ export async function verifyWrite(
     for (const [field, expected] of Object.entries(fields)) {
       const actual = options.stored ? options.stored(raw, field) : raw[field];
       const match = compareField(field, expected, actual);
-      if (match === false) mismatched.push(field);
+      if (match === false && field === options.warnOnDateTimeShift &&
+        typeof expected === 'string' && expected.length > 10 && typeof actual === 'string' && actual.length > 10 &&
+        parseIncidentTimestamp(actual)) {
+        warnings.push(`SWSD shifted ${field} from the requested ${expected} to ${actual}. Use YYYY-MM-DD to set only the calendar date.`);
+      } else if (match === false) mismatched.push(field);
       else if (match === undefined) missing.push(field);
       else if (isDateField(field) && typeof expected === 'string' && expected.length > 10 &&
         typeof actual === 'string' && actual !== expected) {
@@ -123,10 +128,12 @@ export async function verifyWrite(
   const returned = inspect(response.body);
   if (!options.readBack && returned && !returned.mismatched.length && !returned.missing.length) return returned;
   try {
-    return inspect(await read());
+    const stored = inspect(await read());
+    if (stored) return stored;
   } catch {
-    return undefined;
+    // A failed read cannot confirm success, but the receipt can still show a mismatch.
   }
+  return returned?.mismatched.length ? returned : undefined;
 }
 
 type WriteEvidence = Awaited<ReturnType<typeof verifyWrite>>;
@@ -146,7 +153,7 @@ export function writeVerificationError(
   const target = writeTarget(label, identity);
   const summary = created ? `SWSD created ${target}.` : `SWSD acknowledged the update to ${target}.`;
   return {
-    ...structuredResult({ ...fields, id, ...(number === undefined ? {} : { number }),
+    ...structuredResult({ id, ...fields, ...(number === undefined ? {} : { number }),
       ...(created ? { created: true } : {}), acknowledged: true, verified: false, status }, `${summary} ${reason}\n\nHint: ${hint}`),
     isError: true as const,
   };

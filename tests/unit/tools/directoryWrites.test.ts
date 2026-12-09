@@ -148,7 +148,7 @@ describe.each(CASES)('$kind directory writes', (spec) => {
     it.each(['flat', 'envelope'])('sends the exact live payload and maps the %s response', async (shape) => {
       const { client, invoke } = setup(name);
       if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
-      const raw = responseFor(spec.kind);
+      const raw = { ...responseFor(spec.kind), ...payload[spec.kind] };
       const response = shape === 'flat' ? raw : { [spec.kind]: raw };
       client.setPostResponse(response);
       client.setPutResponse(response);
@@ -172,8 +172,8 @@ describe.each(CASES)('$kind directory writes', (spec) => {
       const { client, invoke } = setup(name);
       if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
       client.setPostResponse(responseFor(spec.kind));
-      client.setPutResponse(responseFor(spec.kind));
       const minimal = update ? { id: ID, name: 'Renamed' } : spec.minimal;
+      client.setPutResponse({ ...responseFor(spec.kind), name: 'Renamed' });
       await invoke({ ...minimal, unknown_field: SECRET });
       const expected = update ? { name: 'Renamed' } : spec.minimal;
       expect(client.calls).toEqual([...preflight, {
@@ -184,7 +184,7 @@ describe.each(CASES)('$kind directory writes', (spec) => {
 
     it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))('handles a write response without a usable record: $response', async ({ response }) => {
       const { client, invoke } = setup(name);
-      if (preflight.length) client.setBodyForPath(p => p === path, responseFor(spec.kind));
+      if (preflight.length) client.setBodyForPath(p => p === path, { ...responseFor(spec.kind), ...payload[spec.kind] });
       client.setPostResponse(response);
       client.setPutResponse(response);
       const result = await invoke(input);

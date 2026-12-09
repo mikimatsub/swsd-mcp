@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { AddIncidentCommentInput } from '../../schemas/comment.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { createdCommentResult } from './commentWrite.js';
+import { createdCommentResult, rejectCommentPrivacyAlias } from './commentWrite.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -17,7 +17,9 @@ export function registerAddIncidentComment(server: McpServer, ctx: ToolContext):
       inputSchema: AddIncidentCommentInput,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
     },
-    async ({ incident_id, body, is_private, notify }) => {
+    async ({ incident_id, body, is_private, notify, ...extra }) => {
+      const privacyError = rejectCommentPrivacyAlias(extra);
+      if (privacyError) return privacyError;
       try {
         const { id: resolvedIncidentId } = await resolveIncidentRef(incident_id, ctx.client);
         const payload = { comment: { body, is_private } };

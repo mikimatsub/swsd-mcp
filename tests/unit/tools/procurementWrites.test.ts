@@ -167,14 +167,14 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
     it('sends only provided fields and strips unsupported inputs', async () => {
       const { client, invoke } = setup(name);
       const clearedField = spec.texts[0];
-      const required = z.toJSONSchema(setup(name).schema).required ?? [];
+      const createFields = ['name', 'manufacturer_name', 'vendor_name', 'buyer_email', 'vendor_type'];
       const minimal = update ? { id: ID, [clearedField]: '' }
-        : Object.fromEntries(Object.entries(spec.fields).filter(([key]) => required.includes(key)));
+        : Object.fromEntries(Object.entries(spec.fields).filter(([key]) => createFields.includes(key)));
       const additional = spec.stem === 'contract' ? { manufacturer_name: spec.payload.manufacturer_name }
         : spec.stem === 'purchase_order' ? { vendor: spec.payload.vendor, buyer: spec.payload.buyer }
           : spec.stem === 'vendor' ? { vendor_type: spec.payload.vendor_type } : {};
       const expected = update ? { [clearedField]: '' } : { name: NAME, ...additional };
-      const stored = { id: ID, ...(update ? {} : additional) };
+      const stored = { id: ID, ...(update ? { [clearedField]: '' } : additional) };
       client.setPostResponse(stored);
       client.setPutResponse(stored);
       const result = await invoke({ ...minimal, unknown_field: 'ignored', line_items: [{ name: 'Synthetic line' }], purchase_order_items_attributes: [{ name: 'Synthetic line' }] });
@@ -191,7 +191,7 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
       it('sends state_id and never the read-only state label', async () => {
         const { client, invoke } = setup(name);
         client.setPostResponse({ id: ID });
-        client.setPutResponse({ id: ID });
+        client.setPutResponse({ id: ID, ...spec.payload });
         await invoke({ ...input, state: 'Draft' });
         expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: payload }]);
       });
@@ -369,17 +369,11 @@ describe.each(CASES)('$stem procurement writes', (spec) => {
         }
       });
     } else {
-      it('requires every create identity field', () => {
+      it('keeps the published create identity fields', () => {
         const { schema } = setup(name);
-        const required = spec.stem === 'contract' ? ['name', 'manufacturer_name']
-          : spec.stem === 'purchase_order' ? ['name', 'vendor_name', 'buyer_email']
-            : spec.stem === 'vendor' ? ['name', 'vendor_type'] : ['name'];
-        expect(z.toJSONSchema(schema).required).toEqual(expect.arrayContaining(required));
+        expect(z.toJSONSchema(schema).required).toEqual(['name']);
         expect(schema.safeParse({}).success).toBe(false);
-        expect(schema.safeParse({ name: NAME }).success).toBe(required.length === 1);
-        for (const field of required) {
-          expect(schema.safeParse({ ...input, [field]: undefined }).success, field).toBe(false);
-        }
+        expect(schema.safeParse({ name: NAME }).success).toBe(true);
       });
     }
   });

@@ -2,7 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { AddRecordCommentInput } from '../../schemas/recordCommentsTasks.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { createdCommentResult } from './commentWrite.js';
+import { createdCommentResult, rejectCommentPrivacyAlias } from './commentWrite.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -11,13 +11,15 @@ export function registerAddRecordComment(server: McpServer, ctx: ToolContext): v
     'swsd_add_record_comment',
     {
       description:
-        'Add a public comment to a SWSD problem, change, or release. SWSD stores these comments publicly and may notify watchers. ' +
+        'Add a public comment to a SWSD problem, change, or release. SWSD stores these comments publicly. ' +
         'Private comments are supported by swsd_add_incident_comment for incidents. ' +
         'WRITE — does not retry on transient failure.',
       inputSchema: AddRecordCommentInput,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
     },
-    async ({ record_type, record_id, body, is_private, notify }) => {
+    async ({ record_type, record_id, body, is_private, notify, ...extra }) => {
+      const privacyError = rejectCommentPrivacyAlias(extra);
+      if (privacyError) return privacyError;
       try {
         if (is_private) {
           return toolError('SWSD stores comments on problems, changes, and releases publicly. No comment was posted.',

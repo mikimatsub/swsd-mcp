@@ -258,6 +258,13 @@ function matchesContractItem(created: Record<string, unknown>, stored: Record<st
 }
 
 const contractItemRemovalNote = 'SWSD exposes no item ID for this item. To remove it, edit or delete the contract in SWSD.';
+const contractItemClockSkewMs = 2 * 60 * 1_000;
+
+function hasRecentContractItemCreation(created: Record<string, unknown>, stored: Record<string, unknown>, requestStartedAt: number) {
+  const timestamp = created.created_at ?? stored.created_at;
+  return typeof timestamp === 'string' && timestamp.length > 10 && parseIncidentTimestamp(timestamp) !== undefined &&
+    Date.parse(timestamp) >= requestStartedAt - contractItemClockSkewMs;
+}
 
 export function registerAddContractItem(server: McpServer, ctx: ToolContext): void {
   server.registerTool(
@@ -276,6 +283,7 @@ export function registerAddContractItem(server: McpServer, ctx: ToolContext): vo
       const gated = checkWriteMode(ctx, { method: 'POST', path, body: payload, action: 'add contract item' });
       if (gated) return gated;
       try {
+        const requestStartedAt = Date.now();
         const response = await ctx.client.post(path, payload);
         const created = unwrapRecord(response.body, 'item');
         const id = wireId(created?.id);
@@ -293,7 +301,9 @@ export function registerAddContractItem(server: McpServer, ctx: ToolContext): vo
         if (wireId(contract?.id) !== contract_id || !Array.isArray(contract?.items)) return unverified();
         const matches = contract.items.flatMap((row: unknown) => {
           const item = unwrapRecord(row, 'item');
-          return item && matchesContractItem(created, item) ? [item] : [];
+          if (!item || !matchesContractItem(created, item)) return [];
+          const sameId = id !== undefined && wireId(item.id) === id;
+          return sameId || hasRecentContractItemCreation(created, item, requestStartedAt) ? [item] : [];
         });
         if (matches.length !== 1) return unverified();
 

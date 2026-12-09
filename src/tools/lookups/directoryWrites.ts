@@ -30,8 +30,8 @@ import {
 } from '../../swsd/mappers/lookup.js';
 import { registerSafeDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, unresolvedWrite, writeVerificationError } from '../shared/writeResult.js';
-import { groupRecord, wireId } from '../../swsd/recordShape.js';
+import { acknowledgedWrite, isWriteAcknowledgement, mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite, writeVerificationError } from '../shared/writeResult.js';
+import { groupRecord, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 
 interface DirectoryConfig {
   kind: string;
@@ -155,8 +155,19 @@ function registerDirectoryWrite(
             return verificationError('The write response did not verify the team identity.');
           }
         }
-        const record = cfg.kind === 'group' ? cfg.map(resultBody) :
-          await mutationRecord(response, cfg.kind, cfg.map, target);
+        if (targetId !== undefined) {
+          if (wireId(unwrapRecord(resultBody, cfg.kind)?.id) !== targetId && !isWriteAcknowledgement(response)) {
+            return unresolvedWrite(response, `updated-${cfg.kind}`, `${cfg.kind} update accepted`);
+          }
+          const evidence = await verifyWrite({ ...response, body: resultBody }, cfg.kind, targetId, fields, async () => {
+            const detail = await readWriteDetail(ctx.client, path);
+            return cfg.kind !== 'group' || groupRecord(detail)?.isUser === false ? detail : undefined;
+          });
+          const unverified = unverifiedWrite(response, cfg.kind, { id: targetId }, evidence);
+          if (unverified) return unverified;
+          resultBody = evidence!.raw;
+        }
+        const record = update || cfg.kind === 'group' ? cfg.map(resultBody) : await mutationRecord(response, cfg.kind, cfg.map);
         if (!record) {
           return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.kind}`, `${cfg.kind} ${action} accepted`);
         }

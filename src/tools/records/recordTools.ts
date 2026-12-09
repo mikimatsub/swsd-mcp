@@ -79,6 +79,7 @@ interface RecordConfig {
     update?: z.ZodType<{ id: number } & Record<string, unknown>>;
     delete?: boolean;
     required?: string;
+    requiredBeforePost?: readonly string[];
   };
 }
 
@@ -104,7 +105,7 @@ const CreateHardwareAssetInput = z.object({
   user_email: EmailInput.optional(),
   technical_contact_email: EmailInput.optional(),
   ip_address: RecordLabelInput.optional(),
-  serial_number: RecordLabelInput.trim().min(1).describe('Required on create. Hardware serial number, sent as bio.ssn.'),
+  serial_number: RecordLabelInput.trim().min(1).optional().describe('SWSD requires a hardware serial number on create. Sent as bio.ssn.'),
 });
 const CreateMobileDeviceInput = z.object({
   ...AssetFields,
@@ -157,7 +158,7 @@ const CreateContractInput = z.object({
   name: RecordLabelInput,
   type: RecordLabelInput.optional(),
   status_name: RecordLabelInput.optional(),
-  manufacturer_name: RecordLabelInput.trim().min(1).describe('Required on create. Name of the manufacturer.'),
+  manufacturer_name: RecordLabelInput.trim().min(1).optional().describe('SWSD requires the manufacturer name on create.'),
   start_date: ContractDateInput.optional(),
   end_date: ContractDateInput.optional(),
   ...ProcurementLocationFields,
@@ -166,9 +167,9 @@ const CreateContractInput = z.object({
 const CreatePurchaseOrderInput = z.object({
   name: RecordLabelInput,
   state: RecordLabelInput.optional(),
-  vendor_name: RecordLabelInput.trim().min(1).describe('Required on create. Name of an existing SWSD vendor.'),
+  vendor_name: RecordLabelInput.trim().min(1).optional().describe('SWSD requires the name of an existing vendor on create.'),
   requester_email: EmailInput.optional(),
-  buyer_email: EmailInput.describe('Required on create. Email address of the SWSD buyer.'),
+  buyer_email: EmailInput.optional().describe('SWSD requires the buyer email address on create.'),
   order_date: RecordDateInput.optional(),
   due_date: RecordDateInput.optional(),
   currency: CurrencyInput.optional(),
@@ -178,7 +179,7 @@ const CreatePurchaseOrderInput = z.object({
 });
 const CreateVendorInput = z.object({
   name: RecordLabelInput,
-  vendor_type: RecordLabelInput.trim().min(1).describe('Required on create. Name of an SWSD vendor type, such as Vendor.'),
+  vendor_type: RecordLabelInput.trim().min(1).optional().describe('SWSD requires an existing vendor type name on create.'),
   url: z.url({ protocol: /^https?$/ }).max(MAX_LABEL_CHARS).optional(),
   contact_name: RecordLabelInput.optional(),
   contact_email: EmailInput.optional(),
@@ -257,6 +258,7 @@ const READ_CONFIGS = {
       update: CreateHardwareAssetInput.partial().extend({ id: RecordIdInput }),
       delete: true,
       required: 'name and serial_number',
+      requiredBeforePost: ['serial_number'],
     },
   },
   mobileDevices: {
@@ -357,6 +359,7 @@ const READ_CONFIGS = {
       update: CreateContractInput.partial().extend({ id: RecordIdInput }),
       delete: true,
       required: 'name and manufacturer_name',
+      requiredBeforePost: ['manufacturer_name'],
     },
   },
   purchaseOrders: {
@@ -375,6 +378,7 @@ const READ_CONFIGS = {
       update: CreatePurchaseOrderInput.partial().extend({ id: RecordIdInput }),
       delete: true,
       required: 'name, vendor_name, and buyer_email',
+      requiredBeforePost: ['vendor_name', 'buyer_email'],
     },
   },
   vendors: {
@@ -393,6 +397,7 @@ const READ_CONFIGS = {
       update: CreateVendorInput.partial().extend({ id: RecordIdInput }),
       delete: true,
       required: 'name and vendor_type',
+      requiredBeforePost: ['vendor_type'],
     },
   },
   changeCatalogs: {
@@ -678,6 +683,12 @@ function registerRecordWrite(
     },
     async (input: Record<string, unknown>) => {
       try {
+        if (!update && write.requiredBeforePost) {
+          const missing = write.requiredBeforePost.filter(field => input[field] === undefined);
+          if (missing.length) {
+            return toolError(`SWSD requires ${missing.join(' and ')} to create a ${cfg.labelSingular}. No POST request was sent.`);
+          }
+        }
         const fields = recordWriteFields(write.root, input);
         const changed = Object.keys(fields);
         if (update && changed.length === 0) {
@@ -694,7 +705,7 @@ function registerRecordWrite(
         if (gated) return gated;
         const response = update ? await ctx.client.put(path, payload) : await ctx.client.post(path, payload);
         const id = update ? wireId(input.id) : undefined;
-        const requested = writeDateFields(fields);
+        const requested = update ? { ...fields } : writeDateFields(fields);
         const verifyContractStatus = write.root === 'contract' && fields.status !== undefined;
         if (verifyContractStatus) requested.status = fields.status;
         if (write.root === 'vendor' && fields.vendor_type !== undefined) requested.vendor_type = fields.vendor_type;
@@ -727,7 +738,7 @@ function registerRecordWrite(
         if (!detail) {
           return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${write.root}`,
             `${cfg.labelSingular} ${update ? 'update' : 'creation'} accepted`,
-            update ? { id, changed_fields: changed } : {});
+            update ? { id } : {});
         }
         const name = typeof detail.name === 'string' ? `: ${detail.name}` : '';
         return verifiedWriteResult(

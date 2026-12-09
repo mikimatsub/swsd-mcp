@@ -16,13 +16,6 @@ const publishedInputs: Record<string, InputSchema> = JSON.parse(
   readFileSync(new URL('../../fixtures/tool-inputs-3.6.0.json', import.meta.url), 'utf8'),
 );
 
-const requiredOnCreate: Record<string, string[]> = {
-  swsd_create_contract: ['manufacturer_name'],
-  swsd_create_hardware_asset: ['serial_number'],
-  swsd_create_purchase_order: ['vendor_name', 'buyer_email'],
-  swsd_create_vendor: ['vendor_type'],
-};
-
 function omitDescriptions(value: unknown, field = ''): unknown {
   if (Array.isArray(value)) return value.map(item => omitDescriptions(item));
   if (!value || typeof value !== 'object') return value;
@@ -46,13 +39,9 @@ it('checks the published tool contracts plus intentional input changes', async (
     for (const { name, inputSchema, outputSchema } of tools) {
       if (addedTools.includes(name)) continue;
       const publishedInput = structuredClone(publishedInputs[name]!);
-      const required = requiredOnCreate[name];
-      if (required) publishedInput.required = [...publishedInput.required ?? [], ...required];
       if (name === 'swsd_create_problem') {
         publishedInput.properties!.state = publishedInputs.swsd_update_problem!.properties!.state;
       }
-      // An unsupported privacy alias must fail validation before a public comment can be posted.
-      if (name === 'swsd_add_record_comment') publishedInput.additionalProperties = false;
       const { properties, additionalProperties, ...header } = inputSchema;
       const currentProperties = { ...properties };
       // These optional inputs negotiate additional behavior without changing published fields.

@@ -242,15 +242,16 @@ it('W4 verifies task delete preview and confirmation through the single-task end
 });
 
 it.each([
-  ['swsd_create_incident_task', '2026-12-16T15:00:00Z', '2026-12-16T22:00:00.000-05:00', true],
-  ['swsd_update_task', '2026-12-16T15:00:00-05:00', '2026-12-17T03:00:00.000-05:00', true],
+  ['swsd_create_incident_task', '2026-12-16T15:00:00Z', '2026-12-16T22:00:00.000-05:00', false],
+  ['swsd_update_task', '2026-12-16T15:00:00-05:00', '2026-12-17T03:00:00.000-05:00', false],
   ['swsd_create_incident_task', '2026-12-16', '2026-12-16T12:00:00.000-05:00', false],
   ['swsd_update_task', '2026-12-16', '2026-12-16T12:00:00.000-05:00', false],
+  ['swsd_create_incident_task', '2026-12-16', '2026-12-17T03:00:00.000-05:00', true],
   ['swsd_update_task', '2026-12-16T15:00:00Z', '2026-12-16T10:00:00.000-05:00', false],
 ] as const)('W5 %s reads due_at %s back as %s (mismatch=%s)', async (tool, due_at, stored, mismatch) => {
   const create = tool === 'swsd_create_incident_task';
-  const { data, requests, result } = await call(tool, { incident_id: id, name: 'Task', due_at, ...(!create && { task_id: 42 }) },
-    (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, name: 'Task', due_at: stored })
+  const { data, requests, result } = await call(tool, { incident_id: id, name: 'Task', assignee_email: email, due_at, ...(!create && { task_id: 42 }) },
+    (_url, init) => init?.method === 'GET' ? liveTaskDetail({ ...liveTask, name: 'Task', assignee: { email }, due_at: stored })
       : json(create ? { ...liveTask, due_at } : 'ok'));
   expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
     [create ? 'POST' : 'PUT', create ? writeTaskCollection : writeTaskPath], ['GET', writeTaskPath],
@@ -262,8 +263,9 @@ it.each([
       ...(create && { created: true }) });
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining(create ? 'SWSD created task 42' : 'update to Task 42') });
   } else {
-    expect(data?.task).toMatchObject({ due_at: stored });
+    expect(data?.task).toMatchObject({ name: 'Task', assignee: { email }, due_at: stored });
     expect(data?.warnings).toEqual(due_at.includes('T') ? [expect.stringContaining(stored)] : undefined);
+    if (due_at.includes('T')) expect(data?.warnings).toEqual([expect.stringContaining(due_at)]);
   }
 });
 
@@ -3325,7 +3327,8 @@ it('R9 #10 distinguishes an invalid completion timestamp from a trimmed legacy c
 });
 
 it.each(['problems', 'changes', 'releases'].flatMap(record_type => [
-  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T22:00:00.000-05:00', mismatch: true },
+  { due: '2026-12-16T15:00:00Z', stored: '2026-12-16T22:00:00.000-05:00', mismatch: false },
+  { due: '2026-12-16', stored: '2026-12-17T03:00:00.000-05:00', mismatch: true },
   { due: '2026-12-16T15:00:00.548Z', stored: '2026-12-16T10:00:00.000-05:00', mismatch: false },
   { due: '2026-12-16', stored: '2026-12-16T12:00:00.000-05:00', mismatch: false },
   { due: '2026-12-16T15:00:00Z', stored: undefined, mismatch: false },
@@ -3345,6 +3348,7 @@ it.each(['problems', 'changes', 'releases'].flatMap(record_type => [
   } else {
     expect(data?.task).toMatchObject({ id: 42, due_at: stored });
     expect(data?.warnings).toEqual(due.includes('T') ? [expect.stringContaining(stored)] : undefined);
+    if (due.includes('T')) expect(data?.warnings).toEqual([expect.stringContaining(due)]);
   }
 });
 
@@ -3444,7 +3448,7 @@ it.each([
   { tool: 'swsd_update_task', args: { incident_id: id, task_id: id }, key: 'task', field: 'due_at' },
 ])('R12 accepts whole-second rounding for $tool $field', async ({ tool, args, key, field }) => {
   const rounded = '2026-12-09T23:38:31.000-05:00';
-  const row = { id, number: 304, name: 'Example', [field]: rounded };
+  const row = { id, number: 304, name: 'name' in args ? args.name : 'Example', [field]: rounded };
   const { result, data, requests } = await call(tool, { ...args, [field]: requestedStart }, () => json({ [key]: row }));
   expect(JSON.parse(String(requests[0]?.body))[key][field]).toBe(requestedStart);
   expect(requests.filter(request => request.method !== 'GET')).toHaveLength(1);
@@ -3491,7 +3495,7 @@ it('R12 time-track writes keep server-managed timestamps and name the entry when
   expect(good.data?.time_track).toMatchObject({ id: 42, created_at: requestedStart, updated_at: storedEnd });
   const bad = await call('swsd_update_time_track', update, () => json({ ...timeTrack, minutes: '15' }));
   expect(bad.result.isError).toBe(true);
-  expect(bad.data).toMatchObject({ id: 42, time_track_id: 42, mismatched_fields: ['minutes_parsed'] });
+  expect(bad.data).toMatchObject({ id, time_track_id: 42, mismatched_fields: ['minutes_parsed'] });
   expect(bad.result.content[0]).toMatchObject({ text: expect.stringContaining('Time entry 42') });
 });
 
@@ -3514,6 +3518,78 @@ it.each([
   expect(result.isError).toBe(true);
   expect(result.content[0]).toMatchObject({ text: expect.stringContaining(hint) });
   expect(requests.map(request => request.method)).toEqual(['POST']);
+});
+
+it.each([
+  { tool: 'swsd_create_hardware_asset', fields: {}, missing: 'serial_number' },
+  { tool: 'swsd_create_contract', fields: {}, missing: 'manufacturer_name' },
+  { tool: 'swsd_create_purchase_order', fields: {}, missing: 'vendor_name and buyer_email' },
+  { tool: 'swsd_create_purchase_order', fields: { buyer_email: email }, missing: 'vendor_name' },
+  { tool: 'swsd_create_purchase_order', fields: { vendor_name: 'Vendor' }, missing: 'buyer_email' },
+  { tool: 'swsd_create_vendor', fields: {}, missing: 'vendor_type' },
+])('checks $missing before posting $tool', async ({ tool, fields, missing }) => {
+  const { requests, result } = await call(tool, { name: 'Example', ...fields }, () => json({}));
+  expect(result.isError).toBe(true);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining(`SWSD requires ${missing} to create`) });
+  expect(requests).toEqual([]);
+});
+
+it.each([
+  { tool: 'swsd_add_incident_comment', parent: { incident_id: id } },
+  { tool: 'swsd_add_record_comment', parent: { record_type: 'changes', record_id: id } },
+].flatMap(entry => [
+  { alias: { private: true }, notify: false },
+  { alias: { internal: 'true' }, notify: true },
+  { alias: { private: 'false', is_private: true }, notify: true },
+].map(inputs => ({ ...entry, ...inputs }))))('rejects comment privacy aliases through MCP on $tool ($alias)', async ({ tool, parent, alias, notify }) => {
+  const { requests, result } = await call(tool, { ...parent, ...alias, notify, body: 'Example' }, () => json({}));
+  expect(result.isError).toBe(true);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('Unsupported comment privacy field') });
+  expect(requests).toEqual([]);
+});
+
+it.each([
+  { source: 'receipt' }, { source: 'parent list' },
+])('reports both record-task field mismatches from the $source with the created ID', async ({ source }) => {
+  const wrongTask = { id: 42, name: 'Different task', assignee: { email: 'other@example.com' } };
+  const { requests, result, data } = await call('swsd_create_record_task', {
+    record_type: 'changes', record_id: id, name: 'Requested task', assignee_email: email,
+  }, (url, init) => {
+    if (init?.method === 'POST') return json(source === 'receipt' ? wrongTask : { task: { id: 42 } });
+    return source === 'receipt' ? json({}, undefined, 404) : json([{ task: wrongTask }], capturedPaging(url, 1));
+  });
+  expect(requests.map(({ method }) => method)).toEqual(['POST', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ id: 42, task_id: 42, created: true, mismatched_fields: ['name', 'assignee'] });
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('SWSD created task 42') });
+});
+
+it('keeps incident task assignee verification strict when the stored due time shifts', async () => {
+  const due_at = '2026-12-16T15:00:00Z';
+  const { result, data } = await call('swsd_update_task', {
+    incident_id: id, task_id: 42, name: 'Task', assignee_email: email, due_at,
+  }, (_url, init) => init?.method === 'PUT' ? json('ok') : liveTaskDetail({
+    ...liveTask, name: 'Task', assignee: { email: 'other@example.com' }, due_at: '2026-12-16T22:00:00.000-05:00',
+  }));
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ task_id: 42, mismatched_fields: ['assignee'] });
+  expect(data?.changed_fields).toBeUndefined();
+});
+
+it.each([
+  { tool: 'swsd_update_contract', root: 'contract', fields: { status_name: 'Active' }, stored: { status: 'Active' } },
+  { tool: 'swsd_update_hardware_asset', root: 'hardware', fields: { ip_address: '192.0.2.42' }, stored: { ip: '192.0.2.42' } },
+  { tool: 'swsd_update_site', root: 'site', fields: { location: 'Office' }, stored: { location: 'Office' } },
+  { tool: 'swsd_update_solution', root: 'solution', fields: { state: 'Approved' }, stored: { state: 'Approved' } },
+])('reports observed mismatches instead of claiming all fields changed on $tool', async ({ tool, root, fields, stored }) => {
+  const { requests, result, data } = await call(tool, { id, name: 'New name', ...fields }, (_url, init) => {
+    if (init?.method === 'PUT') return root === 'contract' ? json({ id, name: 'New name', ...stored }) : new Response(null, { status: 204 });
+    return json({ [root]: { id, name: 'Old name', ...stored } });
+  });
+  expect(requests.map(({ method }) => method)).toEqual(['PUT', 'GET']);
+  expect(result.isError).toBe(true);
+  expect(data).toMatchObject({ id, verified: false, mismatched_fields: ['name'] });
+  expect(data?.changed_fields).toBeUndefined();
 });
 
 it('R10 verifies the hardware IP using the stored ip field', async () => {
@@ -3553,7 +3629,6 @@ it.each([
   ['category', {}, 404, true],
   ['user', {}, 404, true],
   ['role', {}, 404, true],
-  ['configuration_item', { error: { message: 'Unauthorized' } }, 401, true],
   ['configuration_item', { error: { message: 'Expired token' } }, 401, false],
   ['site', { error: { message: 'Unauthorized' } }, 401, false],
   ['role', { id: null }, 200, false],
@@ -3571,6 +3646,41 @@ it.each([
   expect(Boolean(result.isError)).toBe(!deleted);
   expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
   expect(requests.map(request => request.method)).toEqual(['GET', 'DELETE', 'GET']);
+});
+
+it.each([
+  { status: 200, body: [{ id: id + 1, name: 'Another CI' }], deleted: true },
+  { status: 200, body: { configuration_items: [] }, deleted: true },
+  { status: 401, body: { error: { message: 'Unauthorized' } }, deleted: false },
+  { status: 200, body: [{ id, name: 'Still listed' }], deleted: false },
+  { status: 200, body: { invalid: true }, deleted: false },
+])('checks a CI control list after a detail 401 (control=$status, deleted=$deleted)', async ({ status, body, deleted }) => {
+  const detailPath = `/configuration_items/${id}.json`;
+  const controlPath = '/configuration_items.json';
+  const unauthorized = { error: { message: 'Unauthorized' } };
+  let didDelete = false;
+  const { data, requests, result } = await call('swsd_delete_configuration_item', { id, confirm: true, confirm_id: id }, (url, init) => {
+    if (init?.method === 'DELETE') {
+      didDelete = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === controlPath) return json(body, undefined, status);
+    return didDelete ? json(unauthorized, undefined, 401) : json({ id, name: 'Example CI' });
+  });
+  expect(requests.map(({ method, url }) => [method, url.pathname])).toEqual([
+    ['GET', detailPath], ['DELETE', detailPath], ['GET', detailPath], ['GET', controlPath],
+  ]);
+  expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
+  expect(Boolean(result.isError)).toBe(!deleted);
+  if (!deleted) expect(result.content[0]).toMatchObject({ text: expect.stringContaining('list did not corroborate removal') });
+});
+
+it('does not accept a CI 401 on DELETE as a deletion receipt', async () => {
+  const { requests, result, data } = await call('swsd_delete_configuration_item', { id, confirm: true, confirm_id: id },
+    (_url, init) => init?.method === 'DELETE' ? json({ error: { message: 'Unauthorized' } }, undefined, 401) : json({ id, name: 'Example CI' }));
+  expect(requests.map(({ method }) => method)).toEqual(['GET', 'DELETE']);
+  expect(result.isError).toBe(true);
+  expect(data?.deleted).toBeUndefined();
 });
 
 it.each(['groups', 'roles'])('R10 searches %s by order-independent name tokens', async resource => {

@@ -42,6 +42,7 @@ export function registerUpdateTask(server: McpServer, ctx: ToolContext): void {
         const verify = await verifyWrite(response, 'task', task_id, payload.task,
           () => taskReadBack(ctx.client, resolvedIncidentId, task_id), {
             readBack: due_at !== undefined,
+            warnOnDateTimeShift: 'due_at',
             stored: (raw, field) => {
               if (field === 'is_complete') return taskCompletion(raw);
               return raw[field];

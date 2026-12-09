@@ -39,7 +39,7 @@ export function registerCreateIncidentTask(server: McpServer, ctx: ToolContext):
         });
         if (gated) return gated;
         const response = await ctx.client.post(path, payload);
-        return await createdTaskResult(ctx.client, response, 'incidents', resolvedIncidentId, due_at);
+        return await createdTaskResult(ctx.client, response, 'incidents', resolvedIncidentId, payload.task);
       } catch (err) {
         return mapSwsdError(err);
       }

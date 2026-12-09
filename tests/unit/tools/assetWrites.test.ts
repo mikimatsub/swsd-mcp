@@ -154,7 +154,7 @@ describe.each(CASES)('$stem asset writes', (spec) => {
     it('sends only provided fields and strips unsupported inputs', async () => {
       const { client, invoke } = setup(name);
       client.setPostResponse({ id: ID });
-      client.setPutResponse({ id: ID });
+      client.setPutResponse({ id: ID, description: '' });
       const minimal = update ? { id: ID, description: '' } : spec.minimal;
       const unsupported = spec.stem === 'configuration_item'
         ? { status_name: 'ignored', site_name: 'ignored', department_name: 'ignored' }
@@ -166,7 +166,7 @@ describe.each(CASES)('$stem asset writes', (spec) => {
           : spec.stem === 'hardware_asset' ? { name: NAME, bio: { ssn: spec.minimal.serial_number } } : spec.minimal },
       }]);
       expect(result.structuredContent).toEqual({
-        [spec.stem]: { id: ID }, ...(update ? { changed_fields: ['description'] } : {}),
+        [spec.stem]: { id: ID, ...(update && { description: '' }) }, ...(update ? { changed_fields: ['description'] } : {}),
       });
     });
 
@@ -266,12 +266,12 @@ describe.each(CASES)('$stem asset writes', (spec) => {
         }
       });
     } else {
-      it('requires every create identity field', () => {
+      it('keeps the published create identity fields', () => {
         const { schema } = setup(name);
         expect(schema.safeParse({}).success).toBe(false);
         expect(schema.safeParse(spec.minimal).success).toBe(true);
         for (const field of Object.keys(spec.minimal)) {
-          expect(schema.safeParse({ ...input, [field]: undefined }).success, field).toBe(false);
+          expect(schema.safeParse({ ...input, [field]: undefined }).success, field).toBe(field === 'serial_number');
         }
       });
     }
@@ -358,12 +358,18 @@ describe.each(CASES.filter((spec) => spec.create))('swsd_delete_$stem', (spec) =
     client.setLookupBody(shape === 'flat' ? raw : { [spec.root]: raw });
     if (spec.stem === 'configuration_item') {
       const get = client.get.bind(client);
-      vi.spyOn(client, 'get').mockImplementationOnce(get).mockRejectedValueOnce(new SwsdHttpError(401, { error: { message: 'Unauthorized' } }));
+      vi.spyOn(client, 'get').mockImplementationOnce(get)
+        .mockRejectedValueOnce(new SwsdHttpError(401, { error: { message: 'Unauthorized' } }))
+        .mockImplementationOnce(async (...args) => {
+          client.setLookupBody([{ id: ID + 1, name: 'Another CI' }]);
+          return get(...args);
+        });
     }
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({ deleted: true, record, request });
-    expect(client.calls).toEqual([{ type: 'get', path, params: {} }, { type: 'delete', path }]);
+    expect(client.calls).toEqual([{ type: 'get', path, params: {} }, { type: 'delete', path },
+      ...(spec.stem === 'configuration_item' ? [{ type: 'get', path: '/configuration_items.json', params: { page: 1, per_page: 25 } }] : [])]);
     expect(JSON.stringify(result)).not.toContain('synthetic-private');
   });
 

@@ -15,8 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Service Desk tenant. A read suite covered the list, search, queue, SLA,
   stats and lookup tools, and a real write pass exercised the create, update,
   link and delete tools on clearly labeled test records. Each change was read
-  back, and every test record was deleted afterwards. Creating users, updating
-  printers, and group assignment or membership changes were not run live.
+  back. Test records were deleted afterwards, except test groups, which SWSD
+  keeps as disabled records. Creating users, updating printers, and group
+  assignment or membership changes were not run live.
 - Attachments: use `swsd_delete_attachment` in the Operations profile to
   preview a file and its parent record. The tool checks that the file still
   belongs to that parent when you confirm the attachment.
@@ -54,11 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in SWSD, such as "On Hold" and "Known Issue", as well as the API spellings.
 - Comments: attempts to add a private comment on a problem, change, or release
   stop before posting because SWSD can store those comments publicly. Incident
-  comments still support private visibility.
+  comments still support private visibility. Both tools reject privacy aliases
+  such as `private` and `internal`. Use the boolean `is_private` field.
 - Required fields: the tools now ask for a serial number when creating
   hardware, a manufacturer when creating a contract, a vendor and buyer email
   when creating a purchase order, and a vendor type when creating a vendor.
-  This surfaces those SWSD requirements before a write.
+  The tools check these SWSD requirements before sending a create request.
+  These fields remain optional in the published input schemas.
 - Groups: deleting a group now reports that it was disabled after checking its
   saved state. SWSD retains the group's configuration item. A repeat confirmed
   delete reports the existing disabled state without submitting another delete.
@@ -76,9 +79,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   format SWSD accepts, read it back, and report when the saved status differs.
 - Contract items: adding a line item could report a parse error after SWSD had
   saved it. The tool now reads the item back from the contract and returns it
-  when verified. If verification is inconclusive, it tells you to check the
-  contract before trying again. For items without an identifier, remove them
-  by editing or deleting the contract in SWSD.
+  when verified. An item without an identifier needs a recent creation time
+  so an older matching item cannot verify the write. If verification is
+  inconclusive, check the contract before trying again. To remove an item
+  without an identifier, edit or delete the contract in SWSD.
 - Directory paging: user lookups by email now follow pages when SWSD's links
   name a different path for the same user directory. This restores affected
   assignee lookups for incidents, queues, SLA risk, and tasks.
@@ -136,11 +140,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded completion time.
 - Task deletion: task previews and deletion checks use the task detail or the
   parent's task list, within its scan limit, when needed.
-- Record tasks: creating a task on a problem, change, or release returns the
-  available task details from SWSD's response or the parent's task list. This
-  can include the name, assignee, due date, and completion state.
-- Task due times: task create and update accept date-only values and report
-  when the stored due time cannot be verified.
+- Record tasks: creating a task on a problem, change, or release verifies the
+  requested name and assignee against the write response or the parent's task
+  list. A mismatch includes the created task's ID.
+- Task due times: if SWSD shifts a task due datetime, create and update return
+  the saved value with a warning showing the requested time. Use a date-only
+  value to set the calendar day. The tools still report unreadable due dates
+  and mismatches on other fields.
 - Time tracking: updates that returned a parse error after SWSD saved them now
   read the time entry back and check the stored values. Lists also accept
   entries wrapped in a time-track object.
@@ -156,7 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identifies the comment so you can check it in SWSD.
 - Write results: affected tools recognize empty and short acknowledgements.
   Where the record can be identified, supported updates read back the saved
-  result when needed and report mismatches on the fields they verify. If a
+  result when needed and verify every field they report as changed. If a
   confirming read is unavailable, the tool can report the acknowledgement
   with a warning to check SWSD before trying again.
 - Write mismatches: an error after a record was saved could omit its ID. The
@@ -180,7 +186,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preview and check whether a deletion receipt refers to the expected record.
   Assignment group updates and deletes verify that the selected record is a
   team. Site, department, category, and configuration item deletes recognize
-  the different ways SWSD confirms removal.
+  the different ways SWSD confirms removal. If a configuration item returns
+  HTTP 401 after a successful delete, the tool also checks that it can still
+  read the configuration item list.
 - Paging: lists handle short or oversized pages, empty tails, empty collections
   that report zero pages, and page links with parameters in any order.
   Conflicting counts, overlaps, and duplicate records are flagged instead of

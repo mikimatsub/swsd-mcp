@@ -1,7 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { UpdateSolutionInput } from '../../schemas/solution.js';
 import { RECORD_REFERENCE_DESCRIPTION } from '../../utils/idResolver.js';
-import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import {
@@ -10,7 +9,7 @@ import {
 } from '../../swsd/mappers/solution.js';
 import { resolveSolutionRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
+import { isWriteAcknowledgement, readWriteDetail, unresolvedWrite, unverifiedWrite, verifiedWriteResult, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateSolution(server: McpServer, ctx: ToolContext): void {
@@ -47,13 +46,18 @@ export function registerUpdateSolution(server: McpServer, ctx: ToolContext): voi
         if (gated) return gated;
         const changed = Object.keys(payload.solution);
         const response = await ctx.client.put(path, payload);
-        const solution = await mutationRecord(response, 'solution', toSolutionDetail,
-          { client: ctx.client, path, id: resolvedId });
-        if (!solution) return unresolvedWrite(response, 'updated-solution', 'Solution update accepted',
-          { solution_id: resolvedId, changed_fields: changed });
-        return structuredResult(
+        if (toSolutionDetail(response.body)?.id !== resolvedId && !isWriteAcknowledgement(response)) {
+          return unresolvedWrite(response, 'updated-solution', 'Solution update accepted', { solution_id: resolvedId });
+        }
+        const evidence = await verifyWrite(response, 'solution', resolvedId, payload.solution,
+          () => readWriteDetail(ctx.client, path));
+        const unverified = unverifiedWrite(response, 'Solution', { solution_id: resolvedId }, evidence);
+        if (unverified) return unverified;
+        const solution = toSolutionDetail(evidence!.raw);
+        return verifiedWriteResult(
           { solution, changed_fields: changed },
           `Updated solution ${String(resolvedId)} (${changed.join(', ')}).`,
+          evidence,
         );
       } catch (err) {
         return mapSwsdError(err);

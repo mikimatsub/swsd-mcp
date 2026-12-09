@@ -34,7 +34,8 @@ interface SafeDeleteConfig {
 
 const retainedGroupNotice = 'SWSD retains disabled groups and keeps the same-named configuration item of type Group that it created with the group.';
 
-async function readDeletionOutcome(client: SwsdClient, path: string, key: string, id: number, mode: SafeDeleteConfig['verifyAfter']) {
+async function readDeletionOutcome(client: SwsdClient, path: string, key: string, id: number,
+  mode: SafeDeleteConfig['verifyAfter'], collectionPath: string) {
   try {
     const { body } = await client.get(path, undefined, undefined, { detail: true });
     const row = unwrapRecord(body, key);
@@ -45,9 +46,18 @@ async function readDeletionOutcome(client: SwsdClient, path: string, key: string
       if (group?.id === id && group.isUser === false && group.raw.disabled === true) return 'disabled';
     }
   } catch (err) {
-    if (err instanceof SwsdHttpError && (err.status === 404 ||
-      (mode === 'configuration-item' && err.status === 401 && asRecord(asRecord(err.body)?.error)?.message === 'Unauthorized'))) {
-      return 'deleted';
+    if (err instanceof SwsdHttpError && err.status === 404) return 'deleted';
+    if (mode === 'configuration-item' && err instanceof SwsdHttpError && err.status === 401 &&
+        asRecord(asRecord(err.body)?.error)?.message === 'Unauthorized') {
+      // The CI detail 401 is also consistent with a loss of read access.
+      const control = await client.get(`${collectionPath}.json`, { page: 1, per_page: 25 }, 'configuration_items')
+        .catch(() => undefined);
+      const rows = asRecord(control?.body)?.configuration_items ?? control?.body;
+      if (Array.isArray(rows) && rows.every(row => {
+        const listedId = wireId(unwrapRecord(row, key)?.id);
+        return listedId !== undefined && listedId !== id;
+      })) return 'deleted';
+      return 'unverified-ci';
     }
   }
   return 'unverified';
@@ -196,14 +206,17 @@ export function registerSafeDelete(
           return { ...result, structuredContent: { record, request, attachment_results } };
         }
         if (verifyAfter) {
-          const outcome = await readDeletionOutcome(ctx.client, path, envelopeKey, id, verifyAfter);
+          const outcome = await readDeletionOutcome(ctx.client, path, envelopeKey, id, verifyAfter, collectionPath);
           if (outcome === 'disabled') {
             return structuredResult({ deleted: false, disabled: true, record, request },
               `Disabled group ${id}. ${retainedGroupNotice}`);
           }
-          if (outcome === 'unverified') {
+          if (outcome === 'unverified' || outcome === 'unverified-ci') {
+            const reason = outcome === 'unverified-ci'
+              ? 'the detail returned HTTP 401 and the configuration item list did not corroborate removal'
+              : 'the resulting state could not be verified';
             return { ...structuredResult({ deleted: false, acknowledged: true, verified: false, record, request },
-              `SWSD acknowledged the request for ${kind} ${id}, but the resulting state could not be verified. Check SWSD before repeating.`), isError: true };
+              `SWSD acknowledged the request for ${kind} ${id}, but ${reason}. Check SWSD before repeating.`), isError: true };
           }
         }
         return structuredResult(
