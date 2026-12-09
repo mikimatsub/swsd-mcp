@@ -2,9 +2,9 @@
 // No Credential Manager writes, desktop installation, or SolarWinds API calls.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
@@ -33,6 +33,22 @@ const stopServer = async () => {
   server = undefined;
 };
 try {
+  assert.match(runtimeVersion, /^\d+\.\d+\.\d+$/);
+  const sourcePackage = dirname(runtime);
+  const sourceParent = dirname(sourcePackage);
+  const installedSource = basename(sourceParent) === 'node_modules';
+  const installedModules = join(temporary, 'runtime', runtimeVersion, 'node_modules');
+  const copyOptions = { recursive: true, dereference: true };
+  // Keep the runtime's dependencies in the fixture and satisfy SWSD's reparse-point checks.
+  await cp(installedSource ? sourceParent : join(sourcePackage, 'node_modules'), installedModules, copyOptions);
+  if (!installedSource) {
+    const installedPackage = join(installedModules, 'swsd-mcp');
+    await mkdir(installedPackage, { recursive: true });
+    await copyFile(join(sourcePackage, 'package.json'), join(installedPackage, 'package.json'));
+    await cp(runtime, join(installedPackage, 'dist'), copyOptions);
+  }
+  await writeFile(join(temporary, 'runtime', 'active.txt'), `${runtimeVersion}\n`);
+
   const stripBom = (text) => text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
   const common = stripBom(await readFile(join(root, 'scripts/Common.ps1'), 'utf8'))
     .replace("$script:SwsdHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'swsd-mcp'", `$script:SwsdHome = '${quotePs(temporary)}'`);
@@ -46,8 +62,7 @@ namespace SwsdDesktop {
   }
 }
 '@\n`;
-  await writeFile(join(temporary, 'Common.ps1'), readerFixture + common +
-    `\nfunction Get-SwsdEntryPoint { return '${quotePs(join(runtime, 'cli.js'))}' }\n`);
+  await writeFile(join(temporary, 'Common.ps1'), readerFixture + common);
   await copyFile(join(root, 'scripts/Initialize-SwsdPowerShell.ps1'), join(temporary, 'Initialize-SwsdPowerShell.ps1'));
   await writeFile(join(temporary, 'Start-Swsd.ps1'), await readFile(join(root, 'scripts/Start-Swsd.ps1')));
   await mkdir(join(temporary, 'assets'));
