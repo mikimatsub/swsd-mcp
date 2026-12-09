@@ -2,14 +2,15 @@
 // No Credential Manager writes, desktop installation, or SolarWinds API calls.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFile, cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
 const root = fileURLToPath(new URL('../../plugins/swsd/', import.meta.url));
-const temporary = await mkdtemp(join(tmpdir(), 'swsd-stdio-'));
+// Resolve 8.3 short names (for example RUNNER~1 on GitHub runners); SWSD setup rejects redirected paths.
+const temporary = await realpath(await mkdtemp(join(tmpdir(), 'swsd-stdio-')));
 const fakeToken = randomBytes(32).toString('hex');
 const runtimeVersion = JSON.parse(await readFile(join(root, 'runtime/package.json'), 'utf8')).dependencies['swsd-mcp'];
 const runtime = resolve(process.argv[2] ?? join(root, 'runtime/node_modules/swsd-mcp/dist'));
