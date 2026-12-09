@@ -72,7 +72,7 @@ namespace SwsdDesktop {
   for (const profile of ['custom','triage','agent','knowledge','operations','full']) {
   // Save through the same function as the dropdown, then launch a separate server process.
   const saveProfile = profile === 'custom'
-    ? `$saved = Save-SwsdCustomProfile -Value ([pscustomobject]@{name='Fixture';version=1;tools=@('${customTools.join("','")}')})\nSave-SwsdProfile -Profile custom -ProfileFile $saved.path\nGet-Content -LiteralPath $saved.path -Raw`
+    ? `try {$saved = Save-SwsdCustomProfile -Value ([pscustomobject]@{name='Fixture';version=1;tools=@('${customTools.join("','")}')})\nSave-SwsdProfile -Profile custom -ProfileFile $saved.path\nGet-Content -LiteralPath $saved.path -Raw } catch { $n=Get-SwsdNodeInfo; Write-Output ("DIAG estimated=$($script:SwsdCatalogEstimated) active=$(Get-SwsdActiveVersion) entry=$(Get-SwsdEntryPoint) nodePath=$($n.path) nodeVer=$($n.version) supported=$($n.supported) home=$($script:SwsdHome) manifest=$($script:SwsdManifestPath) rtVer=$((Get-SwsdRuntimePaths (Join-Path $script:SwsdHome (\"runtime\\$(Get-SwsdActiveVersion)\"))).Entry)"); Get-ChildItem -LiteralPath (Join-Path $script:SwsdHome "runtime") -Recurse -Depth 3 | Select-Object -First 25 -ExpandProperty FullName | Write-Output; throw }`
     : `Save-SwsdProfile -Profile '${profile}'`;
   await writeFile(join(temporary, 'profile.ps1'), `$ErrorActionPreference='Stop'\n. (Join-Path $PSScriptRoot 'Common.ps1')\n${saveProfile}`);
   const saved = await ps(join(temporary, 'profile.ps1'));
