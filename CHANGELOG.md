@@ -32,9 +32,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the limits of those counts. Incomplete ticket scans direct callers to coverage.
 - Cross-ticket task reads fall back to the legacy task collection when the newer
   collection returns HTTP 404.
+- Require serial numbers for hardware, manufacturers for contracts, vendor and
+  buyer details for purchase orders, and vendor types for new vendors.
 
 ### Fixed
 
+- Accept display and API spellings for problem states and verify saved changes.
+- Block private comments on problems, changes, and releases. Verify saved comment
+  visibility and report the comment ID if visibility differs from the request.
+- Return created tasks from SWSD's task response or the parent task list.
+- Match user name tokens in either order and rank exact names first. Continue to
+  support email search.
+- Send vendor types by name and verify the stored type. Explain Allowed Domains
+  rejections when creating users.
+- Verify write dates against SWSD's stored calendar day or timestamp, including
+  warranty, procurement, change, release, and task dates.
+- Report group disablement and the retained Group configuration item. Recognize
+  the deletion responses for sites, departments, categories, and configuration items.
 - Recognize bodyless SWSD write acknowledgments and read back updated records
   where an identity is available. Verify task completion and time-track edits
   from stored values.

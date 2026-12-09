@@ -63,6 +63,12 @@ const shortOverrides = {
   swsd_ticket_stats: 'Counts for tickets created or updated in a date range',
   swsd_my_queue: 'Your work queue (or another assignee or group)',
   swsd_remove_group_member: 'Remove someone from a group after preview',
+  swsd_add_record_comment: 'Add a public comment to a problem, change, or release',
+  swsd_create_contract: 'Create a contract with a name and manufacturer',
+  swsd_create_hardware_asset: 'Create a hardware asset with a name and serial number',
+  swsd_create_purchase_order: 'Create a purchase order with a name, vendor, and buyer',
+  swsd_create_vendor: 'Create a vendor with a name and vendor type',
+  swsd_delete_group: 'Disable a group after preview. SWSD keeps its configuration item',
 };
 const catalog = tools.map(t => {
   const words = t.name.slice(5).split('_').map(w => special[w] ?? w).join(' ');

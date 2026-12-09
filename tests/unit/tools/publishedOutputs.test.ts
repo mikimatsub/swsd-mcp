@@ -16,6 +16,13 @@ const publishedInputs: Record<string, InputSchema> = JSON.parse(
   readFileSync(new URL('../../fixtures/tool-inputs-3.6.0.json', import.meta.url), 'utf8'),
 );
 
+const requiredOnCreate: Record<string, string[]> = {
+  swsd_create_contract: ['manufacturer_name'],
+  swsd_create_hardware_asset: ['serial_number'],
+  swsd_create_purchase_order: ['vendor_name', 'buyer_email'],
+  swsd_create_vendor: ['vendor_type'],
+};
+
 function omitDescriptions(value: unknown, field = ''): unknown {
   if (Array.isArray(value)) return value.map(item => omitDescriptions(item));
   if (!value || typeof value !== 'object') return value;
@@ -24,7 +31,7 @@ function omitDescriptions(value: unknown, field = ''): unknown {
     .map(([key, child]) => [key, omitDescriptions(child, key)]));
 }
 
-it('preserves the input and default output contracts of all 148 tools discovered on v3.6.0', async () => {
+it('checks the published tool contracts plus intentional input changes', async () => {
   const server = new McpServer({ name: 'output-contract', version: '0.0.0' });
   const client = new Client({ name: 'output-contract-client', version: '0.0.0' });
   registerTools(server, { ...makeCtx(makeFakeClient()), profile: 'operations' });
@@ -38,7 +45,14 @@ it('preserves the input and default output contracts of all 148 tools discovered
     expect(tools.map(tool => tool.name).sort()).toEqual([...Object.keys(publishedInputs), ...addedTools].sort());
     for (const { name, inputSchema, outputSchema } of tools) {
       if (addedTools.includes(name)) continue;
-      const publishedInput = publishedInputs[name]!;
+      const publishedInput = structuredClone(publishedInputs[name]!);
+      const required = requiredOnCreate[name];
+      if (required) publishedInput.required = [...publishedInput.required ?? [], ...required];
+      if (name === 'swsd_create_problem') {
+        publishedInput.properties!.state = publishedInputs.swsd_update_problem!.properties!.state;
+      }
+      // An unsupported privacy alias must fail validation before a public comment can be posted.
+      if (name === 'swsd_add_record_comment') publishedInput.additionalProperties = false;
       const { properties, additionalProperties, ...header } = inputSchema;
       const currentProperties = { ...properties };
       // These optional inputs negotiate additional behavior without changing published fields.

@@ -7,7 +7,7 @@ import { findListItem } from '../../swsd/list-helper.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import { record, wireId } from '../../swsd/recordShape.js';
-import { unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
+import { unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateComment(server: McpServer, ctx: ToolContext): void {
@@ -35,7 +35,7 @@ export function registerUpdateComment(server: McpServer, ctx: ToolContext): void
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        const verify = await verifyUpdate(response, 'comment', comment_id, payload.comment, async () => {
+        const verify = await verifyWrite(response, 'comment', comment_id, payload.comment, async () => {
           const found = await findListItem(ctx.client, `/incidents/${resolvedIncidentId}/comments.json`,
             'comments', 'comment', comment_id, value => {
               const raw = record(value);
@@ -44,7 +44,7 @@ export function registerUpdateComment(server: McpServer, ctx: ToolContext): void
             });
           return found.item;
         });
-        const unverified = unverifiedUpdate(response, 'Comment', { incident_id: resolvedIncidentId, comment_id }, verify);
+        const unverified = unverifiedWrite(response, 'Comment', { incident_id: resolvedIncidentId, comment_id }, verify);
         if (unverified) return unverified;
         const comment = toCommentSummary(verify!.raw);
         return structuredResult(

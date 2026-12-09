@@ -59,10 +59,11 @@ describe('swsd_update_problem', () => {
     };
     const updated = { ...RECORD, ...payload };
     client.setPutResponse(updated);
+    client.setBodyForPath(path => path === PATH, updated);
 
     const result = await invoke({ id: ID, ...fields });
 
-    expect(client.calls).toEqual([{ type: 'put', path: PATH, body: { problem: payload } }]);
+    expect(client.calls).toEqual([{ type: 'put', path: PATH, body: { problem: payload } }, { type: 'get', path: PATH, params: {} }]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({
       problem: updated,
@@ -96,10 +97,12 @@ describe('swsd_update_problem', () => {
       RECORD,
     ]);
     client.setPutResponse({ ...RECORD, state: 'Resolved' });
+    client.setBodyForPath(path => path === PATH, { ...RECORD, state: 'Resolved' });
     await invoke({ id: 4501, state: 'Resolved' });
     expect(client.calls).toEqual([
       { type: 'get', path: '/problems.json', params: { per_page: 100 } },
       { type: 'put', path: PATH, body: { problem: { state: 'Resolved' } } },
+      { type: 'get', path: PATH, params: {} },
     ]);
   });
 

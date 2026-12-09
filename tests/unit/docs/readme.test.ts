@@ -58,7 +58,7 @@ it('3.6.0 classifies restored SWSD filters as fixes and ships identical release 
 });
 
 it('R2-16 documents the 3.6.1 directory limits and named SLA scope', () => {
-  expect(TOOLS_DOC).toMatch(/Since 3\.6\.1, group, role, and category name searches allow up to 10,000 directory rows and 101 requests/);
+  expect(TOOLS_DOC).toMatch(/Since 3\.6\.1, user, group, role, and category name searches allow up to 10,000 directory rows and 101 requests/);
   expect(TOOLS_DOC).toMatch(/swsd_sla_risk_review[^\n]*\r?\n[^\n]*Since 3\.6\.1, .*unique exact assignment team name/);
 });
 

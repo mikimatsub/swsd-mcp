@@ -1,9 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { AddIncidentCommentInput } from '../../schemas/comment.js';
-import { structuredResult } from '../../mcp/output.js';
-import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { toCommentSummary } from '../../swsd/mappers/comment.js';
+import { createdCommentResult } from './commentWrite.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -36,14 +34,8 @@ export function registerAddIncidentComment(server: McpServer, ctx: ToolContext):
             method: 'POST', query: { add_callbacks: true }, body: payload,
           })
           : await ctx.client.post<unknown>(path, payload);
-        const comment = await mutationRecord(response, 'comment', toCommentSummary);
-        if (!comment) return unresolvedWrite(response, 'new-comment', 'Comment creation accepted', { incident_id: resolvedIncidentId });
-        const visibility = comment.is_private ? 'private' : 'public';
-        return structuredResult(
-          { comment },
-          `Added ${visibility} comment ${String(comment.id)} on incident ${String(resolvedIncidentId)}.` +
-          (notify ? ' SWSD notification callbacks requested.' : ''),
-        );
+        return await createdCommentResult(ctx.client, response, path, `incident ${resolvedIncidentId}`, is_private, notify,
+          { incident_id: resolvedIncidentId });
       } catch (err) {
         return mapSwsdError(err);
       }

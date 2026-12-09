@@ -9,11 +9,11 @@ import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toGenericRecordDetail } from '../../swsd/mappers/record.js';
 import { PageWalk } from '../../swsd/pagination.js';
-import { unwrapRecord } from '../../swsd/recordShape.js';
+import { unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { findListItem } from '../../swsd/list-helper.js';
 import { SafeDeleteInput } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { isWriteAcknowledgement, mutationRecord, unresolvedWrite, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
+import { isWriteAcknowledgement, mutationRecord, unresolvedWrite, unverifiedWrite, verifyWrite, writeDateFields } from '../shared/writeResult.js';
 
 const InternalId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const Label = z.string().min(1).max(MAX_LABEL_CHARS);
@@ -143,15 +143,20 @@ function registerSubresourceWrite(server: McpServer, ctx: ToolContext, cfg: Subr
           return unresolvedWrite(response, `updated-${cfg.root}`, `${cfg.kind} update accepted`);
         }
         const parentId = input[cfg.parent] as number;
-        const childId = input[cfg.child] as number;
-        const verify = update ? await verifyUpdate(response, cfg.root, childId, fields, async () =>
-          (await findListItem(ctx.client, collectionPath(cfg, parentId) + '.json',
-            cfg.children, cfg.root, childId, map)).item) : undefined;
-        if (update) {
-          const unverified = unverifiedUpdate(response, cfg.kind, { [cfg.parent]: parentId, [cfg.child]: childId }, verify);
+        const childId = update ? wireId(input[cfg.child]) : wireId(unwrapRecord(response.body, cfg.root)?.id);
+        const requested = update ? fields : writeDateFields(fields);
+        let record;
+        if (childId !== undefined && Object.keys(requested).length) {
+          const evidence = await verifyWrite(response, cfg.root, childId, requested, async () =>
+            (await findListItem(ctx.client, collectionPath(cfg, parentId) + '.json',
+              cfg.children, cfg.root, childId, map)).item);
+          const unverified = unverifiedWrite(response, cfg.kind, { [cfg.parent]: parentId, [cfg.child]: childId }, evidence,
+            update ? 'update' : 'creation');
           if (unverified) return unverified;
+          record = map(evidence!.raw);
+        } else {
+          record = await mutationRecord(response, cfg.root, map);
         }
-        const record = update ? map(verify!.raw) : await mutationRecord(response, cfg.root, map);
         if (!record) return unresolvedWrite(response, `${update ? 'updated' : 'created'}-${cfg.root}`,
           `${cfg.kind} ${update ? 'update' : 'creation'} accepted`);
         return structuredResult(

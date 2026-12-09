@@ -10,7 +10,7 @@ import {
   requireUnchangedFields, validateIncidentEdit, withIncidentMerge,
 } from './incidentMutation.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { readWriteDetail, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
+import { readWriteDetail, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateIncident(server: McpServer, ctx: ToolContext): void {
@@ -57,7 +57,7 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
           if (gated) return gated;
           if (before && mergedCC?.changed) await requireUnchangedFields(ctx, before, ['cc']);
           const response = await ctx.client.put(path, payload);
-          const verify = await verifyUpdate(response, 'incident', resolvedId, payload.incident,
+          const verify = await verifyWrite(response, 'incident', resolvedId, payload.incident,
             () => readWriteDetail(ctx.client, path, { layout: 'long' }), {
               stored: (raw, field) => {
                 if (field === 'subcategory') return Object.hasOwn(raw, 'subcategory') ? raw.subcategory : raw.sub_category;
@@ -68,7 +68,7 @@ export function registerUpdateIncident(server: McpServer, ctx: ToolContext): voi
                 return raw[field];
               },
             });
-          const unverified = unverifiedUpdate(response, 'Incident', { incident_id: resolvedId }, verify);
+          const unverified = unverifiedWrite(response, 'Incident', { incident_id: resolvedId }, verify);
           if (unverified) return unverified;
           const incident = toIncidentDetail(verify!.raw);
           return structuredResult({ incident, changed_fields: changed }, `Updated incident ${resolvedId} (${changed.join(', ')}).`);

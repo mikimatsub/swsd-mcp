@@ -147,7 +147,7 @@ Use the catalog flow instead of `swsd_create_incident` when the user asks to **r
 
 - **`swsd_list_incident_comments`**: paginated comment thread for an incident, including private/internal comments if your token has permission. Accepts the incident's `id` or human-facing `number`. Renders the `comment-thread` widget in MCP Apps-capable hosts (vertical conversation with author chips, timestamps, private badges, sanitized HTML bodies).
 - **`swsd_add_incident_comment`**: post a new comment. Set `is_private: true` for internal-only comments (default `false` = visible to the requester). Accepts the incident's `id` or human-facing `number`. To edit later, use `swsd_update_comment`.
-- **`swsd_add_record_comment`**: post a new comment to a problem, change, or release using its internal `record_id`. The same privacy and notification options apply.
+- **`swsd_add_record_comment`** adds a public comment to a problem, change, or release by internal `record_id`. SWSD may notify watchers. Use `swsd_add_incident_comment` for private incident comments. Both tools verify stored visibility.
 - **`swsd_update_comment`**: edit an existing comment's body or visibility. Accepts the parent incident's `id` or human-facing `number`.
 
 New comments do not request notification callbacks by default. On either add-comment tool, set `notify: true` only when the user explicitly asks to notify. This sends the documented [`add_callbacks=true` query parameter](https://apidoc.samanage.com/#tag/Comment/operation/createComment), allowing SWSD's configured notification callbacks to run. Notification recipients and delivery depend on the tenant's settings; a successful comment response does not confirm email delivery. `is_private` still controls comment visibility independently. In `SWSD_WRITE_MODE=dry-run`, the preview includes `?add_callbacks=true` and no comment or notification request is sent. `SWSD_WRITE_MODE=disabled` blocks the write as usual.
@@ -229,6 +229,7 @@ ITIL problem records: separate from incidents, scoped to root-cause investigatio
 - **`swsd_get_problem`**: full problem detail as returned by SWSD (passthrough), including custom-field values and any linked incidents.
 - **`swsd_create_problem`**: create a new problem record. Required: `name`. Strongly recommended: `description`, `requester_email`, `category`. Use this when an agent recognizes that several incidents share a common root cause.
 - **`swsd_update_problem`**: update an existing problem. Pass `id` plus any of `name`, `description`, `priority`, `category`, `subcategory`, `assignee_email`, `requester_email`, `state`, `root_cause`, `symptoms`, `workaround`. Only provided fields are sent.
+- Problem state writes and filters accept display names such as `On Hold` and `Known Issue` as well as `On_Hold` and `Known_Issue`, regardless of case.
 - **`swsd_delete_*`** (incident, problem, change, release, solution): Operations or explicit custom selection. Call without confirmation to preview, ask the user to confirm, then re-call with `confirm: true` and `confirm_id` equal to the previewed internal id. Dry-run always previews and `disabled` blocks.
 
 ---
@@ -306,6 +307,8 @@ Use these for ITSM lifecycle work that needs change/release records instead of f
 
 These tools expose asset and CMDB reads plus create/update/delete operations. Software assets remain read-only, printers support updates, and deletes use preview and confirmation.
 
+Hardware creation requires `name` and `serial_number`. Hardware detail responses can return IP addresses in `ip`.
+
 - **Hardware, mobile, printer, software, and other asset tools**: compact list views plus single-record passthrough detail for asset investigation.
 - **Configuration item tools**: CMDB lookup and maintenance for change planning and dependency review.
 - **Hardware warranties**: list, add, update, or confirm deletion of a hardware warranty.
@@ -345,6 +348,7 @@ Hardware search accepts `query` for whole words across hardware fields. Add a tr
 Procurement context helps agents answer warranty, vendor, and purchase-history questions without opening a separate system.
 
 - **Contract, purchase order, and vendor tools**: list, inspect, create, update, and confirm deletion of procurement records tied to operational work. `swsd_add_contract_item` adds a contract line item; change-catalog tools browse and maintain change templates.
+- New contracts require `manufacturer_name`. New purchase orders require `vendor_name` and `buyer_email`. New vendors require `vendor_type`, the name of an existing SWSD vendor type, such as `Vendor`.
 - **`swsd_list_risks`**: browse documented SWSD risk records.
 
 ---
@@ -409,9 +413,11 @@ List/get lookups return `id`, `name`, plus type-specific fields (e.g., `time_zon
 
 Use `result_format: "identity"` with `swsd_list_groups` or `swsd_get_group` to include `is_user` and a separately supplied `user_id`. Use `result_format: "parent_link"` with `swsd_list_tasks` to include the parent URL when SWSD supplies one.
 
-User text search uses SolarWinds. Group, role, and category searches scan up to 2,000 rows and paginate the case-insensitive name matches. Site and department searches use their existing SWSD name filters.
+User text search matches all name tokens in any order and ranks exact full names first. It ignores case and accents and also accepts email substrings. Group and role search ranks exact name tokens first and also matches substrings. Site and department searches use SWSD's name filters.
 
-Since 3.6.1, group, role, and category name searches allow up to 10,000 directory rows and 101 requests. Ordinary browse follows SWSD pagination when the response includes valid pagination headers.
+Since 3.6.1, user, group, role, and category name searches allow up to 10,000 directory rows and 101 requests. Ordinary browse follows SWSD pagination when the response includes valid pagination headers.
+
+`swsd_delete_group` verifies that SWSD disabled the group and reports `deleted: false, disabled: true`. SWSD retains the same-named configuration item of type Group that it creates with the group. An Allowed Domains rejection from `swsd_create_user` means SWSD created no user.
 
 When page boundaries are unclear, directory browse verifies offsets across upstream pages. Follow the tool's `pagination.next_page` to retain those offsets. A group detail with duplicate or unreadable membership IDs returns an error. If SWSD acknowledges a group write and the verification read fails, use the suggested `swsd_get_group` call with `result_format: "identity"` and verify the returned `group.id` and `group.is_user: false`.
 

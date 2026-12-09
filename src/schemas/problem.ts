@@ -8,17 +8,20 @@ import {
   MAX_QUERY_CHARS,
 } from './limits.js';
 
+const ProblemStateInput = z.string().max(MAX_LABEL_CHARS).optional()
+  .describe('Problem state, such as Open, On Hold, Known Issue, or Closed. Raw forms On_Hold and Known_Issue are also accepted, regardless of case.');
+
 export const ListProblemsInput = z.object({
   state: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
     .optional()
-    .describe('Filter to problems matching ANY of these states (e.g. ["New", "In Progress"]).'),
+    .describe('Match any listed problem state, such as On Hold or On_Hold. Spaces, underscores, and case are interchangeable.'),
   state_is_not: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
     .optional()
-    .describe('Negative state filter: exclude problems in any of these states (e.g. ["Resolved", "Closed"]).'),
+    .describe('Exclude any listed problem state, such as Known Issue or Known_Issue. Spaces, underscores, and case are interchangeable.'),
   priority: z
     .array(z.string().min(1).max(MAX_LABEL_CHARS))
     .max(MAX_FILTER_ITEMS)
@@ -69,6 +72,7 @@ export const GetProblemInput = z.object({
 });
 
 export const CreateProblemInput = z.object({
+  state: ProblemStateInput,
   name: z
     .string()
     .min(1)
@@ -111,7 +115,7 @@ export const UpdateProblemInput = z.object({
   subcategory: z.string().max(MAX_LABEL_CHARS).optional().describe('New subcategory name.'),
   assignee_email: EmailInput.optional().describe('Email of the agent to assign the problem to.'),
   requester_email: EmailInput.optional().describe('Email of the user the problem is for.'),
-  state: z.string().max(MAX_LABEL_CHARS).optional().describe('New problem state. Tenant-specific.'),
+  state: ProblemStateInput,
   root_cause: z.string().max(MAX_LONG_TEXT_CHARS).optional().describe('New root-cause analysis (replaces existing).'),
   symptoms: z.string().max(MAX_LONG_TEXT_CHARS).optional().describe('New symptoms (replaces existing).'),
   workaround: z.string().max(MAX_LONG_TEXT_CHARS).optional().describe('New workaround (replaces existing).'),

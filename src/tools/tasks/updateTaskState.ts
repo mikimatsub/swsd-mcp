@@ -7,7 +7,7 @@ import { incidentTaskPath } from '../../swsd/incidentTasks.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import { taskReadBack } from './taskWrite.js';
-import { unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
+import { unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 export function registerUpdateTaskState(server: McpServer, ctx: ToolContext): void {
@@ -35,7 +35,7 @@ export function registerUpdateTaskState(server: McpServer, ctx: ToolContext): vo
         });
         if (gated) return gated;
         const response = await ctx.client.put(path, payload);
-        const verify = await verifyUpdate(response, 'task', task_id, { completion: completed },
+        const verify = await verifyWrite(response, 'task', task_id, { completion: completed },
           () => taskReadBack(ctx.client, resolvedIncidentId, task_id), {
             stored: raw => {
               const timestamp = completionTimestamp(raw);
@@ -43,7 +43,7 @@ export function registerUpdateTaskState(server: McpServer, ctx: ToolContext): vo
               return taskCompletion(raw);
             },
           });
-        const unverified = unverifiedUpdate(response, 'Task', { incident_id: resolvedIncidentId, task_id }, verify);
+        const unverified = unverifiedWrite(response, 'Task', { incident_id: resolvedIncidentId, task_id }, verify);
         if (unverified) return unverified;
         return structuredResult(
           { task: toTask(verify!.raw) },

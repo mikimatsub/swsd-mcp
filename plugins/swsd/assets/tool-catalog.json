@@ -87,7 +87,7 @@
     ],
     "area": "Comments & tasks",
     "friendly": "Add record comment",
-    "short": "Add a comment to a SWSD problem, change, or release",
+    "short": "Add a public comment to a problem, change, or release",
     "kind": "edit",
     "example": "Add record comment in SWSD"
   },
@@ -233,7 +233,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Create contract",
-    "short": "Create a SWSD contract",
+    "short": "Create a contract with a name and manufacturer",
     "kind": "edit",
     "example": "Create contract in SWSD"
   },
@@ -287,7 +287,7 @@
     ],
     "area": "Assets & CMDB",
     "friendly": "Create hardware asset",
-    "short": "Create a SWSD hardware asset",
+    "short": "Create a hardware asset with a name and serial number",
     "kind": "edit",
     "example": "Create hardware asset in SWSD"
   },
@@ -398,7 +398,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Create purchase order",
-    "short": "Create a SWSD purchase order",
+    "short": "Create a purchase order with a name, vendor, and buyer",
     "kind": "edit",
     "example": "Create purchase order in SWSD"
   },
@@ -544,7 +544,7 @@
     ],
     "area": "Contracts & vendors",
     "friendly": "Create vendor",
-    "short": "Create a SWSD vendor",
+    "short": "Create a vendor with a name and vendor type",
     "kind": "edit",
     "example": "Create vendor in SWSD"
   },
@@ -725,7 +725,7 @@
     ],
     "area": "Directory",
     "friendly": "Delete group",
-    "short": "Permanently delete this group after preview",
+    "short": "Disable a group after preview. SWSD keeps its configuration item",
     "kind": "delete",
     "example": "Preview: delete group in SWSD"
   },

@@ -22,7 +22,7 @@ const COMMON_LABELS = ['status_name', 'site_name', 'department_name'];
 const CASES = [
   {
     stem: 'hardware_asset', root: 'hardware', collection: 'hardwares', create: true,
-    minimal: { name: NAME },
+    minimal: { name: NAME, serial_number: 'HW-SERIAL' },
     fields: {
       ...COMMON_INPUT, name: NAME, asset_tag: 'HW-42',
       owner_email: 'owner@example.com', user_email: 'user@example.com',
@@ -162,7 +162,8 @@ describe.each(CASES)('$stem asset writes', (spec) => {
       const result = await invoke({ ...minimal, unknown_field: 'ignored', ...unsupported });
       expect(client.calls).toEqual([{
         type: update ? 'put' : 'post', path,
-        body: { [spec.root]: update ? { description: '' } : spec.minimal },
+        body: { [spec.root]: update ? { description: '' }
+          : spec.stem === 'hardware_asset' ? { name: NAME, bio: { ssn: spec.minimal.serial_number } } : spec.minimal },
       }]);
       expect(result.structuredContent).toEqual({
         [spec.stem]: { id: ID }, ...(update ? { changed_fields: ['description'] } : {}),
@@ -355,6 +356,10 @@ describe.each(CASES.filter((spec) => spec.create))('swsd_delete_$stem', (spec) =
   it.each(['flat', 'envelope'])('deletes exactly the confirmed internal id with a %s response', async (shape) => {
     const { client, invoke } = setup(name);
     client.setLookupBody(shape === 'flat' ? raw : { [spec.root]: raw });
+    if (spec.stem === 'configuration_item') {
+      const get = client.get.bind(client);
+      vi.spyOn(client, 'get').mockImplementationOnce(get).mockRejectedValueOnce(new SwsdHttpError(401, { error: { message: 'Unauthorized' } }));
+    }
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({ deleted: true, record, request });

@@ -65,6 +65,15 @@ afterEach(() => {
 });
 
 describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
+  const verifiesResult = ['user', 'group', 'site', 'department', 'category', 'role'].includes(kind);
+  const outcome = kind === 'group' ? { deleted: false, disabled: true } : { deleted: true };
+  const afterDeletion = async () => {
+    if (kind === 'user' || kind === 'role') throw new SwsdHttpError(404, 'Not found');
+    const row = kind === 'group' ? { ...RECORD, is_user: false, disabled: true }
+      : kind === 'category' ? { id: ID, deleted: true } : { id: null };
+    return { body: { [kind]: row }, headers: new Headers(), pagination: { page: 1, per_page: 25, has_more: false } };
+  };
+
   it('starts its description with DESTRUCTIVE and declares all delete annotations', () => {
     const { tool } = setup(kind);
     expect(tool.description).toMatch(/^DESTRUCTIVE/);
@@ -131,32 +140,40 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
 
   it('fetches the record then sends exactly one confirmed DELETE to the right path', async () => {
     const { client, invoke, path, detailCall } = setup(kind);
+    const read = client.get.bind(client);
+    const get = vi.spyOn(client, 'get').mockImplementationOnce(read);
+    if (verifiesResult) get.mockImplementationOnce(afterDeletion);
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(client.calls).toEqual([
       detailCall,
       { type: 'delete', path },
     ]);
+    expect(get).toHaveBeenCalledTimes(verifiesResult ? 2 : 1);
+    if (verifiesResult) expect(get).toHaveBeenLastCalledWith(path, undefined, undefined, { detail: true });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({
-      deleted: true, record: RECORD, request: { method: 'DELETE', path },
+      ...outcome, record: RECORD, request: { method: 'DELETE', path },
     });
     expect(result.content).toEqual([{
-      type: 'text', text: `Deleted ${kind} ${String(ID)}: Synthetic record`,
+      type: 'text', text: kind === 'group' ? expect.stringContaining(`Disabled group ${ID}. SWSD retains disabled groups`)
+        : `Deleted ${kind} ${String(ID)}: Synthetic record`,
     }]);
   });
 
   it('accepts a named API envelope and numeric-string identity fields', async () => {
     const { client, invoke, path } = setup(kind);
-    vi.spyOn(client, 'get').mockResolvedValue({
+    const get = vi.spyOn(client, 'get').mockResolvedValueOnce({
       body: { [kind]: { ...RECORD, id: String(ID), number: String(NUMBER), ...(kind === 'group' ? { is_user: false } : {}) } },
       pagination: { page: 1, per_page: 25, has_more: false },
       headers: new Headers(),
     });
+    if (verifiesResult) get.mockImplementationOnce(afterDeletion);
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.structuredContent).toEqual({
-      deleted: true, record: RECORD, request: { method: 'DELETE', path },
+      ...outcome, record: RECORD, request: { method: 'DELETE', path },
     });
     expect(client.calls).toEqual([{ type: 'delete', path }]);
+    expect(get).toHaveBeenCalledTimes(verifiesResult ? 2 : 1);
   });
 
   it('previews absent optional identity fields explicitly as null', async () => {

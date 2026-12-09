@@ -13,7 +13,7 @@ import { fetchAndMap, findListItem } from '../../swsd/list-helper.js';
 import { buildTimeTrackPayload, timeTrackRecord, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
 import { registerSafeSubresourceDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
-import { mutationRecord, readWriteDetail, unresolvedWrite, unverifiedUpdate, verifyUpdate } from '../shared/writeResult.js';
+import { mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const TimeTrackOutput = z.object({
@@ -136,7 +136,7 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
         if (gated) return gated;
 
         const response = await ctx.client.put(path, payload);
-        const verify = await verifyUpdate(response, 'time_track', time_track_id, payload.time_track, async () => {
+        const verify = await verifyWrite(response, 'time_track', time_track_id, payload.time_track, async () => {
           try {
             const current = timeTrackRecord(await readWriteDetail(ctx.client, path));
             if (current?.id === time_track_id && Object.keys(payload.time_track).some(field => current[field] !== undefined)) {
@@ -148,7 +148,7 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
           return (await findListItem(ctx.client, collectionPath(object_type, id),
             'time_tracks', 'time_track', time_track_id, timeTrackRecord)).item;
         }, { stored: (raw, field) => field === 'minutes_parsed' ? timeTrackRecord(raw)?.minutes_parsed : raw[field] });
-        const unverified = unverifiedUpdate(response, 'Time entry', { object_type, id, time_track_id }, verify);
+        const unverified = unverifiedWrite(response, 'Time entry', { object_type, id, time_track_id }, verify);
         if (unverified) return unverified;
         const timeTrack = toTimeTrack(verify!.raw)!;
         return structuredResult(

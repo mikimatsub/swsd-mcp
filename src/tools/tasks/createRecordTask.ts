@@ -35,7 +35,7 @@ export function registerCreateRecordTask(server: McpServer, ctx: ToolContext): v
         });
         if (gated) return gated;
         const response = await ctx.client.post(path, payload);
-        return await createdTaskResult(ctx.client, response, record_type, record_id, due_at);
+        return await createdTaskResult(ctx.client, response, record_type, record_id, due_at, assignee_email);
       } catch (err) {
         return mapSwsdError(err);
       }

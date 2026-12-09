@@ -3,7 +3,7 @@ import type { SwsdClient, SwsdMutationResult } from '../../swsd/client.js';
 import { normalizedEmail, record, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
-import { compareIncidentTimestamps, parseIncidentTimestamp } from '../../utils/incidentTimestamp.js';
+import { matchesStoredDate } from '../../utils/incidentTimestamp.js';
 
 /** Empty and message-only receipts are supported. Reported identities must agree with the target. */
 export function deletionReceiptMatches(value: unknown, id: number) {
@@ -44,6 +44,14 @@ export function acknowledgedWrite(status: number, action: string, fields: Record
   return structuredResult({ ...fields, acknowledged: true, verified: false, status, warning }, `${action}. ${warning}`);
 }
 
+export function writeDateFields(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => isDateField(key)));
+}
+
+function isDateField(key: string) {
+  return /_(?:at|date)$/.test(key);
+}
+
 function compareField(key: string, expected: unknown, actual: unknown): boolean | undefined {
   if (actual === undefined) return undefined;
   if (isDeepStrictEqual(expected, actual)) return true;
@@ -51,11 +59,7 @@ function compareField(key: string, expected: unknown, actual: unknown): boolean 
     return typeof actual === 'string' ? normalizedEmail(actual) === normalizedEmail(expected) : actual === null ? false : undefined;
   }
   if (key === 'id' && wireId(expected) !== undefined) return wireId(expected) === wireId(actual);
-  if (key.endsWith('_at')) {
-    const left = parseIncidentTimestamp(expected);
-    const right = parseIncidentTimestamp(actual);
-    if (left && right) return compareIncidentTimestamps(left, right) === 0;
-  }
+  if (typeof expected === 'string' && isDateField(key)) return matchesStoredDate(expected, actual);
   if (key === 'custom_fields_values') {
     const wanted = record(expected)?.custom_fields_value;
     const stored = record(actual)?.custom_fields_value ?? actual;
@@ -89,7 +93,7 @@ export async function readWriteDetail(client: SwsdClient, path: string, query?: 
 }
 
 /** Compare requested values with one identity-checked projection. Missing values are not proof of a no-op. */
-export async function verifyUpdate(
+export async function verifyWrite(
   response: SwsdMutationResult<unknown>, key: string, id: number, fields: Record<string, unknown>,
   read: () => Promise<unknown>, options: {
     readBack?: boolean;
@@ -113,15 +117,15 @@ export async function verifyUpdate(
   }
 }
 
-export function unverifiedUpdate(
+export function unverifiedWrite(
   response: SwsdMutationResult<unknown>, label: string, ids: Record<string, unknown>,
-  evidence: Awaited<ReturnType<typeof verifyUpdate>>,
+  evidence: Awaited<ReturnType<typeof verifyWrite>>, operation: 'update' | 'creation' = 'update',
 ) {
   if (evidence?.mismatched.length) {
-    return toolError(`SWSD acknowledged the ${label} update, but the stored ${evidence.mismatched.join(', ')} did not match the request.`,
+    return toolError(`SWSD acknowledged the ${label} ${operation}, but the stored ${evidence.mismatched.join(', ')} did not match the request.`,
       'Check SWSD before repeating the operation.');
   }
-  if (!evidence || evidence.missing.length) return acknowledgedWrite(response.status, `${label} update accepted`, ids);
+  if (!evidence || evidence.missing.length) return acknowledgedWrite(response.status, `${label} ${operation} accepted`, ids);
   return undefined;
 }
 

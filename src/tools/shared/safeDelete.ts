@@ -4,9 +4,9 @@ import type { ToolContext } from '../../config/toolRegistry.js';
 import type { SwsdClient } from '../../swsd/client.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
-import { mapSwsdError } from '../../swsd/errors.js';
+import { mapSwsdError, SwsdHttpError } from '../../swsd/errors.js';
 import { toGenericRecordSummary } from '../../swsd/mappers/record.js';
-import { unwrapRecord } from '../../swsd/recordShape.js';
+import { groupRecord, record as asRecord, unwrapRecord, wireId } from '../../swsd/recordShape.js';
 import { findListItem } from '../../swsd/list-helper.js';
 import { attachmentPath, parentAttachments, readAttachmentParent } from '../../swsd/recordAttachments.js';
 import { deletionReceiptMatches } from './writeResult.js';
@@ -28,7 +28,29 @@ interface SafeDeleteConfig {
   envelopeKey: string;
   resolveRef?: (input: number, client: SwsdClient) => Promise<{ id: number }>;
   verify?: (body: unknown, id: number) => boolean;
+  verifyAfter?: true | 'group' | 'null-id' | 'category' | 'configuration-item';
   incidentAttachments?: true;
+}
+
+const retainedGroupNotice = 'SWSD retains disabled groups and keeps the same-named configuration item of type Group that it created with the group.';
+
+async function readDeletionOutcome(client: SwsdClient, path: string, key: string, id: number, mode: SafeDeleteConfig['verifyAfter']) {
+  try {
+    const { body } = await client.get(path, undefined, undefined, { detail: true });
+    const row = unwrapRecord(body, key);
+    if (mode === 'null-id' && row?.id === null) return 'deleted';
+    if (mode === 'category' && wireId(row?.id) === id && row?.deleted === true) return 'deleted';
+    if (mode === 'group') {
+      const group = groupRecord(body);
+      if (group?.id === id && group.isUser === false && group.raw.disabled === true) return 'disabled';
+    }
+  } catch (err) {
+    if (err instanceof SwsdHttpError && (err.status === 404 ||
+      (mode === 'configuration-item' && err.status === 401 && asRecord(asRecord(err.body)?.error)?.message === 'Unauthorized'))) {
+      return 'deleted';
+    }
+  }
+  return 'unverified';
 }
 
 const DeleteIncidentInput = SafeDeleteInput.extend({
@@ -41,19 +63,21 @@ const DeleteIncidentInput = SafeDeleteInput.extend({
 export function registerSafeDelete(
   server: McpServer,
   ctx: ToolContext,
-  { kind, toolName, collectionPath, envelopeKey, resolveRef, verify, incidentAttachments }: SafeDeleteConfig,
+  { kind, toolName, collectionPath, envelopeKey, resolveRef, verify, verifyAfter, incidentAttachments }: SafeDeleteConfig,
 ): void {
+  const operation = verifyAfter === 'group' ? 'disable' : 'delete';
   server.registerTool(
     toolName,
     {
       description:
-        `DESTRUCTIVE — delete an SWSD ${kind}. ` +
+        `DESTRUCTIVE — ${operation} an SWSD ${kind}. ` +
         (resolveRef
           ? RECORD_REFERENCE_DESCRIPTION
           : 'Requires the internal record id. ') +
         'First call without confirmation to preview the record. Ask the user to confirm, ' +
         'then re-call with confirm:true and confirm_id equal to the previewed internal id. ' +
         'Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests.' +
+        (verifyAfter === 'group' ? ` ${retainedGroupNotice}` : '') +
         (incidentAttachments ? ' The preview includes the attachment count and IDs. SWSD leaves attachments behind. ' +
           'Pass delete_attachments:true in preview and confirmation and copy attachment_ids to confirm_attachment_ids.' : ''),
       inputSchema: incidentAttachments ? DeleteIncidentInput : SafeDeleteInput,
@@ -66,7 +90,7 @@ export function registerSafeDelete(
           const gated = checkWriteMode(ctx, {
             method: 'DELETE',
             path: `${collectionPath}/${String(input.id)}.json`,
-            action: `delete ${kind} ${String(input.id)}`,
+            action: `${operation} ${kind} ${String(input.id)}`,
           });
           if (gated) return gated;
         }
@@ -92,7 +116,7 @@ export function registerSafeDelete(
         };
         const gated = checkWriteMode(ctx, {
           ...request,
-          action: `delete ${kind} ${String(id)}`,
+          action: `${operation} ${kind} ${String(id)}`,
         });
         if (gated?.isError) return gated;
         const attachments = incidentAttachments && raw ? parentAttachments(raw) : undefined;
@@ -114,7 +138,8 @@ export function registerSafeDelete(
           (deleteAttachments ? 'The confirmed operation deletes verified attachments first.' : 'SWSD leaves attachments behind when it deletes the incident.');
         if (gated || !confirmRecord || (deleteAttachments && !sameAttachments)) {
           const hint =
-            `Ask the user to confirm deletion of this ${kind}, then re-call with ` +
+            (operation === 'disable' ? 'Ask the user to confirm disabling this group, then re-call with '
+              : `Ask the user to confirm deletion of this ${kind}, then re-call with `) +
             `confirm:true and confirm_id:${String(id)} (the internal id).` +
             (deleteAttachments ? attachmentIds
               ? ' Include delete_attachments:true and copy attachment_ids to confirm_attachment_ids after confirming the attached files.'
@@ -128,9 +153,14 @@ export function registerSafeDelete(
               ...(incidentAttachments && { attachment_count: attachments?.size ?? null, attachment_ids: attachmentIds ?? null,
                 delete_attachments: deleteAttachments }),
             },
-            `${gated ? 'Dry run' : 'Confirmation required'}: would delete ${kind} ${String(id)}: ${record.name}. ` +
+            `${gated ? 'Dry run' : 'Confirmation required'}: would ${operation} ${kind} ${String(id)}: ${record.name}. ` +
               `No DELETE request was sent. ${hint}${attachmentNotice}`,
           );
+        }
+
+        if (verifyAfter === 'group' && raw?.disabled === true) {
+          return structuredResult({ deleted: false, disabled: true, record, request },
+            `Group ${id} is already disabled. ${retainedGroupNotice}`);
         }
 
         let attachment_results;
@@ -164,6 +194,17 @@ export function registerSafeDelete(
           if (!attachment_results) throw error;
           const result = mapSwsdError(error);
           return { ...result, structuredContent: { record, request, attachment_results } };
+        }
+        if (verifyAfter) {
+          const outcome = await readDeletionOutcome(ctx.client, path, envelopeKey, id, verifyAfter);
+          if (outcome === 'disabled') {
+            return structuredResult({ deleted: false, disabled: true, record, request },
+              `Disabled group ${id}. ${retainedGroupNotice}`);
+          }
+          if (outcome === 'unverified') {
+            return { ...structuredResult({ deleted: false, acknowledged: true, verified: false, record, request },
+              `SWSD acknowledged the request for ${kind} ${id}, but the resulting state could not be verified. Check SWSD before repeating.`), isError: true };
+          }
         }
         return structuredResult(
           { deleted: true, record, request, ...(attachment_results && { attachment_results }) },

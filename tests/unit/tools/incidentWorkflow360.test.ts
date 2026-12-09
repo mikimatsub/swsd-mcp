@@ -1871,11 +1871,36 @@ it.each([['groups', 'group'], ['roles', 'role'], ['categories', 'category']])(
     expect(data?.pagination).toMatchObject({ page: 2, per_page: 1, total: 2, has_more: false });
   });
 
-it('#259 uses the server user query and scopes locally filtered counts', async () => {
+it('ranks exact all-token user names across upstream pages and honors assignability', async () => {
+  const rows = [
+    { id: 51, name: 'Alan Gilmore', email, available_for_assignment: true },
+    { id: 52, name: 'Gilman Alan Jr', email, available_for_assignment: true },
+    { id: 53, name: 'Gilman Alan', email, available_for_assignment: false },
+    { id: 54, name: 'Gilman Alan', email, available_for_assignment: true },
+  ];
+  const respond: Responder = url => {
+    const offset = (pageNumber(url) - 1) * 2;
+    return json(rows.slice(offset, offset + 2), { 'X-Total-Count': '4', 'X-Per-Page': '2', 'X-Total-Pages': '2' });
+  };
+  const args = { query: ' áLAN   Gilman ', available_for_assignment_only: true, per_page: 1 };
+  const { result, data, requests } = await call('swsd_list_users', args, respond);
+  expect(result.isError).toBeUndefined();
+  expect(requests.map(decoded)).toEqual([getPage('/users.json', 1, 100), getPage('/users.json', 2, 100)]);
+  expect(data?.users).toMatchObject([{ id: 54, name: 'Gilman Alan' }]);
+  expect(data?.pagination).toMatchObject({ total_scope: 'filtered', matched_total: 2, next_page: 2 });
+  const next = await call('swsd_list_users', { ...args, query: 'Gilman, Alan', page: 2 }, respond);
+  expect(next.data?.users).toMatchObject([{ id: 52 }]);
+  expect(next.data?.pagination).toMatchObject({ total: 2, has_more: false });
+  const byFirstName = await call('swsd_list_users', { query: 'Alan' }, respond);
+  expect(byFirstName.data?.users).toMatchObject(rows.map(({ id }) => ({ id })));
+});
+
+it('keeps email substring search and excludes users without all of the requested name tokens', async () => {
   const { data, requests } = await call('swsd_list_users', { query: 'operator', available_for_assignment_only: true },
-    () => json([{ id: 54, name: 'Operator', email }], { 'X-Total-Count': '100' }));
-  expect(requests[0]?.url.searchParams.get('query')).toBe('operator');
-  expect(data?.pagination).toMatchObject({ total_scope: 'upstream', matched_total: null });
+    url => json([{ id: 54, name: 'Gilman Alan', email, available_for_assignment: true }], capturedPaging(url, 1)));
+  expect(requests[0]?.url.searchParams.has('query')).toBe(false);
+  expect(data?.users).toMatchObject([{ id: 54 }]);
+  expect(data?.pagination).toMatchObject({ total_scope: 'filtered', matched_total: 1 });
 });
 
 it('#260 scopes search before matching a candidate page', async () => {
@@ -1935,7 +1960,7 @@ const statelessLists = [
     wire: { 'assigned_to_group[]': String(queue), 'state[]': 'Assigned' },
     row: (id: number, name: string) => ({ ...incident, id, name }) },
   { tool: 'swsd_list_users', key: 'users', endpoint: '/users.json',
-    args: { query: 'operator', available_for_assignment_only: true }, wire: { query: 'operator' },
+    args: { available_for_assignment_only: true }, wire: {},
     row: (id: number, name: string, final: boolean) => ({ user: { id, name, email, available_for_assignment: final } }) },
   { tool: 'swsd_list_tasks', key: 'tasks', endpoint: '/tasksv2.json', args: { assignee_email: email, states: ['Assigned'] },
     wire: { 'assigned_to[]': String(personalGroup), 'state[]': 'Assigned', layout: 'long' },
@@ -3323,6 +3348,144 @@ it.each(['Current', 'Old', undefined])('R9 #12 discards the wrong warranty respo
   expect(Boolean(result.isError)).toBe(service === 'Old');
   if (service === 'Current') expect(data?.warranty).toMatchObject({ id: 42, service });
   if (service === undefined) expect(data).toMatchObject({ acknowledged: true, verified: false, warranty_id: 42, hardware_id: id });
+});
+
+it.each([
+  ['on  HOLD', 'On_Hold'], ['known_issue', 'Known_Issue'], [' oPeN ', 'Open'], ['closed', 'Closed'],
+])('R10 normalizes problem state %s and verifies %s by detail', async (state, expected) => {
+  const { data, result, requests } = await call('swsd_update_problem', { id, state }, (_url, init) =>
+    init?.method === 'PUT' ? json('ok') : json({ problem: { id, name: 'Example problem', state: expected } }));
+  expect(result.isError).toBeUndefined();
+  expect(data?.problem).toMatchObject({ id, state: expected });
+  expect(requests.map(request => request.method)).toEqual(['PUT', 'GET']);
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({ problem: { state: expected } });
+});
+
+it('R10 normalizes initial problem state and detects a write response that only echoes the requested state', async () => {
+  const created = { id, name: 'Example problem', state: 'Known_Issue' };
+  const run = (state: string) => call('swsd_create_problem', { name: created.name, state: 'Known Issue' }, (_url, init) =>
+    init?.method === 'POST' ? json(created) : json({ ...created, state }));
+  const good = await run('Known_Issue');
+  expect(JSON.parse(String(good.requests[0]?.body))).toEqual({ problem: { name: created.name, state: 'Known_Issue' } });
+  expect(good.data?.problem).toMatchObject(created);
+  const bad = await run('Open');
+  expect(bad.result.isError).toBe(true);
+  expect(bad.result.content[0]).toMatchObject({ text: expect.stringContaining('stored state did not match') });
+});
+
+it('R10 matches and excludes problem states using swapped display and wire forms', async () => {
+  const { data } = await call('swsd_list_problems', { state: ['on hold', 'Known_Issue'], state_is_not: ['KNOWN issue'] }, url =>
+    json([{ id: 1, name: 'Paused', state: 'On_Hold' }, { id: 2, name: 'Known', state: 'Known Issue' }], capturedPaging(url, 2)));
+  expect(data?.problems).toMatchObject([{ id: 1, state: 'On_Hold' }]);
+});
+
+it.each([
+  { tool: 'swsd_add_hardware_warranty', args: { hardware_id: id, service: 'Warranty' }, key: 'warranty', field: 'end_date', request: '2028-01-01', stored: '2028-01-01T00:00:00.000-05:00' },
+  { tool: 'swsd_update_hardware_warranty', args: { hardware_id: id, warranty_id: id }, key: 'warranty', field: 'end_date', request: '2028-01-01T12:00:00-05:00', stored: '2028-01-01T12:00:00.000-05:00' },
+  { tool: 'swsd_create_contract', args: { name: 'Contract', manufacturer_name: 'Manufacturer' }, key: 'contract', field: 'start_date', request: '2028-01-01', stored: '2028-01-01T23:00:00.000-05:00' },
+  { tool: 'swsd_update_contract', args: { id }, key: 'contract', field: 'end_date', request: '2028-01-01', stored: '2028-01-01T00:00:00.000+10:00' },
+  { tool: 'swsd_create_purchase_order', args: { name: 'Order', vendor_name: 'Vendor', buyer_email: email }, key: 'purchase_order', field: 'order_date', request: '2028-01-01', stored: '2028-01-01T00:00:00.000-05:00' },
+  { tool: 'swsd_update_purchase_order', args: { id }, key: 'purchase_order', field: 'due_date', request: '2028-01-01', stored: '2028-01-01T00:00:00.000-05:00' },
+  { tool: 'swsd_create_change', args: { name: 'Change' }, key: 'change', field: 'planned_start_at', request: '2028-01-01', stored: '2028-01-01T00:00:00.000-05:00' },
+  { tool: 'swsd_update_release', args: { id }, key: 'release', field: 'planned_end_at', request: '2028-01-01T12:00:00-05:00', stored: '2028-01-01T17:00:00.000Z' },
+])('R10 verifies $field on $tool from the stored date representation', async ({ tool, args, key, field, request, stored }) => {
+  const row = { id, name: 'Example', [field]: stored };
+  const { result, data } = await call(tool, { ...args, [field]: request }, () => json({ [key]: row }));
+  expect(result.isError).toBeUndefined();
+  expect(data?.[key]).toMatchObject(row);
+});
+
+it('R10 warns when a warranty date changes calendar day despite being on the requested UTC date', async () => {
+  const warranty = { id: 42, end_date: '2027-12-31T21:00:00.000-05:00' };
+  const { result } = await call('swsd_update_hardware_warranty', { hardware_id: id, warranty_id: 42, end_date: '2028-01-01' },
+    (url, init) => init?.method === 'PUT' ? json(warranty) : json([warranty], capturedPaging(url, 1)));
+  expect(result.isError).toBe(true);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining('stored end_date did not match') });
+});
+
+it.each(['create', 'update'])('R10 %s vendor sends a named vendor type and verifies its stored name', async action => {
+  const vendor = { id, name: 'Sample vendor', vendor_type: { id: 99, name: 'Vendor' } };
+  const { result, data, requests } = await call(`swsd_${action}_vendor`,
+    { name: vendor.name, vendor_type: 'Vendor', ...(action === 'update' && { id }) }, (_url, init) =>
+      init?.method === 'GET' ? json(vendor) : json({ vendor: { id, name: vendor.name } }));
+  expect(result.isError).toBeUndefined();
+  expect(data?.vendor).toMatchObject(vendor);
+  expect(requests.map(request => request.method)).toEqual([action === 'create' ? 'POST' : 'PUT', 'GET']);
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({ vendor: { name: vendor.name, vendor_type: { name: 'Vendor' } } });
+});
+
+it.each([
+  { tool: 'swsd_create_vendor', args: { name: 'Vendor', vendor_type: 'Unknown' }, body: { reseller_type_id: ['Please select vendor type'] }, hint: 'Set vendor_type to an existing SWSD vendor type name' },
+  { tool: 'swsd_create_user', args: { name: 'User', email }, body: { errors: { email: ['Access to the Service Desk is restricted to emails from the approved domain'] } }, hint: 'Allowed Domains rule restricts user email domains. No user was created.' },
+])('R10 gives a precise 422 hint for $tool', async ({ tool, args, body, hint }) => {
+  const { result, requests } = await call(tool, args, () => json(body, undefined, 422));
+  expect(result.isError).toBe(true);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining(hint) });
+  expect(requests.map(request => request.method)).toEqual(['POST']);
+});
+
+it('R10 verifies the hardware IP using the stored ip field', async () => {
+  const ip = '192.0.2.42';
+  const { data, requests, result } = await call('swsd_update_hardware_asset', { id, ip_address: ip },
+    () => json({ hardware: { id, name: 'Hardware', ip } }));
+  expect(result.isError).toBeUndefined();
+  expect(data?.hardware_asset).toMatchObject({ id, ip });
+  expect(JSON.parse(String(requests[0]?.body))).toEqual({ hardware: { ip_address: ip } });
+});
+
+it('R10 verifies group disablement and reports that SWSD retains the Group CI', async () => {
+  const group = { id, name: 'Example team', is_user: false, disabled: false };
+  let disabled = false;
+  const respond: Responder = (_url, init) => {
+    if (init?.method === 'DELETE') {
+      disabled = true;
+      return json('ok');
+    }
+    return json({ group: { ...group, disabled } });
+  };
+  const args = { id, confirm: true, confirm_id: id };
+  const first = await call('swsd_delete_group', args, respond);
+  expect(first.result.isError).toBeUndefined();
+  expect(first.data).toMatchObject({ deleted: false, disabled: true });
+  expect(first.result.content[0]).toMatchObject({ text: expect.stringContaining('configuration item of type Group') });
+  expect(first.requests.map(request => request.method)).toEqual(['GET', 'DELETE', 'GET']);
+  const second = await call('swsd_delete_group', args, respond);
+  expect(second.data).toMatchObject({ deleted: false, disabled: true });
+  expect(second.requests.map(request => request.method)).toEqual(['GET']);
+});
+
+it.each([
+  ['site', { site: { id: null } }, 200, true],
+  ['department', { id: null }, 200, true],
+  ['category', { id, deleted: true }, 200, true],
+  ['category', {}, 404, true],
+  ['user', {}, 404, true],
+  ['role', {}, 404, true],
+  ['configuration_item', { error: { message: 'Unauthorized' } }, 401, true],
+  ['configuration_item', { error: { message: 'Expired token' } }, 401, false],
+  ['site', { error: { message: 'Unauthorized' } }, 401, false],
+  ['role', { id: null }, 200, false],
+  ['category', { id: id + 1, deleted: true }, 200, false],
+  ['group', { id, is_user: false, disabled: false }, 200, false],
+] as const)('R10 verifies $0 with post-delete status $2 and supported body $3', async (resource, body, status, deleted) => {
+  let confirmed = false;
+  const { data, requests, result } = await call(`swsd_delete_${resource}`, { id, confirm: true, confirm_id: id }, (_url, init) => {
+    if (init?.method === 'DELETE') {
+      confirmed = true;
+      return json('ok');
+    }
+    return confirmed ? json(body, undefined, status) : json({ id, name: 'Example record', is_user: false });
+  });
+  expect(Boolean(result.isError)).toBe(!deleted);
+  expect(data).toMatchObject({ deleted, ...(!deleted && { acknowledged: true, verified: false }) });
+  expect(requests.map(request => request.method)).toEqual(['GET', 'DELETE', 'GET']);
+});
+
+it.each(['groups', 'roles'])('R10 searches %s by order-independent name tokens', async resource => {
+  const { data } = await call(`swsd_list_${resource}`, { query: 'Desk, Help' }, url => json([
+    { id: 2, name: 'Help Desk Backup' }, { id: 3, name: 'Help Desk' }, { id: 4, name: 'Help Center' },
+  ], capturedPaging(url, 3)));
+  expect(data?.[resource]).toMatchObject([{ id: 3 }, { id: 2 }]);
 });
 
 it.each([{ id: 9 }, { id: '9', name: '' }, undefined, null])('R9 #13 reserves Uncategorized for verified empty categories (%j)', async category => {

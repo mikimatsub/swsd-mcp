@@ -24,3 +24,13 @@ export function formatIncidentTimestamp(value: IncidentTimestamp): string {
 export function compareIncidentTimestamps(left: IncidentTimestamp, right: IncidentTimestamp): number {
   return left.secondMs - right.secondMs || (left.fraction > right.fraction ? 1 : left.fraction < right.fraction ? -1 : 0);
 }
+
+/** Date-only requests refer to the calendar day in SWSD's stored offset. */
+export function matchesStoredDate(requested: string, stored: unknown): boolean | undefined {
+  if (stored === null) return false;
+  const left = parseIncidentTimestamp(requested);
+  const right = parseIncidentTimestamp(stored);
+  if (!left || !right || typeof stored !== 'string') return undefined;
+  if (requested.length === 10) return stored.slice(0, 10) === requested;
+  return stored.length > 10 && compareIncidentTimestamps(left, right) === 0;
+}

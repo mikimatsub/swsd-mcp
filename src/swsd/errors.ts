@@ -36,8 +36,8 @@ export class SwsdDecodeError extends Error {
   }
 }
 
-export function mapSwsdError(err: unknown): CallToolResult {
-  if (err instanceof SwsdHttpError) return mapHttpError(err);
+export function mapSwsdError(err: unknown, validationHint?: (details: string) => string | undefined): CallToolResult {
+  if (err instanceof SwsdHttpError) return mapHttpError(err, validationHint);
   if (err instanceof SwsdDecodeError) {
     return toolError(
       err.message,
@@ -60,7 +60,7 @@ export function mapSwsdError(err: unknown): CallToolResult {
   return toolError(`Unexpected error: ${String(err)}`);
 }
 
-function mapHttpError(err: SwsdHttpError): CallToolResult {
+function mapHttpError(err: SwsdHttpError, validationHint?: (details: string) => string | undefined): CallToolResult {
   const body = bodyToString(err.body);
   switch (err.status) {
     case 400:
@@ -87,7 +87,7 @@ function mapHttpError(err: SwsdHttpError): CallToolResult {
     }
     case 422: {
       const flattened = flatten422(err.body);
-      return toolError(`Validation failed:\n${flattened}`, 'Fix the listed fields and retry.');
+      return toolError(`Validation failed:\n${flattened}`, validationHint?.(flattened) ?? 'Fix the listed fields and retry.');
     }
     case 429: {
       const ra = err.retryAfter ? ` Retry-After: ${err.retryAfter}.` : '';

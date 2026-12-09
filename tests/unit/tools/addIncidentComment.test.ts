@@ -77,11 +77,13 @@ describe('swsd_add_incident_comment — notification callbacks', () => {
   it.each([undefined, false])('does not request callbacks when notify=%s', async (notify) => {
     const { client, invoke } = setup();
     client.setPostResponse({ id: 88888, body, is_private: false });
+    client.setLookupBody([{ id: 88888, body, is_private: false }]);
 
     const result = await invoke({ incident_id: 180457930, body, notify });
 
     expect(client.calls).toEqual([
       { type: 'post', path, body: { comment: { body, is_private: false } } },
+      { type: 'get', path, params: { page: 1, per_page: 100 } },
     ]);
     expect(result.structuredContent).toMatchObject({ comment: { id: 88888 } });
     expect(result.content).toEqual([
@@ -93,17 +95,28 @@ describe('swsd_add_incident_comment — notification callbacks', () => {
     const { client, invoke } = setup();
     client.setLookupBody([{ id: 180457930, number: 60310 }]);
     client.setRawResponse({ id: 88888, body, is_private });
+    client.setBodyForPath(url => url === path, [{ comment: { id: 88888, body, is_private } }]);
 
     const result = await invoke({ incident_id: 60310, body, is_private, notify: true });
 
     expect(client.calls).toEqual([
       { type: 'get', path: '/incidents.json', params: { query: 60310, per_page: 25 } },
       { type: 'raw', path, init: { method: 'POST', query: { add_callbacks: true }, body: { comment: { body, is_private } } } },
+      { type: 'get', path, params: { page: 1, per_page: 100 } },
     ]);
     expect(result.structuredContent).toMatchObject({ comment: { id: 88888, body, is_private } });
     expect(result.content).toEqual([
       { type: 'text', text: `Added ${is_private ? 'private' : 'public'} comment 88888 on incident 180457930. SWSD notification callbacks requested.` },
     ]);
+  });
+
+  it('reports the comment ID when SWSD stores a requested private incident comment publicly', async () => {
+    const { client, invoke } = setup();
+    client.setPostResponse({ id: 88888, body, is_private: true });
+    client.setLookupBody([{ id: 88888, body, is_private: false }]);
+    const result = await invoke({ incident_id: 180457930, body, is_private: true });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/Privacy mismatch:.*88888.*as public.*private was requested/) });
   });
 
   it('previews callbacks on the resolved incident without sending a write in dry-run', async () => {

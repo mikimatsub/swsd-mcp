@@ -10,6 +10,7 @@ import { InputError } from '../../utils/idResolver.js';
 import { hydrateFilterRecord } from '../../utils/verifiedFilterRecord.js';
 import { foldLabel, hasRecordSearchFields, matchesRecordText, readFilteredPage, verifyRecordText } from '../shared/filteredList.js';
 import { toProblemSummary } from '../../swsd/mappers/problem.js';
+import { problemStateKey } from '../../swsd/problemState.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const ProblemSummaryOutput = z.object({
@@ -48,10 +49,6 @@ function readLabel(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() || undefined : undefined;
 }
 
-function stateLabel(label: string): string {
-  return foldLabel(label).replace(/[_\s]+/g, ' ').trim();
-}
-
 export function registerListProblems(server: McpServer, ctx: ToolContext): void {
   server.registerTool(
     'swsd_list_problems',
@@ -79,8 +76,8 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
       try {
         const { page, per_page, ...filters } = input;
         const query = filters.query?.trim();
-        const states = new Set(filters.state?.map(stateLabel));
-        const excluded = new Set(filters.state_is_not?.map(stateLabel));
+        const states = new Set(filters.state?.map(problemStateKey));
+        const excluded = new Set(filters.state_is_not?.map(problemStateKey));
         const priorities = new Set(filters.priority?.map(foldLabel));
         const assignee = normalizedEmail(filters.assignee_email);
         const requester = normalizedEmail(filters.requester_email);
@@ -97,7 +94,7 @@ export function registerListProblems(server: McpServer, ctx: ToolContext): void 
             if (unreadable()) throw new InputError('SWSD omitted fields needed to verify the problem filters.');
           };
           const matchesScope = () => {
-            const state = stateLabel(readLabel(row.state) ?? '');
+            const state = problemStateKey(readLabel(row.state) ?? '');
             return (!states.size || states.has(state)) && !excluded.has(state) &&
               (!priorities.size || priorities.has(foldLabel(readLabel(row.priority) ?? ''))) &&
               (!assignee || normalizedEmail(record(row.assignee)?.email) === assignee) &&

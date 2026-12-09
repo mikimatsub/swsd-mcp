@@ -167,7 +167,10 @@ function registerDirectoryWrite(
             : `Created ${cfg.kind} ${String(record.id)}: ${record.name}`,
         );
       } catch (err) {
-        return mapSwsdError(err);
+        return mapSwsdError(err, validation => !update && cfg.kind === 'user' &&
+          /access to the service desk is restricted|emails? from (?:the )?approved domain/i.test(validation)
+          ? 'This tenant’s Allowed Domains rule restricts user email domains. No user was created. Use an approved email domain or ask your SWSD administrator about the rule.'
+          : undefined);
       }
     },
   );
@@ -179,6 +182,8 @@ function registerDirectoryDelete(server: McpServer, ctx: ToolContext, cfg: Direc
     toolName: `swsd_delete_${cfg.kind}`,
     collectionPath: cfg.collectionPath,
     envelopeKey: cfg.kind,
+    verifyAfter: cfg.kind === 'site' || cfg.kind === 'department' ? 'null-id'
+      : cfg.kind === 'group' || cfg.kind === 'category' ? cfg.kind : true,
     verify: cfg.kind === 'group' ? (body, id) => {
       const group = groupRecord(body);
       return group?.isUser === false && group.id === id;
