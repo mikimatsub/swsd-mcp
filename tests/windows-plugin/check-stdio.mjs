@@ -2,14 +2,15 @@
 // No Credential Manager writes, desktop installation, or SolarWinds API calls.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFile, cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
 const root = fileURLToPath(new URL('../../plugins/swsd/', import.meta.url));
-const temporary = await mkdtemp(join(tmpdir(), 'swsd-stdio-'));
+// Resolve 8.3 short names (for example RUNNER~1 on GitHub runners); SWSD setup rejects redirected paths.
+const temporary = await realpath(await mkdtemp(join(tmpdir(), 'swsd-stdio-')));
 const fakeToken = randomBytes(32).toString('hex');
 const runtimeVersion = JSON.parse(await readFile(join(root, 'runtime/package.json'), 'utf8')).dependencies['swsd-mcp'];
 const runtime = resolve(process.argv[2] ?? join(root, 'runtime/node_modules/swsd-mcp/dist'));
@@ -72,7 +73,7 @@ namespace SwsdDesktop {
   for (const profile of ['custom','triage','agent','knowledge','operations','full']) {
   // Save through the same function as the dropdown, then launch a separate server process.
   const saveProfile = profile === 'custom'
-    ? `try {$saved = Save-SwsdCustomProfile -Value ([pscustomobject]@{name='Fixture';version=1;tools=@('${customTools.join("','")}')})\nSave-SwsdProfile -Profile custom -ProfileFile $saved.path\nGet-Content -LiteralPath $saved.path -Raw\n}\ncatch {\n$v=Get-SwsdActiveVersion; $n=Get-SwsdNodeInfo\nWrite-Output ('DIAG estimated=' + $script:SwsdCatalogEstimated + ' active=[' + $v + '] node=' + $n.path + ' ver=' + $n.version + ' supported=' + $n.supported + ' home=' + $script:SwsdHome + ' manifest=' + $script:SwsdManifestPath)\n$d=Join-Path $script:SwsdHome ('runtime\\' + $v)\nforeach ($p in 'node_modules\\swsd-mcp\\package.json','node_modules\\swsd-mcp\\dist\\cli.js','node_modules\\swsd-mcp\\dist\\config\\profiles.js') {\n $full=Join-Path $d $p\n try { Assert-SwsdSafePath $full; Write-Output ('DIAG ok ' + $full + ' exists=' + [IO.File]::Exists($full)) } catch { Write-Output ('DIAG FAIL ' + $full + ' : ' + $_.Exception.Message) }\n}\nGet-ChildItem -LiteralPath (Join-Path $script:SwsdHome 'runtime') -Depth 2 | Select-Object -First 12 -ExpandProperty FullName | ForEach-Object { Write-Output ('DIAG ' + $_) }\nthrow\n}`
+    ? `$saved = Save-SwsdCustomProfile -Value ([pscustomobject]@{name='Fixture';version=1;tools=@('${customTools.join("','")}')})\nSave-SwsdProfile -Profile custom -ProfileFile $saved.path\nGet-Content -LiteralPath $saved.path -Raw`
     : `Save-SwsdProfile -Profile '${profile}'`;
   await writeFile(join(temporary, 'profile.ps1'), `$ErrorActionPreference='Stop'\n. (Join-Path $PSScriptRoot 'Common.ps1')\n${saveProfile}`);
   const saved = await ps(join(temporary, 'profile.ps1'));
