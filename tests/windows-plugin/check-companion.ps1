@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../../plugins/swsd/scripts/Common.ps1')
 $script:SwsdHome=Join-Path ([IO.Path]::GetTempPath()) ('swsd-companion-test-'+[guid]::NewGuid().ToString('N'))
 # Use the same persisted IDs as the Appearance picker, including named light/dark palettes.
@@ -27,14 +27,26 @@ try {
 ## [3.6.0] - 2026-12-07
 ### Added
 ### Fixed
-- Keep a published entry
+- Keep a published entry <!-- swsd-setup -->
   and its continuation.
+
+**Other improvements**
+
+- Keep this heading with its own entry. <!-- swsd-setup -->
+
+**Internal**
+
+- Keep internal test details in the full changelog.
 ### Security
 
 ## [3.5.1] - 2026-12-06
 '@ | Set-Content -LiteralPath $notesPath -Encoding UTF8
     $notes=(Get-SwsdReleaseNotes -AssetRoot $script:SwsdHome | ForEach-Object {"$($_.kind)=$($_.text)"}) -join '|'
-    if ($notes -cne 'version=3.6.0 - 2026-12-07|section=Fixed|item=Keep a published entry and its continuation.') {throw 'Only release headings with entries and their item text should be returned.'}
+    $display = (Get-SwsdReleaseNotes -AssetRoot $script:SwsdHome -ForDisplay | ForEach-Object {"$($_.kind)=$($_.text)"}) -join '|'
+    $expected = 'version=3.6.0 - 2026-12-07|section=Fixed|item=Keep a published entry and its continuation.|subheading=Other improvements|item=Keep this heading with its own entry.'
+    if ($display -cne $expected -or $notes -cne ($expected + '|subheading=Internal|item=Keep internal test details in the full changelog.')) {
+        throw 'Only populated release headings and their correctly grouped items should be returned.'
+    }
 } finally {
     if (Test-Path -LiteralPath $script:SwsdHome) {
         foreach ($name in @('settings.json','CHANGELOG.md')) {
@@ -62,7 +74,7 @@ foreach ($value in $badValues) {
 foreach ($profile in @('triage','agent','knowledge','operations','full','custom')) {
     $url=New-SwsdIssueUrl -Kind bug -AppVersion '3.1.0' -ServerVersion '3.2.0' -WindowsVersion '10.0.26100.0' -Profile $profile
     $expected=if ($profile -eq 'full') {'operations'} else {$profile}
-    if ($url -notlike "*template=bug_report.yml&app_version=3.1.0&server_version=3.2.0&windows_version=10.0.26100.0&profile=$expected") {throw 'Issue prefill fields changed.'}
+    if ($url -notlike "*template=bug_report.yml&app_version=3.1.0&server_version=3.2.0&windows_version=10.0.26100.0&profile=$expected&version=3.2.0") {throw 'Issue prefill fields changed.'}
 }
 if ((New-SwsdIssueUrl -Kind feature -AppVersion '3.1.0' -ServerVersion '3.2.0' -WindowsVersion '10.0.26100' -Profile custom) -notlike '*template=feature_request.yml*') {throw 'Wrong feature template.'}
 foreach ($name in @('Manage-Swsd.ps1','Common.ps1')) {
@@ -71,5 +83,15 @@ foreach ($name in @('Manage-Swsd.ps1','Common.ps1')) {
 }
 $notes=@(Get-SwsdReleaseNotes)
 if (-not @($notes | Where-Object {$_.kind -eq 'version' -and $_.text -match '^\d+\.'}).Count -or -not @($notes | Where-Object {$_.kind -eq 'section' -and $_.text -eq 'Added'}).Count) {throw 'Bundled Keep a Changelog rendering failed.'}
+if (-not @($notes | Where-Object {$_.text -like 'Windows candidate checks*'}).Count -or
+    @(Get-SwsdReleaseNotes -ForDisplay | Where-Object {$_.text -like 'Windows candidate checks*'}).Count) {
+    throw 'The full changelog must retain the Windows candidate note, outside the in-app release notes.'
+}
+$upcoming = (Get-SwsdReleaseNotes -ForDisplay | ForEach-Object { $_.text }) -join "`n"
+if ($upcoming -notmatch '(?m)^Removed\r?\nInstall, repair, and uninstall remove the obsolete Start shortcut with the spelled-out SWSD name' -or
+    $upcoming -notmatch 'With supported Node\.js and tools already installed, \*\*Repair\*\* is available before you save a JSON Web Token if setup detects' -or
+    $upcoming -notmatch 'close \*\*SWSD Setup\*\*, reopen it from the matching installed SWSD plugin, and select \*\*Repair\*\* again') {
+    throw 'The release notes must identify the obsolete shortcut, qualify Repair availability, and say to close setup first.'
+}
 if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../CHANGELOG.md')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../plugins/swsd/assets/CHANGELOG.md')).Hash) {throw 'Bundled release notes must match CHANGELOG.md byte-for-byte.'}
 Write-Output 'PASS: allowlisted issue prefills exclude secrets and paths; credential copy; bundled offline changelog.'

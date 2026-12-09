@@ -24,7 +24,7 @@ body:
     id: windows_version
     attributes:
       label: Windows version
-      description: Windows edition and build from winver, if applicable.
+      description: Windows version and build from winver, if applicable.
 
   - type: input
     id: profile

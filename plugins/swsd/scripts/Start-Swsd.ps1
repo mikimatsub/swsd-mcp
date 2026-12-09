@@ -4,7 +4,7 @@ try {
     . (Join-Path $PSScriptRoot 'Common.ps1')
     $node = Get-SwsdNode
     $entry = Get-SwsdEntryPoint
-    if (-not (Test-Path -LiteralPath $entry)) { throw 'SWSD tools are not installed. Ask: Set up SWSD on this computer.' }
+    if (-not $entry -or -not [IO.File]::Exists($entry)) { throw 'SWSD tools are not installed or need repair. Open SWSD Setup from the installed plugin.' }
     $token = [SwsdDesktop.Credentials]::Read($script:SwsdCredentialTarget)
     if ([string]::IsNullOrWhiteSpace($token)) { throw 'SWSD JSON Web Token is not configured. Open SWSD Setup from the Windows Start menu.' }
     $settings = Get-SwsdSettings
