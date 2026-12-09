@@ -1134,6 +1134,15 @@ function Clear-SwsdInstallWorker {
         if ($worker.ContainsKey('Runspace')) { $worker.Runspace.Dispose() }
     }
 }
+function Finish-SwsdInstallWorker {
+    try { Clear-SwsdInstallWorker }
+    catch {
+        $exceptionType=$_.Exception.GetBaseException().GetType().Name
+        $null=Write-SwsdSetupLog 'worker-cleanup' "dispose-error exception=$exceptionType"
+    } finally {
+        Set-SwsdBusy $false; Update-SwsdDashboard
+    }
+}
 function Complete-SwsdInstall {
     $worker=$script:SwsdInstallWorker
     if ($null -eq $worker -or -not $worker.Handle.IsCompleted) { return }
@@ -1171,8 +1180,7 @@ function Complete-SwsdInstall {
     } catch {
         if ($worker.Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $_.Exception}
     } finally {
-        try { Clear-SwsdInstallWorker }
-        finally { Set-SwsdBusy $false; Update-SwsdDashboard }
+        Finish-SwsdInstallWorker
     }
 }
 function Invoke-SwsdNodeInstall {
@@ -1250,8 +1258,7 @@ function Complete-SwsdTokenTest($Worker) {
         $script:SwsdTokenError=$_.Exception.GetBaseException().Message -match '\bSWSD rejected this token \(401\)'
         Show-SwsdError $_.Exception
     } finally {
-        try { Clear-SwsdInstallWorker }
-        finally { Set-SwsdBusy $false; Update-SwsdDashboard }
+        Finish-SwsdInstallWorker
     }
 }
 function Save-SwsdSelectedProfile([int]$Index) {
@@ -1840,6 +1847,18 @@ if ($ValidateUi) {
     [SwsdDesktop.Credentials]::Remove($script:SwsdCredentialTarget)
     $script:SwsdVerified=$false; $script:SwsdIdentity=$null
 
+    function Set-SwsdTestThrowingDisposer($Worker) {
+        $Worker.PowerShell=[pscustomobject]@{ Instance=$Worker.PowerShell; DisposeAttempted=$false }
+        $Worker.PowerShell | Add-Member -MemberType ScriptMethod -Name EndInvoke -Value {
+            param($Handle)
+            $this.Instance.EndInvoke($Handle)
+        }
+        $Worker.PowerShell | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+            $this.Instance.Dispose()
+            $this.DisposeAttempted=$true
+            throw [IO.IOException]::new('Synthetic worker disposal failure.')
+        }
+    }
     $completeInstall=(Get-Item Function:Complete-SwsdInstall).ScriptBlock
     $setStatus=(Get-Item Function:Set-SwsdStatus).ScriptBlock
     try {
@@ -1858,14 +1877,7 @@ if ($ValidateUi) {
             $worker=$script:SwsdInstallWorker
             Assert-Swsd ($null -ne $worker -and $script:SwsdInstallTimer.IsEnabled -and
                 $UpdateChipText.Text -eq 'Checking') 'The tick failure probe did not start an update check.'
-            if ($disposeFails) {
-                $worker.PowerShell=[pscustomobject]@{ Instance=$worker.PowerShell; DisposeAttempted=$false }
-                $worker.PowerShell | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
-                    $this.Instance.Dispose()
-                    $this.DisposeAttempted=$true
-                    throw [IO.IOException]::new('Synthetic worker disposal failure.')
-                }
-            }
+            if ($disposeFails) { Set-SwsdTestThrowingDisposer $worker }
             # Pump several timer intervals so repeated failures would write extra lines.
             Wait-SwsdDispatcher 300
             if ($disposeFails) { Assert-Swsd $worker.PowerShell.DisposeAttempted 'The throwing disposer was not called.' }
@@ -1882,10 +1894,50 @@ if ($ValidateUi) {
             Assert-Swsd ($script:SwsdUpdateState -eq 'offline' -and $UpdateChipText.Text -eq 'Offline') 'A failed update check stayed in the checking state.'
             foreach ($b in $buttons) {Assert-Swsd $b.IsEnabled 'An action remained disabled after a failed tick.'}
         }
+        Set-Item Function:Complete-SwsdInstall $completeInstall
+        $script:SwsdHandlerErrors=@()
+        $script:SwsdMockInstallFails=$true
+        $script:SwsdMockTokenFails='SWSD rejected this token (401).'
+        $tokenBox.Password=$secret
+        $completionCases=@(
+            @{ Operation='Install'; Button=$install; ErrorText='mock install failure' }
+            @{ Operation='Token'; Button=$test; ErrorText='SWSD rejected this token. Check that you copied the full JSON Web Token.' }
+        )
+        foreach ($case in $completionCases) {
+            $operation=$case.Operation
+            $script:SwsdTickErrors.Clear()
+            $logCount=[IO.File]::ReadAllLines($logPath).Length
+            Invoke-SwsdTestClick $case.Button
+            $worker=$script:SwsdInstallWorker
+            Assert-Swsd ($worker -and $worker.Operation -eq $operation -and $script:SwsdInstallTimer.IsEnabled) "The $operation completion probe did not start its worker."
+            Set-SwsdTestThrowingDisposer $worker
+            $deadline=[DateTime]::UtcNow.AddSeconds(15)
+            while ($script:SwsdInstallWorker -and [DateTime]::UtcNow -lt $deadline) { Wait-SwsdDispatcher }
+            Wait-SwsdDispatcher 150
+            Assert-Swsd ($script:SwsdTickErrors.Count -eq 1 -and $script:SwsdTickErrors[0] -ceq $case.ErrorText -and
+                $status.Text -ceq $case.ErrorText -and $script:SwsdHandlerErrors.Count -eq 0) "The $operation completion did not preserve its single operation error."
+            $log=[IO.File]::ReadAllLines($logPath)
+            Assert-Swsd ($log.Length -eq ($logCount+1) -and
+                $log[-1] -cmatch '\[worker-cleanup\] dispose-error exception=IOException client=[\d.]+$') "The $operation completion must log exactly one cleanup entry containing only safe metadata."
+            Assert-Swsd ($worker.PowerShell.DisposeAttempted -and $null -eq $script:SwsdInstallWorker -and
+                -not $script:SwsdInstallTimer.IsEnabled -and $progressBar.Visibility -eq 'Collapsed') "The $operation completion did not clear its worker, timer and busy state."
+            if ($operation -eq 'Install') {
+                Assert-Swsd ($worker.Runspace.RunspaceStateInfo.State -eq 'Closed') 'Install completion did not dispose its runspace.'
+            } else {
+                Assert-Swsd ($null -eq $worker.Secret) 'Token completion retained its worker secret.'
+                Assert-Swsd ($TokenChipText.Text -eq '× Invalid') 'Token completion did not refresh the rejection on the dashboard.'
+            }
+            foreach ($control in ($buttons + @($tokenBox,$region,$profile,$appearance))) {
+                Assert-Swsd $control.IsEnabled "A control remained disabled after $operation completion."
+            }
+        }
     } finally {
         Set-Item Function:Complete-SwsdInstall $completeInstall
         Set-Item Function:Set-SwsdStatus $setStatus
         $script:SwsdHandlerErrors=@()
+        $script:SwsdMockInstallFails=$false; $script:SwsdMockTokenFails=$false
+        $script:SwsdTokenError=$false
+        $tokenBox.Clear()
     }
 
     Test-SwsdAppearanceControls
@@ -2028,7 +2080,7 @@ if ($ValidateUi) {
         Close-SwsdStartupMutex
         $env:SWSD_SETUP_READY = $originalReady
     }
-    Write-Output 'PASS: actual WPF events under StrictMode; first-action saved token test; tick failure stops the timer and logs once; isolated credential save/test/remove, failure/rollback and region invalidation; mocked clipboard diagnostics/prompt; redaction; background install/update/Node failure/retry, responsive timer, duplicate and close guards; profile persistence; friendly error recovery.'
+    Write-Output 'PASS: actual WPF events under StrictMode; first-action saved token test; tick failure recovery; install and token completion preserve one operation error and log disposal once; isolated credential save/test/remove, failure/rollback and region invalidation; mocked clipboard diagnostics/prompt; redaction; background install/update/Node failure/retry, responsive timer, duplicate and close guards; profile persistence; friendly error recovery.'
 } elseif ($ValidateWindow) {
     Set-SwsdPreviewFixture $PreviewState
     Assert-SwsdUiEncoding

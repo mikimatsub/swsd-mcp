@@ -48,8 +48,9 @@ const stopServer = async () => {
 // Resolve 8.3 short names (for example RUNNER~1 on GitHub runners); SWSD setup rejects redirected paths.
 const temporaryRoot = await realpath(tmpdir());
 const allocated = await mkdtemp(join(temporaryRoot, fixturePrefix));
-const temporary = await realpath(allocated);
+let temporary = allocated;
 try {
+  temporary = await realpath(allocated);
   assert.match(runtimeVersion, /^\d+\.\d+\.\d+$/);
   const sourcePackage = dirname(runtime);
   const sourceParent = dirname(sourcePackage);
