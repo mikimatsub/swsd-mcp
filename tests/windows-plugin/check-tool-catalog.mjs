@@ -25,8 +25,8 @@ try {
   // Same inspected SDK registry used by tests/unit/toolAnnotations.test.ts.
   const registered = server._registeredTools;
   assert.equal(new Set(allTools.map(t => t.name)).size, allTools.length, 'Duplicate catalog IDs');
-  assert.deepEqual(allTools.filter(tool => tool.unreleased).map(tool => tool.name), ['swsd_delete_attachment']);
-  assert.equal(Object.hasOwn(registered, 'swsd_delete_attachment'), candidate);
+  assert.deepEqual(allTools.filter(tool => tool.unreleased).map(tool => tool.name), []);
+  assert.ok(Object.hasOwn(registered, 'swsd_delete_attachment'), 'The 3.7.0 runtime registers swsd_delete_attachment');
   assert.deepEqual(catalog.map(t => t.name).sort(), Object.keys(registered).sort(), 'Catalog tool IDs drifted');
   for (const tool of catalog) {
     const actual = registered[tool.name];

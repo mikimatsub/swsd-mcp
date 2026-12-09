@@ -31,7 +31,7 @@ The server holds **zero credentials at rest**. HTTP tokens are supplied per requ
 2. Start a new local chat and ask to set up SWSD on this computer.
 3. On **Set up**, select **Install tools**. This setup needs Node.js 24.15 or newer within version 24, or Node.js 26 or newer, with npm. Node 25 is not supported. If Node.js is missing or outside those versions, setup can install the current Node.js LTS through winget after you confirm. Windows may ask for administrator approval. Reopen the app when installation finishes.
 4. Choose **United States** or **Europe**, paste your JSON Web Token, and select **Test**. The field stays masked. **?** and **Where do I find my token?** show where to copy it in SWSD. Generate a JSON Web Token only when none is shown.
-5. Choose **Triage** (23 tools), **Agent** (54), **Knowledge** (17), **Operations** (148), or a saved custom profile. These counts apply to the bundled runtime. The choice is saved immediately. Quit and reopen the AI app, then start a new chat so the server loads that profile.
+5. Choose **Triage** (23 tools), **Agent** (54), **Knowledge** (17), **Operations** (149), or a saved custom profile. These counts apply to the bundled runtime. The choice is saved immediately. Quit and reopen the AI app, then start a new chat so the server loads that profile.
 6. Open it again from **SWSD Setup** on the Start menu.
 
 <img src="./docs-site/public/windows/setup.png" alt="Set up SWSD for AI apps after the tools are installed, ready for a JSON Web Token." width="1000">
@@ -50,7 +50,7 @@ The Windows screenshots show companion 3.3.0, with 145 available tools and 51 in
 
 <img src="./docs-site/public/windows/tools.png" alt="Tool guide for the Agent profile, with an example prompt." width="1000">
 
-The source tool reference lists 149 tools. The Windows plugin's published 3.6.0 runtime exposes 148 tools.
+The source tool reference and the Windows plugin's published 3.7.0 runtime expose 149 tools.
 
 *See which tools a profile includes, and copy an example prompt.*
 

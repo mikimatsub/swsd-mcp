@@ -1,5 +1,5 @@
 // Humanization follows the A3 design; metadata comes from actual server registration.
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,8 +41,8 @@ const special = { sla: 'SLA', cmdb: 'CMDB', swsd: 'SWSD', id: 'ID', jwt: 'JWT' }
 const firstRuntime = {
   swsd_list_tasks: '3.6.0',
   swsd_link_records_to_incident: '3.6.0',
+  swsd_delete_attachment: '3.7.0',
 };
-const unreleased = new Set(['swsd_delete_attachment']);
 const examples = {
   swsd_list_my_incidents: 'Show my open P1 incidents',
   swsd_list_tasks: 'Show assigned tasks for alex@example.com',
@@ -88,15 +88,10 @@ const catalog = tools.map(t => {
   // destructiveHint also marks edits. Only deletion/membership removal has the D badge.
   const kind = t.annotations.readOnlyHint ? 'read' : t.annotations.destructiveHint && /^swsd_(delete_|remove_group_member$)/.test(t.name) ? 'delete' : 'edit';
   return { ...t, ...(firstRuntime[t.name] && { minimumRuntimeVersion: firstRuntime[t.name] }),
-    ...(unreleased.has(t.name) && { unreleased: true }),
     area: areas.find(([, rx]) => rx.test(t.name))[0], friendly, short, kind,
     example: examples[t.name] ?? (kind === 'delete' ? `Preview: ${friendly.toLowerCase()} in SWSD` : `${friendly} in SWSD`) };
 });
 const catalogPath = new URL('../plugins/swsd/assets/tool-catalog.json', import.meta.url);
-const previous = JSON.parse(await readFile(catalogPath, 'utf8'));
-for (const pending of previous) {
-  if (pending.unreleased && unreleased.has(pending.name) && !catalog.some(tool => tool.name === pending.name)) catalog.push(pending);
-}
 catalog.sort((a, b) => a.name.localeCompare(b.name));
 await writeFile(catalogPath, JSON.stringify(catalog, null, 2) + '\n');
 console.log(`Wrote ${catalog.length} tools.`);

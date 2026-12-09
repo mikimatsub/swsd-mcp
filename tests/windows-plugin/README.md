@@ -128,4 +128,4 @@ install and checks candidate tool IDs, annotations, profiles and badges using
 `--candidate`. Candidate behavior appears under Upcoming until the runtime
 pin and active catalog are promoted together.
 
-The source catalog can include an entry marked `unreleased` while the bundled runtime remains pinned. Before installation the companion uses the bundled catalog entries. After installation it checks the active runtime's profile manifest for tool availability. The candidate catalog check validates the unreleased entry.
+The source catalog can include an entry marked `unreleased` while the bundled runtime remains pinned. Before installation the companion uses the bundled catalog entries. After installation it checks the active runtime's profile manifest for tool availability. The candidate catalog check validates any unreleased entry; none is pending while the runtime pin is 3.7.0.

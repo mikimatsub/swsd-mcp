@@ -1,7 +1,7 @@
 [
   {
     "name": "swsd_add_contract_item",
-    "description": "Add an SWSD contract item. Requires internal contract_id. Required: name. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
+    "description": "Add an SWSD contract item. Requires internal contract_id and name. Verifies the stored item by reading the contract. When SWSD exposes no item ID, remove the item by editing or deleting the contract in SWSD. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -75,7 +75,7 @@
   },
   {
     "name": "swsd_add_record_comment",
-    "description": "Add a comment to a SWSD problem, change, or release. Set `is_private: true` to make the comment internal-only (default false = visible to the requester). WRITE — does not retry on transient failure.",
+    "description": "Add a public comment to a SWSD problem, change, or release. SWSD stores these comments publicly. Private comments are supported by swsd_add_incident_comment for incidents. WRITE — does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -221,7 +221,7 @@
   },
   {
     "name": "swsd_create_contract",
-    "description": "Create a SWSD contract. Required: name. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
+    "description": "Create a SWSD contract. Required: name and manufacturer_name. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -275,7 +275,7 @@
   },
   {
     "name": "swsd_create_hardware_asset",
-    "description": "Create a SWSD hardware asset. Required: name. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
+    "description": "Create a SWSD hardware asset. Required: name and serial_number. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -312,7 +312,7 @@
   },
   {
     "name": "swsd_create_incident_task",
-    "description": "Create a new sub-task on a SWSD incident. Required: `incident_id`, `name`. Optional: `description` (plain text or HTML), `due_at` (ISO 8601), `assignee_email`. The created task is returned for follow-up calls. WRITE — does not retry on transient failure.",
+    "description": "Create a new sub-task on a SWSD incident. Required: `incident_id`, `name`. Optional: `description` (plain text or HTML), `due_at` (ISO 8601), `assignee_email`. The created task is returned for follow-up calls. Use a date-only due_at (YYYY-MM-DD) for reliable calendar dates. SWSD may shift times. WRITE — does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -386,7 +386,7 @@
   },
   {
     "name": "swsd_create_purchase_order",
-    "description": "Create a SWSD purchase order. Required: name. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
+    "description": "Create a SWSD purchase order. Required: name, vendor_name, and buyer_email. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -532,7 +532,7 @@
   },
   {
     "name": "swsd_create_vendor",
-    "description": "Create a SWSD vendor. Required: name. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
+    "description": "Create a SWSD vendor. Required: name and vendor_type. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
@@ -560,7 +560,7 @@
     "profiles": [
       "operations"
     ],
-    "unreleased": true,
+    "minimumRuntimeVersion": "3.7.0",
     "area": "Attachments",
     "friendly": "Delete attachment",
     "short": "Permanently delete this attachment after preview",
@@ -713,7 +713,7 @@
   },
   {
     "name": "swsd_delete_group",
-    "description": "DESTRUCTIVE — delete an SWSD group. Requires the internal record id. First call without confirmation to preview the record. Ask the user to confirm, then re-call with confirm:true and confirm_id equal to the previewed internal id. Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests.",
+    "description": "DESTRUCTIVE — disable an SWSD group. Requires the internal record id. First call without confirmation to preview the record. Ask the user to confirm, then re-call with confirm:true and confirm_id equal to the previewed internal id. Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests. SWSD retains disabled groups and keeps the same-named configuration item of type Group that it created with the group.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
@@ -767,7 +767,7 @@
   },
   {
     "name": "swsd_delete_incident",
-    "description": "DESTRUCTIVE — delete an SWSD incident. Accepts an internal id (>=7 digits) or human-facing number (<=6 digits). First call without confirmation to preview the record. Ask the user to confirm, then re-call with confirm:true and confirm_id equal to the previewed internal id. Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests.",
+    "description": "DESTRUCTIVE — delete an SWSD incident. Accepts an internal id (>=7 digits) or human-facing number (<=6 digits). First call without confirmation to preview the record. Ask the user to confirm, then re-call with confirm:true and confirm_id equal to the previewed internal id. Dry-run mode always previews; disabled mode blocks. Does not retry DELETE requests. The preview includes the attachment count and IDs. SWSD leaves attachments behind. Pass delete_attachments:true in preview and confirmation and copy attachment_ids to confirm_attachment_ids.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
@@ -1154,7 +1154,7 @@
   },
   {
     "name": "swsd_get_group",
-    "description": "Fetch one SWSD group (assignment team) by id, including its members (membership_id, name, and user id/email when available). Answers \"who is on this team?\". Use swsd_list_groups first to find the id.",
+    "description": "Fetch one SWSD group (assignment team) by id, including its members (membership_id, name, and user id/email when available). Answers \"who is on this team?\". Use swsd_list_groups first to find the id. Use result_format=identity for group type and separate user ID.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1598,7 +1598,7 @@
   },
   {
     "name": "swsd_list_categories",
-    "description": "List SWSD incident/solution categories. Returns id, name, parent_id, immediate children, and default_assignee_id. Categories form a hierarchy (parent_id links). Use this to validate category_name before swsd_create_incident or swsd_update_incident. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
+    "description": "List SWSD incident/solution categories. Returns id, name, parent_id, immediate children, and default_assignee_id. Categories form a hierarchy (parent_id links). Use this to validate category_name before swsd_create_incident or swsd_update_incident. Name search scans up to 10,000 directory rows, then paginates the case-insensitive substring matches.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1710,7 +1710,7 @@
   },
   {
     "name": "swsd_list_groups",
-    "description": "List SWSD groups (assignment teams). Returns id, name, description, disabled, member_count. Useful for understanding team structure when triaging tickets. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
+    "description": "List SWSD assignment groups, including teams and personal groups. Returns the group id, name, description, disabled and member_count when available. Use result_format=identity for group type and separate user ID. Name search scans up to 10,000 directory rows and ranks exact name token matches first. Name substrings also match.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1723,7 +1723,7 @@
     ],
     "area": "Directory",
     "friendly": "List groups",
-    "short": "List SWSD groups (assignment teams)",
+    "short": "List SWSD assignment groups, including teams and personal groups",
     "kind": "read",
     "example": "List groups in SWSD"
   },
@@ -1901,7 +1901,7 @@
   },
   {
     "name": "swsd_list_problems",
-    "description": "List SWSD problems (ITIL problem records) with structured filters and pagination. Returns compact summaries (id, name, state, priority, category, requester, assignee, updated_at) — call swsd_get_problem for the full detail of any one row. Filters use SWSD repeated-key array semantics (multiple values within a filter are OR-ed). Use this when investigating recurring incidents or identifying root causes that span multiple tickets.",
+    "description": "List SWSD problems (ITIL problem records) with structured filters and pagination. Returns compact summaries (id, name, state, priority, category, requester, assignee, updated_at) — call swsd_get_problem for the full detail of any one row. Filters apply to each fetched page (multiple values within a filter are OR-ed). Use this when investigating recurring incidents or identifying root causes that span multiple tickets.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2015,7 +2015,7 @@
   },
   {
     "name": "swsd_list_roles",
-    "description": "List SWSD roles (permission profiles). Returns id, name, description. Useful for understanding what users can do in SWSD when triaging permission-related tickets. Name search scans up to 2,000 directory rows, then paginates the case-insensitive substring matches.",
+    "description": "List SWSD roles (permission profiles). Returns id, name, description. Useful for understanding what users can do in SWSD when triaging permission-related tickets. Name search scans up to 10,000 directory rows and ranks exact name token matches first. Name substrings also match.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2111,7 +2111,7 @@
   },
   {
     "name": "swsd_list_users",
-    "description": "List SWSD users. Returns id, name, email, disabled, available_for_assignment, role, site, department, title. Set `available_for_assignment_only: true` to find valid assignees for swsd_assign_incident on the fetched page. Set email to look up an exact address. Text search uses SWSD unless combined with exact email, in which case it checks the fetched page.",
+    "description": "List SWSD users. Returns id, name, email, disabled, available_for_assignment, role, site, department, title. Set `available_for_assignment_only: true` to find valid assignees for swsd_assign_incident on the fetched page. Set email to look up an exact address. Text search matches all name tokens in any order or an email substring. Exact name matches rank first. Text search scans up to 10,000 users unless an exact email filter is supplied.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2207,7 +2207,7 @@
   },
   {
     "name": "swsd_search_solutions",
-    "description": "Search SWSD knowledge-base solution articles. Pass `query` for free-text search across titles and descriptions; pass `category` to filter to a category name. Returns compact summaries with truncated excerpts (240 chars). Use swsd_get_solution for the full HTML body of any one result. NOTE: search is asynchronously indexed — articles created or updated in the last few minutes (sometimes hours) may not appear yet. To verify a just-created article, use swsd_get_solution with the ID returned by swsd_create_solution.",
+    "description": "Search SWSD knowledge-base solution articles. Pass `query` for free-text search across titles and descriptions; pass `category` to filter to a category name. Returns compact summaries with truncated excerpts (240 chars). Filters are applied on each fetched page. Use swsd_get_solution for the full HTML body.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2247,7 +2247,7 @@
   },
   {
     "name": "swsd_ticket_stats",
-    "description": "Summarize scanned tickets created OR last updated in [from, to), defaulting to the last seven days. Alternates created and updated incident-list queries, deduplicates IDs, and shares max_pages across both scans. Totals and breakdowns cover only scanned matching rows, not the tenant backlog or a historical state snapshot. Open excludes Resolved/Closed; unassigned means no individual assignee. Breached uses computeSlaRisk on open tickets at scan time, using due_at and any returned sla_violations (list rows may omit violations). Resolution counts and median elapsed hours use valid resolved_at timestamps in the window only; rows without resolved_at are excluded, never approximated with updated_at. The list API may omit resolved_at, so resolution metrics may be incomplete. An older ticket resolved during the window but last updated afterward can also be absent from these date-filtered scans. Median is null if no valid nonnegative created_at-to-resolved_at durations exist. Assignee/category breakdowns return the top ten.",
+    "description": "Summarize scanned tickets created OR last updated in [from, to), defaulting to the last seven days. Alternates created and updated incident-list queries, deduplicates IDs, and shares max_pages across both scans. Pass group for an exact team name or assigned_to_group for its queue ID. Use result_format=coverage for per-stream coverage and null exact totals when evidence is incomplete. The default returns the 3.6.0 shape after a verified ticket scan. Resolution and SLA counts use recorded evidence. The scanned block describes the observed tickets and their current states. Open excludes Resolved/Closed; unassigned means no individual assignee. Breached counts open tickets past a readable deadline or with a recorded SLA violation. List rows may omit SLA fields. Resolution counts and median elapsed hours use valid resolved_at timestamps in the window only; rows without resolved_at are excluded, never approximated with updated_at. The list API may omit resolved_at, so resolution metrics may be incomplete. An older ticket resolved during the window but last updated afterward can also be absent from these date-filtered scans. Median is null if no valid nonnegative created_at-to-resolved_at durations exist. Assignee/category breakdowns return the top ten.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -2668,7 +2668,7 @@
   },
   {
     "name": "swsd_update_task",
-    "description": "Update a SWSD incident sub-task. Pass incident_id (internal id or incident number), task_id, and name, assignee_email, due_at (ISO datetime), and/or is_complete. Only provided fields are sent. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
+    "description": "Update a SWSD incident sub-task. Pass incident_id (internal id or incident number), task_id, and name, assignee_email, due_at (ISO date or datetime), and/or is_complete. Only provided fields are sent. Use a date-only due_at (YYYY-MM-DD) for reliable calendar dates. SWSD may shift times. WRITE — honors SWSD_WRITE_MODE and does not retry on transient failure.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
@@ -2687,7 +2687,7 @@
   },
   {
     "name": "swsd_update_task_state",
-    "description": "Mark a SWSD incident sub-task as complete or incomplete. Pass `completed: true` to set the task to \"Completed\", or `completed: false` to revert to \"New\". For finer state control (e.g., \"In Progress\"), use the SWSD UI directly — this tool is the safer wrapper for the common done/not-done transition. WRITE — idempotent: re-applying the same value is a no-op on SWSD.",
+    "description": "Mark a SWSD incident sub-task as complete or incomplete. Pass `completed: true` to complete the task or `completed: false` to reopen it. The tool reads the task back to verify completion. WRITE — idempotent: re-applying the same value is a no-op on SWSD.",
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
