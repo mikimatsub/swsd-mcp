@@ -70,8 +70,9 @@ export interface TaskSummary {
   description_no_html?: string;
   /** State name normalized to agree with boolean is_complete when supplied. */
   state: string;
-  /** Boolean is_complete when supplied; otherwise state === "Completed". */
+  /** Derived from is_complete, state or completed_at in that order. */
   completed: boolean;
+  completed_at?: string | null;
   /** Position / ordering within the incident's task list. */
   position?: number;
   assignee?: { id?: number; name?: string; email?: string };
@@ -111,6 +112,8 @@ export interface UserSummary {
 
 export interface GroupSummary {
   id: number;
+  is_user?: boolean;
+  user_id?: number;
   name: string;
   description?: string;
   disabled: boolean;

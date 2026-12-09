@@ -170,7 +170,7 @@ function Get-SwsdRuntimeCatalog {
     $version = [version](Get-SwsdActiveVersion)
     return @($catalog | Where-Object {
         $minimum = $_.PSObject.Properties['minimumRuntimeVersion']
-        -not $minimum -or [version]$minimum.Value -le $version
+        -not $_.PSObject.Properties['unreleased'] -and (-not $minimum -or [version]$minimum.Value -le $version)
     })
 }
 

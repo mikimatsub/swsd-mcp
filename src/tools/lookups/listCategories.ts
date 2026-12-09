@@ -34,7 +34,7 @@ export function registerListCategories(server: McpServer, ctx: ToolContext): voi
     },
     async (input) => {
       try {
-        const { items, pagination } = await listDirectory(ctx.client, '/categories.json', toCategorySummary, input);
+        const { items, pagination } = await listDirectory(ctx.client, '/categories.json', toCategorySummary, input, { mayIgnorePage: true });
         return structuredResult(
           { categories: items, pagination },
           `Returned ${String(items.length)} categories (page ${String(pagination.page)}${pagination.has_more ? ', more available' : ''}).`,

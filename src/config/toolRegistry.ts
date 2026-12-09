@@ -158,6 +158,7 @@ import {
 } from '../tools/timeTracks/timeTrackTools.js';
 import { registerGetIncidentAttachment } from '../tools/attachments/getIncidentAttachment.js';
 import { registerUploadAttachment } from '../tools/attachments/uploadAttachment.js';
+import { registerDeleteAttachment } from '../tools/attachments/deleteAttachment.js';
 import { registerDeleteIncident } from '../tools/incidents/deleteIncident.js';
 import { registerDeleteProblem } from '../tools/problems/deleteProblem.js';
 import { registerDeleteChange } from '../tools/records/deleteChange.js';
@@ -346,6 +347,7 @@ const REGISTRARS: Record<string, Registrar> = {
   swsd_delete_time_track: registerDeleteTimeTrack,
   swsd_get_incident_attachment: registerGetIncidentAttachment,
   swsd_upload_attachment: registerUploadAttachment,
+  swsd_delete_attachment: registerDeleteAttachment,
 };
 
 export function registerTools(server: McpServer, ctx: ToolContext): void {

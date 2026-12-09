@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateSolutionInput } from '../../schemas/solution.js';
 import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
+import { mutationRecord, unresolvedWrite } from '../shared/writeResult.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import {
   buildSolutionWritePayload,
@@ -35,11 +35,9 @@ export function registerCreateSolution(server: McpServer, ctx: ToolContext): voi
           action: 'create solution',
         });
         if (gated) return gated;
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const solution = toSolutionDetail(body);
-        if (!solution) {
-          return toolError('Could not parse created-solution response from SWSD.');
-        }
+        const response = await ctx.client.post(path, payload);
+        const solution = await mutationRecord(response, 'solution', toSolutionDetail);
+        if (!solution) return unresolvedWrite(response, 'created-solution', 'Solution creation accepted');
         const name = typeof solution.name === 'string' ? solution.name : '(no name)';
         return structuredResult(
           { solution },

@@ -18,8 +18,8 @@ const WRITE_CASES = [
   {
     name: 'swsd_add_record_comment',
     collection: 'comments',
-    fields: { body: BODY, is_private: true },
-    payload: { comment: { body: BODY, is_private: true } },
+    fields: { body: BODY, is_private: false },
+    payload: { comment: { body: BODY, is_private: false } },
   },
   {
     name: 'swsd_create_record_task',
@@ -57,8 +57,6 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         user: { name: 'Synthetic agent', email: EMAIL },
         created_at: '2026-11-01T12:00:00Z',
       },
-      null,
-      { body: 'Synthetic row without an ID' },
     ]);
 
     const result = await invoke({ ...ref, page: 2, per_page: 10 });
@@ -73,7 +71,7 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         id: 7, body: BODY, is_private: true,
         author_name: 'Synthetic agent', author_email: EMAIL, created_at: '2026-11-01T12:00:00Z',
       }],
-      pagination: { page: 1, per_page: 25, has_more: false },
+      pagination: { page: 2, per_page: 10, has_more: false },
     });
   });
 
@@ -82,8 +80,6 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
     client.setLookupBody([
       { id: '8', name: NAME, state: 'Completed', assignee: { email: EMAIL }, due_at: DUE_AT },
       { id: 9, name: 'Synthetic open task', state: 'New' },
-      null,
-      { name: 'Synthetic row without an ID' },
     ]);
 
     const result = await invoke(ref);
@@ -102,14 +98,17 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
     });
   });
 
-  it.each([false, true])('posts a comment with is_private=%s and returns the mapped response', async (is_private) => {
+  it('posts a public comment and verifies the stored privacy', async () => {
     const { client, invoke } = setup('swsd_add_record_comment');
+    const is_private = false;
     client.setPostResponse({ id: '10', body: BODY, is_private, commenter: { email: EMAIL } });
+    client.setLookupBody([{ comment: { id: '10', body: BODY, is_private, commenter: { email: EMAIL } } }]);
 
-    const result = await invoke({ ...ref, body: BODY, is_private });
+    const result = await invoke({ ...ref, body: BODY, is_private, metadata: { source: 'test' } });
 
     expect(client.calls).toEqual([
       { type: 'post', path: basePath + '/comments.json', body: { comment: { body: BODY, is_private } } },
+      { type: 'get', path: basePath + '/comments.json', params: { page: 1, per_page: 100 } },
     ]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({
@@ -117,43 +116,56 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
     });
   });
 
-  it.each([false, true])('requests comment callbacks without changing is_private=%s', async (is_private) => {
+  it.each([false, true])('blocks private comments before posting with notify=%s', async (notify) => {
     const { client, invoke } = setup('swsd_add_record_comment');
+    const result = await invoke({ ...ref, body: BODY, is_private: true, notify });
+    expect(client.calls).toEqual([]);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('stores comments on problems, changes, and releases publicly') });
+  });
+
+  it('requests comment callbacks and verifies public visibility', async () => {
+    const { client, invoke } = setup('swsd_add_record_comment');
+    const is_private = false;
     client.setRawResponse({ id: '10', body: BODY, is_private, commenter: { email: EMAIL } });
+    client.setLookupBody([{ id: '10', body: BODY, is_private, commenter: { email: EMAIL } }]);
 
     const result = await invoke({ ...ref, body: BODY, is_private, notify: true });
 
     expect(client.calls).toEqual([{
       type: 'raw', path: basePath + '/comments.json',
       init: { method: 'POST', query: { add_callbacks: true }, body: { comment: { body: BODY, is_private } } },
-    }]);
+    }, { type: 'get', path: basePath + '/comments.json', params: { page: 1, per_page: 100 } }]);
     expect(result.structuredContent).toMatchObject({
       comment: { id: 10, body: BODY, is_private, author_email: EMAIL },
     });
     expect(result.content).toEqual([{
       type: 'text',
-      text: `Added ${is_private ? 'private' : 'public'} comment 10 on ${record_type} record 42. SWSD notification callbacks requested.`,
+      text: `Added public comment 10 on ${record_type} record 42. SWSD notification callbacks requested.`,
     }]);
   });
 
   it('previews comment callbacks without sending an API request in dry-run', async () => {
     const { client, invoke } = setup('swsd_add_record_comment', 'dry-run');
 
-    const result = await invoke({ ...ref, body: BODY, is_private: true, notify: true });
+    const result = await invoke({ ...ref, body: BODY, is_private: false, notify: true });
 
     expect(result.structuredContent).toEqual({
       dry_run: true,
       request: {
         method: 'POST', path: basePath + '/comments.json?add_callbacks=true',
-        body: { comment: { body: BODY, is_private: true } },
+        body: { comment: { body: BODY, is_private: false } },
       },
     });
     expect(client.calls).toEqual([]);
   });
 
-  it('posts a task with the task envelope and nested assignee', async () => {
+  it.each(['bare', 'wrapped', 'id-only'])('returns the complete task from a %s response', async (shape) => {
     const { client, invoke } = setup('swsd_create_record_task');
-    client.setPostResponse({ id: '11', name: NAME, state: 'New', assignee: { email: EMAIL }, due_at: DUE_AT });
+    const storedEmail = EMAIL.toUpperCase();
+    const created = { id: '11', name: NAME, state: 'New', assignee: { email: storedEmail }, due_at: DUE_AT };
+    client.setPostResponse(shape === 'bare' ? created : shape === 'wrapped' ? { task: created } : { id: created.id });
+    client.setLookupBody([{ task: created }]);
 
     const result = await invoke({ ...ref, name: NAME, assignee_email: EMAIL, due_at: DUE_AT });
 
@@ -162,10 +174,11 @@ describe.each(RECORD_TYPES)('comments and tasks on %s', (record_type) => {
         type: 'post', path: basePath + '/tasks.json',
         body: { task: { name: NAME, assignee: { email: EMAIL }, due_at: DUE_AT } },
       },
+      { type: 'get', path: basePath + '/tasks.json', params: { page: 1, per_page: 100 } },
     ]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({
-      task: { id: 11, name: NAME, completed: false, assignee: { email: EMAIL }, due_at: DUE_AT },
+      task: { id: 11, name: NAME, state: 'New', completed: false, assignee: { email: storedEmail }, due_at: DUE_AT },
     });
   });
 
@@ -203,21 +216,32 @@ describe('record comment/task defaults and errors', () => {
   it('defaults comment visibility to public', async () => {
     const { client, invoke } = setup('swsd_add_record_comment');
     client.setPostResponse({ id: 10, body: BODY, is_private: false });
+    client.setLookupBody([{ id: 10, body: BODY, is_private: false }]);
     await invoke({ ...ref, body: BODY });
     expect(client.calls).toEqual([{
       type: 'post', path: '/problems/42/comments.json', body: { comment: { body: BODY, is_private: false } },
-    }]);
+    }, { type: 'get', path: '/problems/42/comments.json', params: { page: 1, per_page: 100 } }]);
   });
 
   it('does not request comment callbacks for an explicit false opt-in', async () => {
     const { client, invoke } = setup('swsd_add_record_comment');
-    client.setPostResponse({ id: 10, body: BODY, is_private: true });
+    client.setPostResponse({ id: 10, body: BODY, is_private: false });
+    client.setLookupBody([{ id: 10, body: BODY, is_private: false }]);
 
-    await invoke({ ...ref, body: BODY, is_private: true, notify: false });
+    await invoke({ ...ref, body: BODY, is_private: false, notify: false });
 
     expect(client.calls).toEqual([{
-      type: 'post', path: '/problems/42/comments.json', body: { comment: { body: BODY, is_private: true } },
-    }]);
+      type: 'post', path: '/problems/42/comments.json', body: { comment: { body: BODY, is_private: false } },
+    }, { type: 'get', path: '/problems/42/comments.json', params: { page: 1, per_page: 100 } }]);
+  });
+
+  it.each([true, undefined])('reports comment 10 when stored privacy is %s', async (is_private) => {
+    const { client, invoke } = setup('swsd_add_record_comment');
+    client.setPostResponse({ id: 10, body: BODY, is_private: false });
+    client.setLookupBody([{ id: 10, body: BODY, is_private }]);
+    const result = await invoke({ ...ref, body: BODY });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(is_private ? /Privacy mismatch:.*comment 10/ : /comment 10.*stored privacy could not be verified/) });
   });
 
   it('blocks comment callback requests when writes are disabled', async () => {

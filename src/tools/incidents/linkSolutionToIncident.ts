@@ -2,12 +2,12 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { ToolContext } from '../../config/toolRegistry.js';
 import { LinkSolutionToIncidentInput } from '../../schemas/incident.js';
 import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { buildIncidentWritePayload } from '../../swsd/mappers/incident.js';
 import { record, wireId } from '../../swsd/recordShape.js';
 import { InputError, resolveIncidentRef, resolveSolutionRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { writeVerificationError } from '../shared/writeResult.js';
 import {
   incidentPath, readIncidentForMerge, requireUnchangedFields, verifyIncidentWrite, withIncidentMerge,
 } from './incidentMutation.js';
@@ -61,12 +61,13 @@ export function registerLinkSolutionToIncident(server: McpServer, ctx: ToolConte
           const gated = checkWriteMode(ctx, { method: 'PUT', path, body: payload, action: `link solution ${solution} to incident ${id}` });
           if (gated) return gated;
           await requireUnchangedFields(ctx, detail, ['solutions']);
-          const { body } = await ctx.client.put<unknown>(path, payload);
+          const { body, status } = await ctx.client.put<unknown>(path, payload);
           const updated = await verifyIncidentWrite(ctx, id, body, current => {
             const actual = extractExistingSolutionIds(current.solutions);
             return actual.size === merged.length && merged.every(existingId => actual.has(existingId));
           });
-          if (!updated) return toolError('Solution link sent, outcome unverified. Check the incident in SWSD before trying again.');
+          if (!updated) return writeVerificationError(status, 'incident', 'update', detail,
+            'Solution link sent, outcome unverified.', { incident_id: id, solution_id: solution });
           return structuredResult({ incident: updated }, `Linked solution ${solution} to incident ${id}.`);
         });
       } catch (error) {

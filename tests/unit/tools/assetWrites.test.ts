@@ -22,7 +22,7 @@ const COMMON_LABELS = ['status_name', 'site_name', 'department_name'];
 const CASES = [
   {
     stem: 'hardware_asset', root: 'hardware', collection: 'hardwares', create: true,
-    minimal: { name: NAME },
+    minimal: { name: NAME, serial_number: 'HW-SERIAL' },
     fields: {
       ...COMMON_INPUT, name: NAME, asset_tag: 'HW-42',
       owner_email: 'owner@example.com', user_email: 'user@example.com',
@@ -87,7 +87,7 @@ type Mode = 'live' | 'dry-run' | 'disabled';
 function setup(name: string, mode: Mode = 'live') {
   const server = new McpServer({ name: 'asset-write-test', version: '0.0.0' });
   const client = makeFakeClient();
-  const ctx = makeCtx(client, { SWSD_WRITE_MODE: mode, SWSD_ENABLE_EXTRAS: [] });
+  const ctx = makeCtx(client, { SWSD_WRITE_MODE: mode, SWSD_ENABLE_EXTRAS: [], SWSD_BASE_URL: 'https://api.samanage.com' });
   ctx.profile = 'operations';
   registerTools(server, ctx);
   const tool = getRegisteredTool(server, name);
@@ -154,7 +154,7 @@ describe.each(CASES)('$stem asset writes', (spec) => {
     it('sends only provided fields and strips unsupported inputs', async () => {
       const { client, invoke } = setup(name);
       client.setPostResponse({ id: ID });
-      client.setPutResponse({ id: ID });
+      client.setPutResponse({ id: ID, description: '' });
       const minimal = update ? { id: ID, description: '' } : spec.minimal;
       const unsupported = spec.stem === 'configuration_item'
         ? { status_name: 'ignored', site_name: 'ignored', department_name: 'ignored' }
@@ -162,10 +162,11 @@ describe.each(CASES)('$stem asset writes', (spec) => {
       const result = await invoke({ ...minimal, unknown_field: 'ignored', ...unsupported });
       expect(client.calls).toEqual([{
         type: update ? 'put' : 'post', path,
-        body: { [spec.root]: update ? { description: '' } : spec.minimal },
+        body: { [spec.root]: update ? { description: '' }
+          : spec.stem === 'hardware_asset' ? { name: NAME, bio: { ssn: spec.minimal.serial_number } } : spec.minimal },
       }]);
       expect(result.structuredContent).toEqual({
-        [spec.stem]: { id: ID }, ...(update ? { changed_fields: ['description'] } : {}),
+        [spec.stem]: { id: ID, ...(update && { description: '' }) }, ...(update ? { changed_fields: ['description'] } : {}),
       });
     });
 
@@ -182,11 +183,17 @@ describe.each(CASES)('$stem asset writes', (spec) => {
     }
 
     it.each([null, [], 'invalid', { name: NAME }].map((response) => ({ response })))(
-      'rejects an unparseable write response: $response', async ({ response }) => {
+      'handles a write response without a usable record: $response', async ({ response }) => {
         const { client, invoke } = setup(name);
         client.setPostResponse(response);
         client.setPutResponse(response);
         const result = await invoke(input);
+        if (response === null) {
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ acknowledged: true });
+          expect(client.calls.map(call => call.type)).toEqual(update ? ['put', 'get'] : ['post']);
+          return;
+        }
         expect(result.isError).toBe(true);
         expect(JSON.stringify(result.content)).toContain('Could not parse');
         expect(result.structuredContent).toBeUndefined();
@@ -259,12 +266,12 @@ describe.each(CASES)('$stem asset writes', (spec) => {
         }
       });
     } else {
-      it('requires every create identity field', () => {
+      it('keeps the published create identity fields', () => {
         const { schema } = setup(name);
         expect(schema.safeParse({}).success).toBe(false);
         expect(schema.safeParse(spec.minimal).success).toBe(true);
         for (const field of Object.keys(spec.minimal)) {
-          expect(schema.safeParse({ ...input, [field]: undefined }).success, field).toBe(false);
+          expect(schema.safeParse({ ...input, [field]: undefined }).success, field).toBe(field === 'serial_number');
         }
       });
     }
@@ -349,10 +356,25 @@ describe.each(CASES.filter((spec) => spec.create))('swsd_delete_$stem', (spec) =
   it.each(['flat', 'envelope'])('deletes exactly the confirmed internal id with a %s response', async (shape) => {
     const { client, invoke } = setup(name);
     client.setLookupBody(shape === 'flat' ? raw : { [spec.root]: raw });
+    if (spec.stem === 'configuration_item') {
+      const control = { id: ID + 1, name: 'Another CI' };
+      const get = client.get.bind(client);
+      vi.spyOn(client, 'get').mockImplementationOnce(get)
+        .mockRejectedValueOnce(new SwsdHttpError(401, { error: { message: 'Unauthorized' } }));
+      const rawRequest = client.rawRequest.bind(client);
+      vi.spyOn(client, 'rawRequest').mockImplementation(async (path, init) => {
+        client.setRawResponse(path === '/configuration_items.json' ? [control] : control);
+        return rawRequest(path, init);
+      });
+    }
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({ deleted: true, record, request });
-    expect(client.calls).toEqual([{ type: 'get', path, params: {} }, { type: 'delete', path }]);
+    expect(client.calls).toEqual([{ type: 'get', path, params: {} }, { type: 'delete', path },
+      ...(spec.stem === 'configuration_item' ? [
+        { type: 'raw', path: '/configuration_items.json', init: { query: { page: 1, per_page: 25 }, singleAttemptTimeoutMs: 8_000 } },
+        { type: 'raw', path: `/configuration_items/${ID + 1}.json`, init: { singleAttemptTimeoutMs: 8_000 } },
+      ] : [])]);
     expect(JSON.stringify(result)).not.toContain('synthetic-private');
   });
 

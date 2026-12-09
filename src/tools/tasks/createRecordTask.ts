@@ -1,9 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { CreateRecordTaskInput } from '../../schemas/recordCommentsTasks.js';
-import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { buildTaskWritePayload, toTask } from '../../swsd/mappers/task.js';
+import { buildTaskWritePayload } from '../../swsd/mappers/task.js';
+import { nestedTaskPath } from '../../swsd/incidentTasks.js';
+import { createdTaskResult } from './taskWrite.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -26,7 +26,7 @@ export function registerCreateRecordTask(server: McpServer, ctx: ToolContext): v
           due_at,
           assignee_email,
         });
-        const path = `/${record_type}/${String(record_id)}/tasks.json`;
+        const path = nestedTaskPath(record_type, record_id);
         const gated = checkWriteMode(ctx, {
           method: 'POST',
           path,
@@ -34,15 +34,8 @@ export function registerCreateRecordTask(server: McpServer, ctx: ToolContext): v
           action: `create task on ${record_type} record ${String(record_id)}`,
         });
         if (gated) return gated;
-        const { body: respBody } = await ctx.client.post<unknown>(path, payload);
-        const task = toTask(respBody);
-        if (!task) {
-          return toolError('Could not parse created-task response from SWSD.');
-        }
-        return structuredResult(
-          { task },
-          `Created task ${String(task.id)} on ${record_type} record ${String(record_id)}: ${task.name || '(no name)'}`,
-        );
+        const response = await ctx.client.post(path, payload);
+        return await createdTaskResult(ctx.client, response, record_type, record_id, payload.task);
       } catch (err) {
         return mapSwsdError(err);
       }

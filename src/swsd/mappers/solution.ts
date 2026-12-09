@@ -1,4 +1,4 @@
-import { unwrapRecord } from '../recordShape.js';
+import { unwrapRecord, wireId } from '../recordShape.js';
 import type { SolutionSummary, SolutionDetail } from '../types.js';
 import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
 
@@ -12,12 +12,12 @@ const EXCERPT_MAX_CHARS = 240;
 export function toSolutionSummary(value: unknown): SolutionSummary | null {
   const raw = unwrapRecord(value, 'solution');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     category: nestedString(raw.category, 'name'),
@@ -31,9 +31,9 @@ export function toSolutionSummary(value: unknown): SolutionSummary | null {
 export function toSolutionDetail(value: unknown): SolutionDetail | null {
   const raw = unwrapRecord(value, 'solution');
   if (!raw) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
-  return { ...raw, id };
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
+  return { ...raw, id, number: wireId(raw.number) };
 }
 
 export interface SolutionWriteFields {
@@ -76,20 +76,6 @@ export function buildSolutionWritePayload(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function numberOrNull(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
-function numberOrUndefined(v: unknown): number | undefined {
-  const n = numberOrNull(v);
-  return n === null ? undefined : n;
 }
 
 function stringOrEmpty(v: unknown): string {

@@ -2,6 +2,8 @@
 
 The plugin and companion source candidate **3.4.5** bundles the published **swsd-mcp 3.6.0** runtime. The runtime exposes 148 tools, including incident attachment reads, requester-aware incident queries, and ticket workflow tools. Ten MCP Apps widgets provide incident, knowledge, comments, audit, catalog, custom-field, SLA, statistics, and change-calendar views in compatible hosts.
 
+The source catalog includes an unreleased attachment delete tool. The companion shows it when the active server registers it.
+
 ## First use or upgrade
 
 1. Install or update SolarWinds Service Desk from your organization's plugin directory.
@@ -28,7 +30,7 @@ Reopen **SWSD Setup** from the Windows Start menu to manage the connection witho
 | Triage | Incident review, queue and SLA views, catalog context, tasks, problems, and comments |
 | Agent | Everyday ticket handling, tasks, problems, time entries, attachments, and work views |
 | Knowledge | Knowledge searches and article editing, with incident and catalog context |
-| Operations | All 148 tools in the source catalog, including directory, assets, changes, releases, procurement, and guarded deletes |
+| Operations | All tools in the active runtime, including directory, assets, changes, releases, procurement, and guarded deletes (149 in the source catalog) |
 | Custom | Only the tools selected in the saved profile |
 
 Legacy Full selections map to Operations. Profiles select tools, not account permissions. Delete tools require preview and confirmation. After switching profiles, restart the AI desktop app and use a new chat; a saved selection does not change a running server's tool list.

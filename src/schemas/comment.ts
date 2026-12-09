@@ -48,7 +48,7 @@ export const AddIncidentCommentInput = z.object({
     .describe(
       'Request SWSD notification callbacks (add_callbacks=true). Default false. Set true only when the user explicitly asks to notify; delivery depends on SWSD settings.',
     ),
-});
+}).passthrough();
 
 export const UpdateCommentInput = z.object({
   incident_id: z

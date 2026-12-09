@@ -41,7 +41,7 @@ export async function resolveCurrentUser(
       message: 'JWT payload missing user_id (or legacy user_ic). The token may be from an unsupported issuer.',
     };
   }
-  const usersResult = await client.get<unknown>(`/users/${String(userId)}.json`);
+  const usersResult = await client.get<unknown>(`/users/${String(userId)}.json`, undefined, undefined, { detail: true });
   const raw = unwrapRecord(usersResult.body, 'user');
   const me = toUserMeRecord(raw);
   const email = normalizedEmail(me?.email);

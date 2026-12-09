@@ -1,9 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { AddIncidentCommentInput } from '../../schemas/comment.js';
-import { structuredResult } from '../../mcp/output.js';
-import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { toCommentSummary } from '../../swsd/mappers/comment.js';
+import { createdCommentResult, rejectCommentPrivacyAlias } from './commentWrite.js';
 import { resolveIncidentRef } from '../../utils/idResolver.js';
 import { checkWriteMode } from '../shared/writeMode.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
@@ -19,7 +17,9 @@ export function registerAddIncidentComment(server: McpServer, ctx: ToolContext):
       inputSchema: AddIncidentCommentInput,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
     },
-    async ({ incident_id, body, is_private, notify }) => {
+    async ({ incident_id, body, is_private, notify, ...extra }) => {
+      const privacyError = rejectCommentPrivacyAlias(extra);
+      if (privacyError) return privacyError;
       try {
         const { id: resolvedIncidentId } = await resolveIncidentRef(incident_id, ctx.client);
         const payload = { comment: { body, is_private } };
@@ -31,21 +31,13 @@ export function registerAddIncidentComment(server: McpServer, ctx: ToolContext):
           action: `add comment to incident ${String(resolvedIncidentId)}`,
         });
         if (gated) return gated;
-        const { body: respBody } = notify
+        const response = notify
           ? await ctx.client.rawRequest(path, {
             method: 'POST', query: { add_callbacks: true }, body: payload,
           })
           : await ctx.client.post<unknown>(path, payload);
-        const comment = toCommentSummary(respBody);
-        if (!comment) {
-          return toolError('Could not parse new-comment response from SWSD.');
-        }
-        const visibility = comment.is_private ? 'private' : 'public';
-        return structuredResult(
-          { comment },
-          `Added ${visibility} comment ${String(comment.id)} on incident ${String(resolvedIncidentId)}.` +
-          (notify ? ' SWSD notification callbacks requested.' : ''),
-        );
+        return await createdCommentResult(ctx.client, response, path, `incident ${resolvedIncidentId}`, is_private, notify,
+          { incident_id: resolvedIncidentId });
       } catch (err) {
         return mapSwsdError(err);
       }

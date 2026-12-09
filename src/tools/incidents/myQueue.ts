@@ -2,17 +2,21 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { MyQueueInput } from '../../schemas/myQueue.js';
+import { validateListFilters } from '../../schemas/listFilters.js';
+import { CandidateScanOutput } from '../../schemas/incidentOutput.js';
 import { PaginationWithScopeOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { requireListArray } from '../../swsd/list-helper.js';
 import { emptyPagination, hasUnscannedCandidates, PageWalk, withTotalScope } from '../../swsd/pagination.js';
-import { toIncidentDetail, toIncidentSummary } from '../../swsd/mappers/incident.js';
-import { computeSlaRisk, type SlaRiskLevel } from '../../swsd/mappers/slaRisk.js';
+import { toIncidentSummary } from '../../swsd/mappers/incident.js';
+import { computeSlaRisk } from '../../swsd/mappers/slaRisk.js';
+import { record } from '../../swsd/recordShape.js';
 import { resolveCurrentUser } from '../../utils/resolveCurrentUser.js';
-import { passesUpdatedCutoff, planIncidentDates } from '../../utils/incidentDates.js';
-import { assignmentParams, requireAssignmentScope } from '../../utils/incidentScope.js';
+import { planIncidentDates } from '../../utils/incidentDates.js';
+import { verifyIncidentPredicates } from '../../utils/incidentPredicates.js';
+import { assignmentParams, requireAssignmentScope, requireIncidentLabels } from '../../utils/incidentScope.js';
 import { resolvePersonalGroup } from '../../utils/personalGroupResolver.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
@@ -45,19 +49,14 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         'Each row includes a computed SLA risk level for at-a-glance triage. ' +
         'Supports assignee_email override (verified personal group), assigned_to_group ' +
         '(Group Assignment queue), states/priorities filters, and sort_by options.',
-      inputSchema: MyQueueInput,
+      inputSchema: validateListFilters(MyQueueInput),
       outputSchema: z.object({
         incidents: z.array(MyQueueIncidentOutput),
         pagination: PaginationWithScopeOutput,
         applied_filters: z.record(z.string(), z.unknown()),
         assignee_email: z.string().optional()
           .describe('The email used as the assignee filter (resolved from JWT when not overridden).'),
-        scan: z.object({
-          candidates_scanned: z.number().int(),
-          matches_in_page: z.number().int(),
-          unscanned_candidates_remain: z.boolean(),
-          client_filter_applied: z.boolean(),
-        }),
+        scan: CandidateScanOutput,
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
       _meta: { ui: { resourceUri: UI_RESOURCE_URI } },
@@ -101,24 +100,38 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
         const fallback = emptyPagination(input.page, input.per_page);
         const response = assignee === null ? undefined : await ctx.client.get<unknown>('/incidents.json', params);
         const candidates = response ? requireListArray(response.body) : [];
-        const clientFilterApplied = assignee !== null && updated.cutoff !== undefined;
         const observed = response && new PageWalk(input.page).observe(input.page, response, candidates.map(row => {
           requireAssignmentScope(row, input.assigned_to_group, assignee);
           const incident = toIncidentSummary(row);
           return incident ? { id: incident.id, incident, row } : null;
         }));
-        const withRisk = (observed?.items ?? []).flatMap(({ incident, row }) => {
-          if (!passesUpdatedCutoff(incident.updated_at, updated.cutoff)) return [];
-          const risk = computeSlaRisk(incident.due_at, toIncidentDetail(row)?.sla_violations ?? [], 24, now);
-          return [{ ...incident, minutes_to_breach: risk.minutes_to_breach, risk: risk.risk }];
-        });
+        let unreadableRisk = 0;
+        let unreadableUpdate = false;
+        const withRisk = [];
+        for (const { incident, row } of observed?.items ?? []) {
+          const { match, row: current } = await verifyIncidentPredicates(ctx.client, incident.id, record(row)!, updated.cutoff, undefined,
+            hydrated => {
+              requireAssignmentScope(hydrated, input.assigned_to_group, assignee);
+              requireIncidentLabels(hydrated, input);
+            });
+          unreadableUpdate ||= match === undefined;
+          if (!match) continue;
+          const risk = computeSlaRisk(current.due_at, current.sla_violations, 24, now);
+          if (!risk) unreadableRisk++;
+          else withRisk.push({ ...toIncidentSummary(current)!, ...risk });
+        }
 
+        const clientFilterApplied = assignee !== null && (updated.cutoff !== undefined || unreadableRisk > 0);
+        const incomplete = observed?.incomplete || unreadableUpdate || unreadableRisk > 0;
         const pagination = observed?.pagination ?? fallback;
         const summary =
           `Queue: ${String(withRisk.length)} incident${withRisk.length === 1 ? '' : 's'} ` +
           `${resolvedEmail ? `for ${resolvedEmail} ` : ''}` +
           `from ${String(candidates.length)} candidate${candidates.length === 1 ? '' : 's'} ` +
-          `on page ${String(pagination.page)}.`;
+          `on page ${String(pagination.page)}.` +
+          (observed?.incomplete ? ' SWSD returned incomplete results.' : '') +
+          (unreadableUpdate ? ' Some incident update times could not be verified.' : '') +
+          (unreadableRisk ? ` SLA risk could not be verified for ${unreadableRisk} incidents. Use swsd_get_incident with detail_level=long for SLA details.` : '');
 
         return structuredResult(
           {
@@ -135,10 +148,10 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
               url: i.url,
               due_at: i.due_at,
               minutes_to_breach: i.minutes_to_breach,
-              risk: i.risk as SlaRiskLevel,
+              risk: i.risk,
             })),
             pagination: observed ? withTotalScope(pagination, clientFilterApplied,
-              Object.keys(applied_filters).length > 0, withRisk.length, observed.complete) : fallback,
+              Object.keys(applied_filters).length > 0, withRisk.length, observed.complete && !incomplete) : fallback,
             applied_filters,
             assignee_email: resolvedEmail,
             scan: {
@@ -149,6 +162,7 @@ export function registerMyQueue(server: McpServer, ctx: ToolContext): void {
             },
           },
           summary,
+          incomplete ? { 'swsd/incomplete': true } : undefined,
         );
       } catch (err) {
         return mapSwsdError(err);

@@ -1,11 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ListLookupInput } from '../../schemas/lookup.js';
-import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { toDepartmentSummary } from '../../swsd/mappers/lookup.js';
-import { fetchAndMap } from '../../swsd/list-helper.js';
+import { DirectorySearchPagination, listDirectory } from './listDirectory.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const DepartmentSummaryOutput = z.object({
@@ -24,19 +23,18 @@ export function registerListDepartments(server: McpServer, ctx: ToolContext): vo
       inputSchema: ListLookupInput,
       outputSchema: z.object({
         departments: z.array(DepartmentSummaryOutput),
-        pagination: PaginationOutput,
+        pagination: DirectorySearchPagination,
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true },
     },
     async (input) => {
       try {
-        const params: Record<string, unknown> = { page: input.page, per_page: input.per_page };
-        if (input.query) params.name = input.query;
-        const { items, pagination } = await fetchAndMap(
+        const { items, pagination } = await listDirectory(
           ctx.client,
           '/departments.json',
           toDepartmentSummary,
-          params,
+          input,
+          { nativeName: true },
         );
         return structuredResult(
           { departments: items, pagination },

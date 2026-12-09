@@ -10,5 +10,6 @@ export function registerDeleteIncident(server: McpServer, ctx: ToolContext): voi
     collectionPath: '/incidents',
     envelopeKey: 'incident',
     resolveRef: resolveIncidentRef,
+    incidentAttachments: true,
   });
 }

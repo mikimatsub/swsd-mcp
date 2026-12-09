@@ -17,6 +17,7 @@ import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { acknowledgedWrite, isWriteAcknowledgement } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const ATTACHABLE_TYPE: Record<string, string> = {
@@ -160,7 +161,7 @@ export function registerUploadAttachment(server: McpServer, ctx: ToolContext): v
         form.set('file[attachable_id]', String(parent_id));
         form.set('file[attachment]', new Blob([new Uint8Array(bytes)]), displayName);
 
-        const { body, status } = await ctx.client.rawRequest(path, {
+        const response = await ctx.client.rawRequest(path, {
           method: 'POST',
           body: form,
           headers: {
@@ -168,12 +169,10 @@ export function registerUploadAttachment(server: McpServer, ctx: ToolContext): v
           },
         });
 
+        const parent = { type: parent_type, id: parent_id };
+        if (isWriteAcknowledgement(response)) return acknowledgedWrite(response.status, 'Attachment upload accepted', { parent });
         return structuredResult(
-          {
-            attachment: body,
-            parent: { type: parent_type, id: parent_id },
-            status,
-          },
+          { attachment: response.body, parent, status: response.status },
           `Uploaded attachment ${displayName} to ${parent_type} ${String(parent_id)}.`,
         );
       } catch (err) {

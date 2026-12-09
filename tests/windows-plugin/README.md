@@ -80,6 +80,19 @@ This writes `review-shots/app-{ready,firstrun,jwt-help,error,tools,tool-detail}-
 and matching JSON probes. PNGs render the actual WPF visual tree at 96 DPI with
 an opaque fallback canvas; they do not capture the wallpaper-dependent DWM effect.
 `SWSD_THEME=light|dark` overrides the saved Appearance without changing it.
+Run the command with `dist` only when promoting that exact runtime to the
+companion pin. While the published pin is active, use the no-argument command
+below.
+
 Regenerate friendly catalog metadata with `node scripts/build-a3-catalog.mjs dist`
 after compiling the server. CI diffs the catalog against both the pinned runtime
 and the current source build, including all annotations and profile memberships.
+
+While the companion recipe still pins a published runtime, run `node
+scripts/build-a3-catalog.mjs` after installing that recipe to refresh the
+active catalog. The Windows suite checks its descriptions against the lockfile
+install and checks candidate tool IDs, annotations, profiles and badges using
+`--candidate`. Candidate behavior appears under Upcoming until the runtime
+pin and active catalog are promoted together.
+
+The source catalog can include an entry marked `unreleased` while the bundled runtime remains pinned. Before installation the companion uses the bundled catalog entries. After installation it checks the active runtime's profile manifest for tool availability. The candidate catalog check validates the unreleased entry.

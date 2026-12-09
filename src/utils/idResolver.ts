@@ -12,8 +12,7 @@
  *
  * This module provides resolvers that branch on digit count:
  *   - input has >= 7 digits  → treated as id; returned as-is, no I/O
- *   - input has <= 6 digits  → treated as number; resolved via /incidents.json
- *                              (or /solutions.json) lookup
+ *   - input has <= 6 digits  → treated as number; resolved via the record collection
  *
  * # SWSD lookup mechanism (verified 2026-05-07)
  *
@@ -121,9 +120,14 @@ async function lookupByNumber(
 ): Promise<{ id: number }> {
   let match: number | undefined;
   const walk = new PageWalk();
-  for (let page = 1; page <= 10; page++) {
+  // Native number search has positive controls for incidents and solutions.
+  // The problem API does not document query, so scan its candidate list.
+  const native = kind !== 'problem';
+  const pageLimit = native ? 10 : 101;
+  for (let page = 1; page <= pageLimit; page++) {
     const response = await client.get<unknown>(path, {
-      query: input, per_page: RESOLVE_PAGE_SIZE, ...(page > 1 ? { page } : {}),
+      ...(native ? { query: input } : {}), per_page: native ? RESOLVE_PAGE_SIZE : 100,
+      ...(page > 1 ? { page } : {}),
     });
     if (!Array.isArray(response.body)) {
       throw new InputError(`Could not resolve ${kind} number ${input}: SWSD returned an unexpected non-array response shape.`);
@@ -137,6 +141,10 @@ async function lookupByNumber(
       const number = wireId(row.number);
       return id && number ? { id, number } : null;
     }));
+    if (observed.incomplete) {
+      throw new InputError(`SWSD returned inconsistent candidates for ${kind} number ${input}. Use a verified internal ID.`);
+    }
+    if (!native && (observed.distinct > 10_000 || (observed.advertisedTotal ?? 0) > 10_000)) break;
     for (const { id, number } of observed.items) {
       if (number !== input) continue;
       if (match !== undefined && match !== id) {
@@ -150,7 +158,7 @@ async function lookupByNumber(
         `No ${kind} found with number ${input} in this tenant. If you meant the internal id, pass the 9-digit value (e.g., 180457930).`,
       );
     }
-    if (observed.incomplete || observed.nextPage === undefined) break;
+    if (observed.nextPage === undefined) break;
   }
   throw new InputError(`Could not verify a unique ${kind} number ${input} within the search limit. Use a verified internal ID.`);
 }
@@ -202,9 +210,7 @@ export async function resolveSolutionRef(
  * `id` (returned without I/O) or a smaller `number` (looked up via
  * `/problems.json?query=N`).
  *
- * Mirrors `resolveSolutionRef` exactly — the SWSD `/problems.json` endpoint
- * uses the existing query-only request and checks the display number locally.
- * Problem search behavior still needs tenant verification.
+ * Searches the problem collection for a unique display number.
  *
  * @throws InputError when input is not a positive integer or no problem
  *   matches the given number.

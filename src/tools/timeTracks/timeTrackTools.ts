@@ -9,10 +9,11 @@ import { PaginationOutput } from '../../schemas/output.js';
 import { structuredResult } from '../../mcp/output.js';
 import { toolError } from '../../mcp/errors.js';
 import { mapSwsdError } from '../../swsd/errors.js';
-import { requireListArray } from '../../swsd/list-helper.js';
-import { buildTimeTrackPayload, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
+import { fetchAndMap, findListItem } from '../../swsd/list-helper.js';
+import { buildTimeTrackPayload, timeTrackRecord, toTimeTrack } from '../../swsd/mappers/timeTrack.js';
 import { registerSafeSubresourceDelete } from '../shared/safeDelete.js';
 import { checkWriteMode } from '../shared/writeMode.js';
+import { mutationRecord, readWriteDetail, unresolvedWrite, unverifiedWrite, verifyWrite } from '../shared/writeResult.js';
 import type { ToolContext } from '../../config/toolRegistry.js';
 
 const TimeTrackOutput = z.object({
@@ -55,12 +56,12 @@ export function registerListTimeTracks(server: McpServer, ctx: ToolContext): voi
     },
     async ({ object_type, id, page, per_page }) => {
       try {
-        const { body, pagination } = await ctx.client.get<unknown>(
+        const { items: timeTracks, pagination } = await fetchAndMap(
+          ctx.client,
           collectionPath(object_type, id),
+          toTimeTrack,
           { page, per_page },
         );
-        const rows = requireListArray(body);
-        const timeTracks = rows.map(toTimeTrack).filter((x): x is NonNullable<typeof x> => x !== null);
         return structuredResult(
           { time_tracks: timeTracks, pagination },
           `Returned ${String(timeTracks.length)} time entries for ${object_type} ${String(id)}.`,
@@ -94,9 +95,9 @@ export function registerLogTime(server: McpServer, ctx: ToolContext): void {
         });
         if (gated) return gated;
 
-        const { body } = await ctx.client.post<unknown>(path, payload);
-        const timeTrack = toTimeTrack(unwrapTimeTrack(body));
-        if (!timeTrack) return toolError('Could not parse created time-track response from SWSD.');
+        const response = await ctx.client.post(path, payload);
+        const timeTrack = await mutationRecord(response, 'time_track', toTimeTrack);
+        if (!timeTrack) return unresolvedWrite(response, 'created time-track', 'Time entry creation accepted', { object_type, id });
         return structuredResult(
           { time_track: timeTrack },
           `Logged ${String(timeTrack.minutes_parsed ?? minutes_parsed)} minutes on ${object_type} ${String(id)}.`,
@@ -134,11 +135,24 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
         });
         if (gated) return gated;
 
-        const { body } = await ctx.client.put<unknown>(path, payload);
-        const timeTrack = toTimeTrack(unwrapTimeTrack(body));
-        if (!timeTrack) return toolError('Could not parse updated time-track response from SWSD.');
+        const response = await ctx.client.put(path, payload);
+        const verify = await verifyWrite(response, 'time_track', time_track_id, payload.time_track, async () => {
+          try {
+            const current = timeTrackRecord(await readWriteDetail(ctx.client, path));
+            if (current?.id === time_track_id && Object.keys(payload.time_track).some(field => current[field] !== undefined)) {
+              return current;
+            }
+          } catch {
+            // Some parents only expose the collection GET.
+          }
+          return (await findListItem(ctx.client, collectionPath(object_type, id),
+            'time_tracks', 'time_track', time_track_id, timeTrackRecord)).item;
+        }, { stored: (raw, field) => field === 'minutes_parsed' ? timeTrackRecord(raw)?.minutes_parsed : raw[field] });
+        const unverified = unverifiedWrite(response, 'Time entry', { object_type, id, time_track_id }, verify);
+        if (unverified) return unverified;
+        const timeTrack = toTimeTrack(verify!.raw)!;
         return structuredResult(
-          { time_track: timeTrack },
+          { time_track: { ...timeTrack, minutes: timeTrack.minutes_parsed } },
           `Updated time entry ${String(timeTrack.id)} on ${object_type} ${String(id)}.`,
         );
       } catch (err) {
@@ -146,11 +160,6 @@ export function registerUpdateTimeTrack(server: McpServer, ctx: ToolContext): vo
       }
     },
   );
-}
-
-function unwrapTimeTrack(raw: unknown): unknown {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-  return 'time_track' in raw ? (raw as { time_track?: unknown }).time_track : raw;
 }
 
 export function registerDeleteTimeTrack(server: McpServer, ctx: ToolContext): void {
@@ -163,14 +172,10 @@ export function registerDeleteTimeTrack(server: McpServer, ctx: ToolContext): vo
     summarize: (raw) => {
       const track = toTimeTrack(raw);
       if (!track) return null;
-      // The API documents minutes; the existing mapper also accepts minutes_parsed.
-      const minutes = raw && typeof raw === 'object' && 'minutes' in raw
-        && (typeof raw.minutes === 'number' || (typeof raw.minutes === 'string' && raw.minutes.trim() !== ''))
-        ? Number(raw.minutes) : track.minutes_parsed;
       return {
         id: track.id,
         name: track.name,
-        minutes: minutes !== undefined && Number.isFinite(minutes) ? minutes : null,
+        minutes: track.minutes_parsed ?? null,
         creator_email: track.creator?.email ?? null,
       };
     },

@@ -1,9 +1,11 @@
 import type {
   IncidentSummary,
   IncidentDetail,
-  IncidentSlaViolation,
 } from '../types.js';
 import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
+import { unwrapRecord, wireId } from '../recordShape.js';
+import { readSlaViolations } from './slaRisk.js';
+import { taskCompletion } from './task.js';
 
 /**
  * Project a raw SWSD incident into a compact summary.
@@ -12,12 +14,12 @@ import type { CustomFieldWrite } from '../../schemas/customFieldWrite.js';
  */
 export function toIncidentSummary(raw: unknown): IncidentSummary | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   return {
     id,
-    number: numberOrUndefined(raw.number),
+    number: wireId(raw.number),
     name: stringOrEmpty(raw.name),
     state: stringOrUndefined(raw.state),
     priority: stringOrUndefined(raw.priority),
@@ -45,16 +47,17 @@ export function toIncidentSummary(raw: unknown): IncidentSummary | null {
  * - `description` / `resolution` arrive as either a string (HTML body) or
  *   `null` when empty — we collapse `null` to `undefined` so callers can use
  *   `if (description)` checks without an explicit null guard.
- * - `sla_violations` arrives as an array of `{name, violation_type}` rows;
- *   non-array shapes (defensive) collapse to undefined.
+ * - `sla_violations` is projected into the existing name/type fields;
+ *   non-array shapes collapse to undefined.
  * - All other fields are untouched.
  */
 export function toIncidentDetail(raw: unknown): IncidentDetail | null {
   if (!isPlainObject(raw)) return null;
-  const id = numberOrNull(raw.id);
-  if (id === null) return null;
+  const id = wireId(raw.id);
+  if (id === undefined) return null;
 
   const detail: IncidentDetail = { ...raw, id };
+  detail.number = wireId(raw.number);
 
   // Normalize string fields that SWSD returns as `null` rather than missing.
   // Read defensively — `undefined` lets `if (detail.description)` work as a
@@ -66,24 +69,23 @@ export function toIncidentDetail(raw: unknown): IncidentDetail | null {
   detail.resolution = stringOrUndefined(raw.resolution);
   detail.resolution_type = stringOrUndefined(raw.resolution_type);
 
-  // sla_violations[] is an array on the wire; map to the typed row shape.
-  // Reads are defensive — non-array values collapse to undefined.
-  if (Array.isArray(raw.sla_violations)) {
-    detail.sla_violations = raw.sla_violations
-      .filter((row): row is Record<string, unknown> => isPlainObject(row))
-      .map(
-        (row): IncidentSlaViolation => ({
-          name: stringOrUndefined(row.name),
-          violation_type: stringOrUndefined(row.violation_type),
-        }),
-      );
-  }
+  detail.sla_violations = Array.isArray(raw.sla_violations)
+    ? readSlaViolations(raw.sla_violations) : undefined;
+
+  if (Array.isArray(raw.tasks)) detail.tasks = (raw.tasks as unknown[]).map(value => {
+    const task = unwrapRecord(value, 'task');
+    const completed = task && taskCompletion(task);
+    if (completed === undefined) return value;
+    if (!isPlainObject(value)) return value;
+    return Object.hasOwn(value, 'task') ? { ...value, task: { ...task, completed } } : { ...value, completed };
+  });
 
   return detail;
 }
 
 export interface IncidentWriteFields {
   name?: string;
+  due_at?: string;
   description?: string;
   priority?: string;
   state?: string;
@@ -123,6 +125,7 @@ export function buildIncidentWritePayload(
 ): { incident: Record<string, unknown> } {
   const incident: Record<string, unknown> = {};
   if (fields.name !== undefined) incident.name = fields.name;
+  if (fields.due_at !== undefined) incident.due_at = fields.due_at;
   if (fields.description !== undefined) incident.description = fields.description;
   if (fields.priority !== undefined) incident.priority = fields.priority;
   if (fields.state !== undefined) incident.state = fields.state;
@@ -148,20 +151,6 @@ export function buildIncidentWritePayload(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function numberOrNull(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
-function numberOrUndefined(v: unknown): number | undefined {
-  const n = numberOrNull(v);
-  return n === null ? undefined : n;
 }
 
 function stringOrEmpty(v: unknown): string {

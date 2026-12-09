@@ -1,8 +1,8 @@
 /** DOM-free formatting shared by the widget and its unit tests. */
 export interface BreakdownRow { label: string; count: number }
 
-export function countValue(value: unknown): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+export function countValue(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 export function breakdownRows(value: unknown, key: string, limit?: number): BreakdownRow[] {
@@ -10,7 +10,8 @@ export function breakdownRows(value: unknown, key: string, limit?: number): Brea
   return value.flatMap((item: unknown) => {
     if (!item || typeof item !== 'object') return [];
     const row = item as Record<string, unknown>;
-    return typeof row[key] === 'string' ? [{ label: row[key], count: countValue(row.count) }] : [];
+    const count = countValue(row.count);
+    return typeof row[key] === 'string' && count !== null ? [{ label: row[key], count }] : [];
   }).slice(0, limit);
 }
 

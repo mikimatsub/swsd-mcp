@@ -42,7 +42,7 @@ export interface MountAppOptions<T> {
   name: string;
   version: string;
   /** Called with `params.structuredContent` on a successful tool-result. */
-  onResult: (structuredContent: T) => void;
+  onResult: (structuredContent: T, meta?: McpUiToolResultNotification['params']['_meta']) => void;
   /**
    * Optional. Called when the host delivers a tool-result with `isError: true`.
    * `message` is the first text-content part of the result, or a generic
@@ -98,7 +98,7 @@ export async function mountApp<T>(opts: MountAppOptions<T>): Promise<App> {
       }
       const sc = params.structuredContent;
       if (sc !== undefined) {
-        opts.onResult(sc as T);
+        opts.onResult(sc as T, params._meta);
       }
       // If structuredContent is absent, the widget stays in its initial
       // empty state — preserves the spec's text-only fallback contract

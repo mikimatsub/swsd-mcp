@@ -7,11 +7,13 @@ import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const runtime = resolve(process.argv[2] ?? 'plugins/swsd/runtime/node_modules/swsd-mcp/dist');
+const candidate = process.argv.includes('--candidate');
 const load = file => import(pathToFileURL(join(runtime, file)).href);
 const [{ createMcpServer }, { registerTools }, { PROFILE_TOOLS }, { parseEnv }] = await Promise.all([
   load('mcp/server.js'), load('config/toolRegistry.js'), load('config/profiles.js'), load('config/env.js'),
 ]);
-const catalog = JSON.parse(await readFile(new URL('../../plugins/swsd/assets/tool-catalog.json', import.meta.url), 'utf8'));
+const allTools = JSON.parse(await readFile(new URL('../../plugins/swsd/assets/tool-catalog.json', import.meta.url), 'utf8'));
+const catalog = candidate ? allTools : allTools.filter(tool => !tool.unreleased);
 const bannedShort = /authenticated user|numeric ID|structured filters|pagination|\[from, to\)|scanned tickets created OR|DESTRUCTIVE\s*—|Service Desk/i;
 const token = randomBytes(32).toString('hex');
 const completeProfile = Object.hasOwn(PROFILE_TOOLS, 'full') ? 'full' : 'operations';
@@ -22,11 +24,15 @@ try {
   registerTools(server, { env, client, token, profile: env.SWSD_PROFILE, enabledTools: [] });
   // Same inspected SDK registry used by tests/unit/toolAnnotations.test.ts.
   const registered = server._registeredTools;
-  assert.equal(new Set(catalog.map(t => t.name)).size, catalog.length, 'Duplicate catalog IDs');
+  assert.equal(new Set(allTools.map(t => t.name)).size, allTools.length, 'Duplicate catalog IDs');
+  assert.deepEqual(allTools.filter(tool => tool.unreleased).map(tool => tool.name), ['swsd_delete_attachment']);
+  assert.equal(Object.hasOwn(registered, 'swsd_delete_attachment'), candidate);
   assert.deepEqual(catalog.map(t => t.name).sort(), Object.keys(registered).sort(), 'Catalog tool IDs drifted');
   for (const tool of catalog) {
     const actual = registered[tool.name];
-    assert.equal(tool.description, actual.description, `${tool.name}: description drift`);
+    assert.ok(actual.description?.trim(), `${tool.name}: missing runtime description`);
+    // Candidate descriptions can change before the companion's release pin moves.
+    if (!candidate) assert.equal(tool.description, actual.description, `${tool.name}: description drift`);
     assert.deepEqual(tool.annotations, actual.annotations, `${tool.name}: annotation drift`);
     // The pinned published runtime may still expose full separately. Its union
     // becomes operations in the current catalog, matching the server alias.
@@ -39,5 +45,5 @@ try {
     const kind = actual.annotations.readOnlyHint ? 'read' : actual.annotations.destructiveHint && /^swsd_(delete_|remove_group_member$)/.test(tool.name) ? 'delete' : 'edit';
     assert.equal(tool.kind, kind, `${tool.name}: incorrect operation badge`);
   }
-  console.log(`PASS: ${catalog.length} catalog tools match actual server IDs, descriptions, annotations, profile membership and R/E/D badges.`);
+  console.log(`PASS: ${catalog.length} catalog tools match ${candidate ? 'candidate IDs, annotations, profiles and badges' : 'pinned IDs, descriptions, annotations, profiles and badges'}.`);
 } finally { await server.close(); }

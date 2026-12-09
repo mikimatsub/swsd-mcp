@@ -45,7 +45,8 @@ type Mode = 'live' | 'dry-run' | 'disabled';
 function setup(kind: Kind, mode: Mode = 'live') {
   const client = makeFakeClient();
   const path = `/${kind === 'category' ? 'categories' : `${kind}s`}/${String(ID)}.json`;
-  client.setBodyForPath((p) => p === path, { ...RECORD, private_metadata: TOKEN });
+  client.setBodyForPath((p) => p === path, { ...RECORD, private_metadata: TOKEN,
+    ...(kind === 'group' && { is_user: false }), ...(kind === 'incident' && { attachments: [] }) });
   client.setDeleteResponse({ deleted_ids: [String(ID)] });
   const ctx = makeCtx(client, { SWSD_WRITE_MODE: mode });
   ctx.token = TOKEN;
@@ -54,7 +55,8 @@ function setup(kind: Kind, mode: Mode = 'live') {
   const tool = getRegisteredTool(server, `swsd_delete_${kind}`);
   const invoke = async (input: z.input<typeof SafeDeleteInput>) =>
     await tool.handler(SafeDeleteInput.parse(input), {}) as CallToolResult;
-  return { client, tool, invoke, path };
+  const detailCall = { type: 'get', path, params: kind === 'incident' ? { layout: 'long' } : {} };
+  return { client, tool, invoke, path, detailCall };
 }
 
 afterEach(() => {
@@ -63,6 +65,15 @@ afterEach(() => {
 });
 
 describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
+  const verifiesResult = ['user', 'group', 'site', 'department', 'category', 'role'].includes(kind);
+  const outcome = kind === 'group' ? { deleted: false, disabled: true } : { deleted: true };
+  const afterDeletion = async () => {
+    if (kind === 'user' || kind === 'role') throw new SwsdHttpError(404, 'Not found');
+    const row = kind === 'group' ? { ...RECORD, is_user: false, disabled: true }
+      : kind === 'category' ? { id: ID, deleted: true } : { id: null };
+    return { body: { [kind]: row }, headers: new Headers(), pagination: { page: 1, per_page: 25, has_more: false } };
+  };
+
   it('starts its description with DESTRUCTIVE and declares all delete annotations', () => {
     const { tool } = setup(kind);
     expect(tool.description).toMatch(/^DESTRUCTIVE/);
@@ -83,7 +94,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
   });
 
   it('previews in dry-run even with matching confirmation and sends no DELETE', async () => {
-    const { client, invoke, path } = setup(kind, 'dry-run');
+    const { client, invoke, path, detailCall } = setup(kind, 'dry-run');
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({
@@ -91,10 +102,11 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
       would_delete: RECORD,
       request: { method: 'DELETE', path },
       hint: expect.stringContaining(`confirm_id:${String(ID)}`),
+      ...(kind === 'incident' && { attachment_count: 0, attachment_ids: [], delete_attachments: false }),
     });
     expect(JSON.stringify(result.content)).toContain('Ask the user');
     expect(JSON.stringify(result.content)).toContain('confirm:true');
-    expect(client.calls).toEqual([{ type: 'get', path, params: {} }]);
+    expect(client.calls).toEqual([detailCall]);
   });
 
   it('blocks disabled mode before lookup, GET, or DELETE even with confirmation', async () => {
@@ -111,7 +123,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
     { label: 'missing confirm_id', input: { id: ID, confirm: true } },
     { label: 'mismatched confirm_id', input: { id: ID, confirm: true, confirm_id: ID + 1 } },
   ])('previews with $label and sends no DELETE', async ({ input }) => {
-    const { client, invoke, path } = setup(kind);
+    const { client, invoke, path, detailCall } = setup(kind);
     const result = await invoke(input);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({
@@ -119,46 +131,55 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
       would_delete: RECORD,
       request: { method: 'DELETE', path },
       hint: expect.stringContaining(`confirm_id:${String(ID)}`),
+      ...(kind === 'incident' && { attachment_count: 0, attachment_ids: [], delete_attachments: false }),
     });
     expect(JSON.stringify(result.content)).toContain('Ask the user');
     expect(JSON.stringify(result.content)).toContain('confirm:true');
-    expect(client.calls).toEqual([{ type: 'get', path, params: {} }]);
+    expect(client.calls).toEqual([detailCall]);
   });
 
   it('fetches the record then sends exactly one confirmed DELETE to the right path', async () => {
-    const { client, invoke, path } = setup(kind);
+    const { client, invoke, path, detailCall } = setup(kind);
+    const read = client.get.bind(client);
+    const get = vi.spyOn(client, 'get').mockImplementationOnce(read);
+    if (verifiesResult) get.mockImplementationOnce(afterDeletion);
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(client.calls).toEqual([
-      { type: 'get', path, params: {} },
+      detailCall,
       { type: 'delete', path },
     ]);
+    expect(get).toHaveBeenCalledTimes(verifiesResult ? 2 : 1);
+    if (verifiesResult) expect(get).toHaveBeenLastCalledWith(path, undefined, undefined, { detail: true });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({
-      deleted: true, record: RECORD, request: { method: 'DELETE', path },
+      ...outcome, record: RECORD, request: { method: 'DELETE', path },
     });
     expect(result.content).toEqual([{
-      type: 'text', text: `Deleted ${kind} ${String(ID)}: Synthetic record`,
+      type: 'text', text: kind === 'group' ? expect.stringContaining(`Disabled group ${ID}. SWSD retains disabled groups`)
+        : `Deleted ${kind} ${String(ID)}: Synthetic record`,
     }]);
   });
 
   it('accepts a named API envelope and numeric-string identity fields', async () => {
     const { client, invoke, path } = setup(kind);
-    vi.spyOn(client, 'get').mockResolvedValue({
-      body: { [kind]: { ...RECORD, id: String(ID), number: String(NUMBER) } },
+    const get = vi.spyOn(client, 'get').mockResolvedValueOnce({
+      body: { [kind]: { ...RECORD, id: String(ID), number: String(NUMBER), ...(kind === 'group' ? { is_user: false } : {}) } },
       pagination: { page: 1, per_page: 25, has_more: false },
       headers: new Headers(),
     });
+    if (verifiesResult) get.mockImplementationOnce(afterDeletion);
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.structuredContent).toEqual({
-      deleted: true, record: RECORD, request: { method: 'DELETE', path },
+      ...outcome, record: RECORD, request: { method: 'DELETE', path },
     });
     expect(client.calls).toEqual([{ type: 'delete', path }]);
+    expect(get).toHaveBeenCalledTimes(verifiesResult ? 2 : 1);
   });
 
   it('previews absent optional identity fields explicitly as null', async () => {
     const { client, invoke } = setup(kind);
     vi.spyOn(client, 'get').mockResolvedValue({
-      body: { id: ID, name: RECORD.name },
+      body: { id: ID, name: RECORD.name, ...(kind === 'group' ? { is_user: false } : {}) },
       pagination: { page: 1, per_page: 25, has_more: false },
       headers: new Headers(),
     });
@@ -191,7 +212,8 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('Not found.');
-    expect(get).toHaveBeenCalledExactlyOnceWith(path);
+    expect(get).toHaveBeenCalledExactlyOnceWith(path, ...(kind === 'group' ? [undefined, undefined, { detail: true }]
+      : kind === 'incident' ? [{ layout: 'long' }, undefined, { detail: true }] : []));
     expect(client.calls).toEqual([]);
   });
 
@@ -200,14 +222,14 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
     [new SwsdHttpError(500, { error: 'Synthetic upstream failure' }), 'SWSD server error (500)'],
     [new SwsdNetworkError(new Error('Synthetic connection failure')), 'Network error contacting SWSD'],
   ])('maps upstream DELETE errors without reporting success or retrying: %s', async (error, message) => {
-    const { client, invoke, path } = setup(kind);
+    const { client, invoke, path, detailCall } = setup(kind);
     const remove = vi.spyOn(client, 'delete').mockRejectedValue(error);
     const result = await invoke({ id: ID, confirm: true, confirm_id: ID });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
     expect(JSON.stringify(result.content)).toContain(message);
     expect(remove).toHaveBeenCalledExactlyOnceWith(path);
-    expect(client.calls).toEqual([{ type: 'get', path, params: {} }]);
+    expect(client.calls).toEqual([detailCall]);
   });
 
   it.each([
@@ -236,7 +258,7 @@ describe.each(Object.keys(REGISTRARS) as Kind[])('swsd_delete_%s', (kind) => {
 
 describe.each(['incident', 'problem', 'solution'] as const)('%s number resolution', (kind) => {
   it('previews the fetched record and requires the resolved id, not its number', async () => {
-    const { client, invoke, path } = setup(kind);
+    const { client, invoke, path, detailCall } = setup(kind);
     client.setLookupBody([
       { id: ID + 1, number: NUMBER + 1, name: 'Substring collision 4501' },
       { ...RECORD, name: 'Stale list name' },
@@ -247,21 +269,21 @@ describe.each(['incident', 'problem', 'solution'] as const)('%s number resolutio
     });
     expect(result.structuredContent?.hint).toContain(`confirm_id:${String(ID)}`);
     expect(client.calls).toEqual([
-      { type: 'get', path: `/${kind}s.json`, params: { query: NUMBER, per_page: 25 } },
-      { type: 'get', path, params: {} },
+      { type: 'get', path: `/${kind}s.json`, params: kind === 'problem' ? { per_page: 100 } : { query: NUMBER, per_page: 25 } },
+      detailCall,
     ]);
   });
 
   it('deletes exactly once using the resolved internal id after confirmation', async () => {
-    const { client, invoke, path } = setup(kind);
+    const { client, invoke, path, detailCall } = setup(kind);
     client.setLookupBody([RECORD]);
     const result = await invoke({ id: NUMBER, confirm: true, confirm_id: ID });
     expect(result.structuredContent).toEqual({
       deleted: true, record: RECORD, request: { method: 'DELETE', path },
     });
     expect(client.calls).toEqual([
-      { type: 'get', path: `/${kind}s.json`, params: { query: NUMBER, per_page: 25 } },
-      { type: 'get', path, params: {} },
+      { type: 'get', path: `/${kind}s.json`, params: kind === 'problem' ? { per_page: 100 } : { query: NUMBER, per_page: 25 } },
+      detailCall,
       { type: 'delete', path },
     ]);
   });
@@ -272,7 +294,7 @@ describe.each(['incident', 'problem', 'solution'] as const)('%s number resolutio
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain(`No ${kind} found with number ${String(NUMBER)}`);
     expect(client.calls).toEqual([
-      { type: 'get', path: `/${kind}s.json`, params: { query: NUMBER, per_page: 25 } },
+      { type: 'get', path: `/${kind}s.json`, params: kind === 'problem' ? { per_page: 100 } : { query: NUMBER, per_page: 25 } },
     ]);
   });
 });
@@ -303,7 +325,9 @@ describe('safe delete schema, profiles, and HTTP boundary', () => {
       'swsd_delete_mobile_device',
       'swsd_delete_other_asset',
       'swsd_delete_configuration_item',
-      ...Object.keys(REGISTRARS).map((kind) => `swsd_delete_${kind}`),
+      'swsd_delete_incident',
+      'swsd_delete_attachment',
+      ...Object.keys(REGISTRARS).filter(kind => kind !== 'incident').map((kind) => `swsd_delete_${kind}`),
     ];
     for (const profile of ['triage', 'agent', 'knowledge', 'operations'] as const) {
       const expected = profile === 'operations' ? deleteNames : [];

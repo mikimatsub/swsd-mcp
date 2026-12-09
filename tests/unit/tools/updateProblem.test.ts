@@ -59,10 +59,11 @@ describe('swsd_update_problem', () => {
     };
     const updated = { ...RECORD, ...payload };
     client.setPutResponse(updated);
+    client.setBodyForPath(path => path === PATH, updated);
 
     const result = await invoke({ id: ID, ...fields });
 
-    expect(client.calls).toEqual([{ type: 'put', path: PATH, body: { problem: payload } }]);
+    expect(client.calls).toEqual([{ type: 'put', path: PATH, body: { problem: payload } }, { type: 'get', path: PATH, params: {} }]);
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toEqual({
       problem: updated,
@@ -79,7 +80,9 @@ describe('swsd_update_problem', () => {
 
   it('preserves explicit empty text while omitting absent fields', async () => {
     const { client, invoke } = setup();
-    const result = await invoke({ id: ID, root_cause: '', symptoms: '', workaround: '' });
+    const fields = { root_cause: '', symptoms: '', workaround: '' };
+    client.setPutResponse({ ...RECORD, ...fields });
+    const result = await invoke({ id: ID, ...fields });
     expect(client.calls).toEqual([{
       type: 'put', path: PATH,
       body: { problem: { root_cause: '', symptoms: '', workaround: '' } },
@@ -93,10 +96,13 @@ describe('swsd_update_problem', () => {
       { id: ID + 1, number: 4502, name: 'Contains 4501 in its text' },
       RECORD,
     ]);
+    client.setPutResponse({ ...RECORD, state: 'Resolved' });
+    client.setBodyForPath(path => path === PATH, { ...RECORD, state: 'Resolved' });
     await invoke({ id: 4501, state: 'Resolved' });
     expect(client.calls).toEqual([
-      { type: 'get', path: '/problems.json', params: { query: 4501, per_page: 25 } },
+      { type: 'get', path: '/problems.json', params: { per_page: 100 } },
       { type: 'put', path: PATH, body: { problem: { state: 'Resolved' } } },
+      { type: 'get', path: PATH, params: {} },
     ]);
   });
 
@@ -112,7 +118,7 @@ describe('swsd_update_problem', () => {
       },
     });
     expect(client.calls).toEqual([
-      { type: 'get', path: '/problems.json', params: { query: 4501, per_page: 25 } },
+      { type: 'get', path: '/problems.json', params: { per_page: 100 } },
     ]);
   });
 
@@ -138,7 +144,7 @@ describe('swsd_update_problem', () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('No problem found with number 4501');
     expect(client.calls).toEqual([
-      { type: 'get', path: '/problems.json', params: { query: 4501, per_page: 25 } },
+      { type: 'get', path: '/problems.json', params: { per_page: 100 } },
     ]);
   });
 
@@ -155,12 +161,13 @@ describe('swsd_update_problem', () => {
     expect(put).toHaveBeenCalledExactlyOnceWith(PATH, { problem: { state: 'Resolved' } });
   });
 
-  it('rejects an unparseable update response', async () => {
+  it('acknowledges an empty update response without repeating the write', async () => {
     const { client, invoke } = setup();
     client.setPutResponse(null);
     const result = await invoke({ id: ID, name: 'Synthetic replacement' });
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain('Could not parse updated-problem response');
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, warning: expect.stringContaining('before repeating') });
+    expect(client.calls.map(call => call.type)).toEqual(['put', 'get']);
   });
 
   it.each(['live', 'dry-run', 'disabled'] as const)(

@@ -14,7 +14,10 @@ export const ListRecordCommentsInput = ListIncidentCommentsInput
 
 export const AddRecordCommentInput = AddIncidentCommentInput
   .omit({ incident_id: true })
-  .extend(RecordRef);
+  .extend({
+    ...RecordRef,
+    is_private: z.boolean().default(false).describe('Pass false or omit. SWSD stores problem, change, and release comments publicly.'),
+  });
 
 export const ListRecordTasksInput = ListIncidentTasksInput
   .omit({ incident_id: true })

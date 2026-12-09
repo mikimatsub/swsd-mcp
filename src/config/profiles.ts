@@ -124,6 +124,7 @@ const DELETE_TOOLS = [
   'swsd_delete_other_asset',
   'swsd_delete_configuration_item',
   'swsd_delete_incident',
+  'swsd_delete_attachment',
   'swsd_delete_problem',
   'swsd_delete_change',
   'swsd_delete_release',

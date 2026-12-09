@@ -1,4 +1,5 @@
 import type { CalendarConflict, CalendarItem, ChangeCalendarInput } from '../../schemas/changeCalendar.js';
+import { wireId } from '../recordShape.js';
 
 const HOUR = 60 * 60 * 1000;
 const MAX_CONFLICT_DETAILS = 200;
@@ -40,7 +41,7 @@ export function toCalendarItem(raw: unknown, kind: CalendarItem['kind']): Calend
   const assignee = record(row.assignee);
   const cis = Array.isArray(row.configuration_items) ? row.configuration_items : [];
   return {
-    kind, id, number: integer(row.number), name: string(row.name) ?? '',
+    kind, id, number: wireId(row.number), name: string(row.name) ?? '',
     state: string(row.state), priority: string(row.priority),
     planned_start_at: start,
     // Invalid/non-positive windows use the same one-hour fallback as missing ends.

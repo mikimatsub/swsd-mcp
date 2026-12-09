@@ -58,7 +58,7 @@ type DeleteCase = typeof DELETES[number];
 
 function setupDelete(config: DeleteCase, mode: Mode = 'live') {
   const client = makeFakeClient();
-  client.setLookupBody([{ id: SUB_ID + 1, name: 'Other record' }, config.raw]);
+  client.setLookupBody(config.kind === 'task' ? { task: config.raw } : [{ id: SUB_ID + 1, name: 'Other record' }, config.raw]);
   client.setDeleteResponse({ private_metadata: SECRET });
   const server = new McpServer({ name: 'subresource-delete-test', version: '0.0.0' });
   config.register(server, makeCtx(client, { SWSD_WRITE_MODE: mode }));
@@ -69,8 +69,8 @@ function setupDelete(config: DeleteCase, mode: Mode = 'live') {
     await tool.handler(schema.parse({ ...input, ...overrides }), {}) as CallToolResult;
   const base = `/incidents/${String(INCIDENT_ID)}/${config.collection}`;
   const path = `${base}/${String(SUB_ID)}.json`;
-  const listPath = `${base}.json`;
-  const listCall = { type: 'get', path: listPath, params: { page: 1, per_page: 100 } };
+  const listPath = config.kind === 'task' ? path : `${base}.json`;
+  const listCall = { type: 'get', path: listPath, params: config.kind === 'task' ? {} : { page: 1, per_page: 100 } };
   return { client, tool, schema, input, invoke, path, listPath, listCall };
 }
 
@@ -106,10 +106,13 @@ describe('swsd_update_task', () => {
 
   it('sends the exact live payload and reports changed_fields', async () => {
     const { client, tool, invoke, path } = setupUpdate();
-    client.setPutResponse({ task: { id: SUB_ID, name: input.name, is_complete: false, due_at: input.due_at } });
+    const stored = { id: SUB_ID, name: input.name, is_complete: false, due_at: input.due_at, assignee: { email: input.assignee_email } };
+    client.setPutResponse({ task: stored });
+    client.setLookupBody([{ task: stored }]);
     const result = await invoke(input);
     expect(result.isError).toBeUndefined();
-    expect(client.calls).toEqual([{ type: 'put', path, body: payload }]);
+    expect(client.calls).toEqual([{ type: 'put', path, body: payload },
+      { type: 'get', path: `/incidents/${INCIDENT_ID}/tasks.json`, params: { page: 1, per_page: 100 } }]);
     expect(result.structuredContent).toMatchObject({
       task: { id: SUB_ID, name: input.name, is_complete: false, completed: false, due_at: input.due_at },
       changed_fields: ['name', 'due_at', 'assignee', 'is_complete'],
@@ -139,6 +142,7 @@ describe('swsd_update_task', () => {
       { id: INCIDENT_ID + 1, number: INCIDENT_NUMBER + 1, name: 'Substring collision 4501' },
       { id: INCIDENT_ID, number: INCIDENT_NUMBER },
     ]);
+    client.setPutResponse({ task: { id: SUB_ID, name: input.name } });
     const result = await invoke({ incident_id: INCIDENT_NUMBER, task_id: SUB_ID, name: input.name });
     expect(result.isError).toBeUndefined();
     expect(client.calls).toEqual([
@@ -162,13 +166,14 @@ describe('swsd_update_task', () => {
     expect(UpdateTaskInput.safeParse({ ...input, name: 'x'.repeat(500), assignee_email: emailAtLimit }).success).toBe(true);
     for (const [field, value] of [
       ['name', ''], ['name', 'x'.repeat(501)], ['assignee_email', 'not-email'], ['assignee_email', 'x' + emailAtLimit],
-      ['due_at', '2030-01-02'], ['due_at', '2030-02-30T00:00:00Z'], ['due_at', 'x'.repeat(65)], ['due_at', '2030-01-02T03:04:05'],
+      ['due_at', '2030-02-30T00:00:00Z'], ['due_at', 'x'.repeat(65)], ['due_at', '2030-01-02T03:04:05'],
       ['is_complete', 'false'], ['is_complete', null],
       ...['incident_id', 'task_id'].flatMap((key) => [0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, '71'].map((value) => [key, value])),
     ]) {
       expect(UpdateTaskInput.safeParse({ ...input, [field as string]: value }).success, String(field)).toBe(false);
     }
     expect(UpdateTaskInput.safeParse({ ...input, due_at: '2030-01-02T03:04:05Z' }).success).toBe(true);
+    expect(UpdateTaskInput.safeParse({ ...input, due_at: '2030-01-02' }).success).toBe(true);
   });
 
   it('maps a failed PUT without retrying or claiming success', async () => {
@@ -180,13 +185,14 @@ describe('swsd_update_task', () => {
     expect(put).toHaveBeenCalledExactlyOnceWith(path, payload);
   });
 
-  it('rejects an unparseable update response', async () => {
+  it('reports an acknowledgement with a warning when neither response nor read-back provides the task', async () => {
     const { client, invoke, path } = setupUpdate();
     client.setPutResponse({ task: null });
     const result = await invoke(input);
-    expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain('Could not parse updated-task');
-    expect(client.calls).toEqual([{ type: 'put', path, body: payload }]);
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, warning: expect.stringContaining('could not be verified') });
+    expect(client.calls.map(call => call.type)).toEqual(['put', 'get']);
+    expect(client.calls[0]).toEqual({ type: 'put', path, body: payload });
   });
 });
 
@@ -246,15 +252,19 @@ describe.each(DELETES)('$name', (config) => {
 
   it('returns not-found without DELETE when the sub-record is absent', async () => {
     const { client, invoke, listCall } = setupDelete(config);
-    client.setLookupBody([{ ...config.raw, id: SUB_ID + 1 }]);
+    const wrongItem = { ...config.raw, id: SUB_ID + 1 };
+    client.setLookupBody([wrongItem]);
+    const taskList = `/incidents/${INCIDENT_ID}/tasks.json`;
+    if (config.kind === 'task') client.setBodyForPath(path => path === listCall.path, { task: wrongItem });
     const result = await invoke({ confirm: true, confirm_id: SUB_ID });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('not found on incident');
     expect(result.structuredContent).toBeUndefined();
-    expect(client.calls).toEqual([listCall]);
+    expect(client.calls).toEqual([listCall,
+      ...(config.kind === 'task' ? [{ type: 'get', path: taskList, params: { page: 1, per_page: 100 } }] : [])]);
   });
 
-  it('fetches the list then sends one confirmed DELETE with an audit-friendly result', async () => {
+  it('verifies the record and sends one confirmed DELETE with an audit-friendly result', async () => {
     const { client, invoke, path, listCall } = setupDelete(config);
     const result = await invoke({ confirm: true, confirm_id: SUB_ID });
     expect(result.isError).toBeUndefined();
@@ -266,7 +276,7 @@ describe.each(DELETES)('$name', (config) => {
   it('resolves the incident number while confirming the sub-record id', async () => {
     const { client, invoke, listPath, path, listCall } = setupDelete(config);
     client.setLookupBody([{ id: INCIDENT_ID + 1, number: INCIDENT_NUMBER + 1 }, { id: INCIDENT_ID, number: INCIDENT_NUMBER }]);
-    client.setBodyForPath((p) => p === listPath, [config.raw]);
+    client.setBodyForPath((p) => p === listPath, config.kind === 'task' ? { task: config.raw } : [config.raw]);
     const result = await invoke({ incident_id: INCIDENT_NUMBER, confirm: true, confirm_id: SUB_ID });
     expect(result.structuredContent).toEqual({ deleted: true, record: config.identity, request: { method: 'DELETE', path } });
     expect(client.calls).toEqual([
@@ -275,9 +285,10 @@ describe.each(DELETES)('$name', (config) => {
     ]);
   });
 
-  it('accepts named list-row envelopes and numeric-string sub-record ids', async () => {
+  it('accepts named envelopes and numeric-string sub-record ids', async () => {
     const { client, invoke } = setupDelete(config);
-    client.setLookupBody([{ [config.envelope]: { ...config.raw, id: String(SUB_ID) } }]);
+    const wrapped = { [config.envelope]: { ...config.raw, id: String(SUB_ID) } };
+    client.setLookupBody(config.kind === 'task' ? wrapped : [wrapped]);
     const result = await invoke();
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent?.would_delete).toEqual(config.identity);
@@ -285,11 +296,14 @@ describe.each(DELETES)('$name', (config) => {
 
   it('does not invent missing optional identity data', async () => {
     const { client, invoke } = setupDelete(config);
-    client.setLookupBody([{ id: SUB_ID }]);
+    client.setLookupBody(config.kind === 'task' ? { id: SUB_ID } : [{ id: SUB_ID }]);
     const result = await invoke();
     expect(result.structuredContent?.would_delete).toEqual(config.minimal);
   });
 
+});
+
+describe.each(DELETES.filter(config => config.kind !== 'task'))('$name list verification', (config) => {
   it('finds a sub-record on a later list page', async () => {
     const { client, invoke, listPath } = setupDelete(config);
     const get = vi.spyOn(client, 'get')
@@ -321,14 +335,20 @@ describe.each(DELETES)('$name', (config) => {
     expect(JSON.stringify(result.content)).toContain('Could not verify');
     expect(client.calls).toEqual([listCall]);
   });
+});
 
-  it('maps upstream list errors without sending DELETE', async () => {
+describe.each(DELETES)('$name HTTP outcomes', (config) => {
+  it('maps upstream lookup errors without sending DELETE', async () => {
     const { client, invoke, listPath } = setupDelete(config);
     const get = vi.spyOn(client, 'get').mockRejectedValue(new SwsdHttpError(404, 'Synthetic missing incident'));
     const result = await invoke({ confirm: true, confirm_id: SUB_ID });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain('Not found: Synthetic missing incident');
-    expect(get).toHaveBeenCalledExactlyOnceWith(listPath, { page: 1, per_page: 100 });
+    if (config.kind === 'task') expect(get.mock.calls).toEqual([
+      [listPath, undefined, undefined, { detail: true }],
+      [`/incidents/${INCIDENT_ID}/tasks.json`, { page: 1, per_page: 100 }, 'tasks', { pagination: 'body' }],
+    ]);
+    else expect(get).toHaveBeenCalledExactlyOnceWith(listPath, { page: 1, per_page: 100 });
     expect(client.calls).toEqual([]);
   });
 
@@ -349,7 +369,7 @@ describe.each(DELETES)('$name', (config) => {
 
   it.each([204, 503])('sends one bodyless HTTP DELETE when upstream returns %s', async (status) => {
     const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(JSON.stringify([config.raw]), { headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(Response.json(config.kind === 'task' ? { task: config.raw } : [config.raw]))
       .mockResolvedValueOnce(new Response(status === 204 ? null : 'Synthetic unavailable', { status }));
     vi.stubGlobal('fetch', fetchMock);
     const env = EnvSchema.parse({ SWSD_WRITE_MODE: 'live', SWSD_RETRY_MAX_ATTEMPTS: 3, SWSD_BASE_URL: 'https://api.samanage.com' });
@@ -373,9 +393,9 @@ describe.each(DELETES)('$name', (config) => {
 describe('sub-resource identity compatibility and profiles', () => {
   it('uses legacy task state when is_complete is absent and prefers an explicit boolean', async () => {
     const { client, invoke } = setupDelete(DELETES[1]);
-    client.setLookupBody([{ id: SUB_ID, name: 'Synthetic task', state: 'Completed' }]);
+    client.setLookupBody({ id: SUB_ID, name: 'Synthetic task', state: 'Completed' });
     expect((await invoke()).structuredContent?.would_delete).toMatchObject({ is_complete: true });
-    client.setLookupBody([{ id: SUB_ID, name: 'Synthetic task', state: 'Completed', is_complete: false }]);
+    client.setLookupBody({ id: SUB_ID, name: 'Synthetic task', state: 'Completed', is_complete: false });
     expect((await invoke()).structuredContent?.would_delete).toMatchObject({ is_complete: false });
   });
 

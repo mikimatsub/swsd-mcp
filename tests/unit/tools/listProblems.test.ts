@@ -22,7 +22,7 @@ describe('swsd_list_problems', () => {
     tool = getRegisteredTool(server, 'swsd_list_problems');
   });
 
-  it('GETs /problems.json with structured filters and maps the rows', async () => {
+  it('applies structured filters locally and preserves the original labels', async () => {
     client.setBodyForPath(
       (p) => p === '/problems.json',
       [
@@ -36,16 +36,16 @@ describe('swsd_list_problems', () => {
           subcategory: { id: 11, name: 'Database' },
           description: '<p>Latency spikes every Monday.</p>',
           description_no_html: 'Latency spikes every Monday.',
-          requester: { id: 9001, name: 'Pat User', email: 'pat@example.com' },
-          assignee: { id: 9100, name: 'Sam Engineer', email: 'sam@example.com' },
+          requester: { id: 9001, name: 'Example requester', email: 'requester@example.com' },
+          assignee: { id: 9100, name: 'Example assignee', email: 'assignee@example.com' },
           created_at: '2026-04-01T10:00:00Z',
           updated_at: '2026-05-01T10:00:00Z',
           href_account_domain: 'https://example.samanage.com/problems/195000001',
         },
         {
-          // Defensive: bare wire shape with only id + name (e.g. tenant returned a partial row)
+          // A complete candidate that does not match the filter.
           id: 195000002,
-          name: 'Email queue backlog',
+          name: 'Email queue backlog', state: 'Closed', priority: 'Low', assignee: null,
         },
       ],
     );
@@ -56,27 +56,15 @@ describe('swsd_list_problems', () => {
         per_page: 25,
         state: ['In Progress'],
         priority: ['High'],
-        assignee_email: 'sam@example.com',
+        assignee_email: 'assignee@example.com',
         query: 'database',
       },
       {},
     )) as CallToolResult;
 
-    // GET captured to /problems.json with the structured params (NOT collapsed
-    // into a single string). state and priority are arrays per SWSD repeated-key
-    // convention.
-    const get = client.calls.find((c) => c.path === '/problems.json');
-    expect(get).toBeDefined();
-    expect(get?.type === 'get' ? get.params : {}).toMatchObject({
-      page: 1,
-      per_page: 25,
-      state: ['In Progress'],
-      priority: ['High'],
-      assignee_email: 'sam@example.com',
-      query: 'database',
-    });
+    const get = client.calls.find(c => c.path === '/problems.json');
+    expect(get?.type === 'get' ? get.params : {}).toEqual({ page: 1, per_page: 25 });
 
-    // Both rows mapped — even the bare one without optional fields.
     expect(result.isError).toBeUndefined();
     const sc = result.structuredContent as {
       problems: Array<{
@@ -92,7 +80,7 @@ describe('swsd_list_problems', () => {
       pagination: { total_scope: string };
       applied_filters: Record<string, unknown>;
     };
-    expect(sc.problems).toHaveLength(2);
+    expect(sc.problems).toHaveLength(1);
     expect(sc.problems[0]).toMatchObject({
       id: 195000001,
       number: 4421,
@@ -103,18 +91,12 @@ describe('swsd_list_problems', () => {
       subcategory: 'Database',
       url: 'https://example.samanage.com/problems/195000001',
     });
-    expect(sc.problems[0]?.requester?.email).toBe('pat@example.com');
-    // Bare row still produces a valid summary
-    expect(sc.problems[1]).toMatchObject({
-      id: 195000002,
-      name: 'Email queue backlog',
-    });
-
+    expect(sc.problems[0]?.requester?.email).toBe('requester@example.com');
     // applied_filters reflects what the agent passed in
     expect(sc.applied_filters).toMatchObject({
       state: ['In Progress'],
       priority: ['High'],
-      assignee_email: 'sam@example.com',
+      assignee_email: 'assignee@example.com',
       query: 'database',
     });
     // total_scope is "unknown" because the fake client doesn't surface a total

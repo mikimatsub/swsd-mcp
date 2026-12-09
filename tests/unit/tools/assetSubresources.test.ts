@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { EnvSchema } from '../../../src/config/env.js';
@@ -140,6 +140,28 @@ describe.each(CASES)('$stem writes', (spec) => {
 
     it.each(['flat', 'envelope'])('sends the exact payload and parses a %s response', async (shape) => {
       const { client, invoke } = setup(name);
+      if (spec.root === 'item') {
+        const created_at = '2026-12-08T10:00:00.000-05:00';
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(created_at));
+        const stored = { ...spec.fields, created_at, notes: 'Stored on the contract' };
+        const receipt = shape === 'flat' ? { ...spec.fields, created_at } : { item: { ...spec.api(spec.fields), id: '7', created_at } };
+        client.setPostResponse(receipt);
+        const previous = [{ ...stored, created_at: '2026-12-08T10:00:00.500-05:00' }, { ...stored, quantity: '1' }];
+        client.setLookupBody(previewBody(spec, previous, shape === 'envelope'));
+        const post = client.post.bind(client);
+        vi.spyOn(client, 'post').mockImplementationOnce(async (...args) => {
+          client.setLookupBody(previewBody(spec, [...previous, stored], shape === 'envelope'));
+          return post(...args);
+        });
+        const result = await invoke(input);
+        expect(client.calls).toEqual([
+          { type: 'get', path: spec.previewPath, params: {} }, { type: 'post', path, body: payload },
+          { type: 'get', path: spec.previewPath, params: {} },
+        ]);
+        expect(result.structuredContent).toEqual({ item: stored, verified: true, note: expect.stringContaining('no item ID') });
+        expect(text(result)).toContain('edit or delete the contract');
+        return;
+      }
       const raw = { id: '7', ...spec.fields };
       const response = shape === 'flat' ? raw : { [spec.root]: raw };
       client.setPostResponse(response);
@@ -156,19 +178,46 @@ describe.each(CASES)('$stem writes', (spec) => {
     it('sends only provided supported fields and reports exactly changed fields', async () => {
       const { client, invoke } = setup(name);
       client.setPostResponse({ id: ID });
-      client.setPutResponse({ id: ID });
       const fields = update ? spec.partial : spec.minimal;
+      client.setPutResponse({ id: ID, ...fields });
+      if (spec.root === 'item') {
+        const created_at = '2026-12-08T15:00:00.000Z';
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(created_at));
+        client.setPostResponse({ item: { ...fields, qty: '1', version: null, tag: null } });
+        client.setLookupBody(previewBody(spec, []));
+        const post = client.post.bind(client);
+        vi.spyOn(client, 'post').mockImplementationOnce(async (...args) => {
+          client.setLookupBody(previewBody(spec, [{ ...fields, quantity: 1, created_at }]));
+          return post(...args);
+        });
+      }
       const result = await invoke({ ...ref, ...fields, unknown: 'ignored', qty: 9, price: 12, notes: 'ignored' });
-      expect(client.calls).toEqual([{ type: update ? 'put' : 'post', path, body: { [spec.root]: spec.api(fields) } }]);
-      expect(result.structuredContent).toEqual({ [spec.root]: { id: ID }, ...(update ? { changed_fields: Object.keys(fields) } : {}) });
+      expect(client.calls).toEqual([
+        ...(spec.root === 'item' ? [{ type: 'get', path: spec.previewPath, params: {} }] : []),
+        { type: update ? 'put' : 'post', path, body: { [spec.root]: spec.api(fields) } },
+        ...(spec.root === 'item' ? [{ type: 'get', path: spec.previewPath, params: {} }] : []),
+      ]);
+      if (spec.root === 'item') {
+        expect(result.structuredContent).toMatchObject({ item: { ...fields, quantity: 1 }, verified: true });
+        return;
+      }
+      expect(result.structuredContent).toEqual({
+        [spec.root]: { id: ID, ...(update ? fields : {}) }, ...(update ? { changed_fields: Object.keys(fields) } : {}),
+      });
     });
 
     it.each([null, [], 'invalid', {}, { id: 0 }, { id: -1 }, { id: 1.5 }, { id: Number.MAX_SAFE_INTEGER + 1 }, { id: 'no-id' }].map((body) => ({ body })))(
-      'rejects an unparseable write response: $body', async ({ body }) => {
+      'handles a write response without a usable record: $body', async ({ body }) => {
         const { client, invoke } = setup(name);
         client.setPostResponse(body);
         client.setPutResponse(body);
         const result = await invoke(input);
+        if (body === null || spec.root === 'item') {
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ acknowledged: true });
+          expect(client.calls.map(call => call.type)).toEqual(spec.root === 'item' ? ['get', 'post'] : update ? ['put', 'get'] : ['post']);
+          return;
+        }
         expect(result.isError).toBe(true);
         expect(text(result)).toContain('Could not parse');
         expect(result.structuredContent).toBeUndefined();
@@ -394,6 +443,146 @@ describe('contract item update/delete', () => {
     for (const profile of ['triage', 'agent', 'knowledge', 'operations'] as const) {
       expect((PROFILE_TOOLS[profile] as readonly string[]).includes(name)).toBe(false);
     }
+  });
+});
+
+describe('contract item verification', () => {
+  const spec = CASES[1]!;
+  const item = { ...spec.fields, created_at: '2026-12-08T15:00:00.000Z' };
+  const input = { contract_id: PARENT_ID, ...spec.fields };
+
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(item.created_at));
+  });
+
+  it.each([undefined, '2026-12-08T14:59:00.000Z'])('verifies the first ID-less add and reports an unchanged repeat as unverified (stored timestamp %s)', async created_at => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const stored = { ...spec.fields, created_at };
+    client.setPostResponse(spec.fields);
+    const read = client.get.bind(client);
+    client.setLookupBody(previewBody(spec, [stored]));
+    vi.spyOn(client, 'get').mockImplementationOnce(async (...args) => {
+      client.setLookupBody(previewBody(spec, []));
+      const before = await read(...args);
+      client.setLookupBody(previewBody(spec, [stored]));
+      return before;
+    });
+
+    expect((await invoke(input)).structuredContent).toMatchObject({ item: stored, verified: true });
+    const repeat = await invoke(input);
+    expect(repeat.isError).toBeUndefined();
+    expect(repeat.structuredContent).toMatchObject({ acknowledged: true, verified: false });
+    expect(text(repeat)).toContain('Check the contract');
+    expect(client.calls.map(call => call.type)).toEqual(['get', 'post', 'get', 'get', 'post', 'get']);
+  });
+
+  it.each([2, 3])('checks that exactly one matching item was added (one before, %i after)', async afterCount => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse(spec.fields);
+    client.setLookupBody(previewBody(spec, [spec.fields]));
+    const post = client.post.bind(client);
+    vi.spyOn(client, 'post').mockImplementationOnce(async (...args) => {
+      client.setLookupBody(previewBody(spec, Array(afterCount).fill(spec.fields)));
+      return post(...args);
+    });
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject(afterCount === 2 ? { verified: true, item: spec.fields }
+      : { acknowledged: true, verified: false });
+  });
+
+  it.each([
+    { identity: 'stored ID', beforeId: '7', receiptId: undefined, storedId: 7 },
+    { identity: 'receipt ID', beforeId: 7, receiptId: '7', storedId: undefined },
+    { identity: 'receipt and stored ID', beforeId: 7, receiptId: 7, storedId: 7 },
+    { identity: 'ID-less row', beforeId: undefined, receiptId: undefined, storedId: undefined },
+  ])('does not count a quantity edit as a newly added item ($identity)', async ({ beforeId, receiptId, storedId }) => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const stored = { ...item, id: storedId, quantity: 2 };
+    client.setPostResponse({ ...stored, id: receiptId });
+    client.setLookupBody(previewBody(spec, [{ ...item, id: beforeId, quantity: 1 }]));
+    const post = client.post.bind(client);
+    vi.spyOn(client, 'post').mockImplementationOnce(async (...args) => {
+      client.setLookupBody(previewBody(spec, [stored]));
+      return post(...args);
+    });
+    const result = await invoke({ ...input, quantity: 2 });
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
+    expect(result.structuredContent).not.toHaveProperty('created');
+    expect(client.calls.map(call => call.type)).toEqual(['get', 'post', 'get']);
+  });
+
+  it('reports an acknowledgement for a receipt matching a recent ID-less item when the baseline is unavailable', async () => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const previous = { ...item, created_at: '2026-12-08T14:58:40.000Z' };
+    client.setPostResponse(previous);
+    client.setLookupBody(previewBody(spec, [previous]));
+    const read = vi.spyOn(client, 'get').mockRejectedValueOnce(new SwsdHttpError(503, 'Unavailable'));
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(client.calls.map(call => call.type)).toEqual(['post', 'get']);
+  });
+
+  it.each([
+    { receiptTime: undefined, storedTime: '2025-12-08T15:00:00.000Z', verified: false },
+    { receiptTime: undefined, storedTime: undefined, verified: false },
+    { receiptTime: '2025-12-08T15:00:00.000Z', storedTime: '2025-12-08T15:00:00.000Z', verified: false },
+    { receiptTime: undefined, storedTime: '2026-12-08T14:58:00.000Z', verified: true },
+    { receiptTime: undefined, storedTime: '2026-12-08T14:57:59.999Z', verified: false },
+  ])('checks id-less creation evidence ($receiptTime / $storedTime)', async ({ receiptTime, storedTime, verified }) => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse({ ...spec.fields, created_at: receiptTime });
+    client.setLookupBody(previewBody(spec, [{ ...spec.fields, created_at: '2025-12-08T15:00:00.000Z' }]));
+    const post = client.post.bind(client);
+    vi.spyOn(client, 'post').mockImplementationOnce(async (...args) => {
+      client.setLookupBody(previewBody(spec, [{ ...spec.fields, created_at: storedTime }]));
+      return post(...args);
+    });
+    const result = await invoke(input);
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject(verified ? { verified, item: { created_at: storedTime } }
+      : { contract_id: PARENT_ID, acknowledged: true, verified });
+    expect(client.calls.map(call => call.type)).toEqual(['get', 'post', 'get']);
+  });
+
+  it.each([
+    ['no match', PARENT_ID, [{ ...item, name: 'Other' }, { ...item, version: '2' }, { ...item, tag: 'Other' },
+      { ...item, quantity: 1 }, { ...item, created_at: '2026-12-08T14:00:00.000Z' }]],
+    ['multiple matches', PARENT_ID, [item, item]],
+    ['wrong contract', PARENT_ID + 1, [item]],
+  ] as const)('preserves the write acknowledgement when there is %s', async (_reason, id, items) => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse(item);
+    client.setLookupBody({ contract: { id, items } });
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
+    expect(text(result)).toContain('Check the contract in SWSD before repeating');
+    expect(client.calls.map(({ type, path }) => [type, path])).toEqual([
+      ['get', spec.previewPath], ['post', spec.collection], ['get', spec.previewPath],
+    ]);
+  });
+
+  it('reports the write as unverified if the parent read fails', async () => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    client.setPostResponse(item);
+    const read = vi.spyOn(client, 'get').mockRejectedValue(new SwsdHttpError(404, 'Not found'));
+    const result = await invoke(input);
+    expect(result.structuredContent).toMatchObject({ contract_id: PARENT_ID, acknowledged: true, verified: false });
+    expect(read.mock.calls).toEqual(Array(2).fill([spec.previewPath, undefined, undefined, { detail: true }]));
+    expect(client.calls).toHaveLength(1);
+  });
+
+  it('does not treat two unreadable quantities as proof of a match', async () => {
+    const { client, invoke } = setup('swsd_add_contract_item');
+    const unreadable = { ...item, quantity: 'unavailable' };
+    client.setPostResponse(unreadable);
+    client.setLookupBody({ id: PARENT_ID, items: [unreadable] });
+    const result = await invoke({ ...input, quantity: undefined });
+    expect(result.structuredContent).toMatchObject({ acknowledged: true, verified: false });
+    expect(result.structuredContent).not.toHaveProperty('item');
   });
 });
 

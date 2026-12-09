@@ -3,105 +3,138 @@
     "from": "2026-10-28T12:00:00.000Z",
     "to": "2026-11-04T12:00:00.000Z"
   },
+  "scope": null,
   "totals": {
-    "total": 120,
-    "open": 72,
-    "resolved_in_window": 40,
-    "created_in_window": 85,
-    "breached": 9,
-    "unassigned": 14
+    "total": null,
+    "open": null,
+    "resolved_in_window": null,
+    "created_in_window": null,
+    "breached": null,
+    "unassigned": null
   },
-  "by_state": [
-    {
-      "state": "Assigned",
-      "count": 38
+  "scanned": {
+    "counts": {
+      "total": 120,
+      "open": 72,
+      "resolved_in_window": 40,
+      "created_in_window": 85,
+      "breached": 9,
+      "unassigned": 14
     },
-    {
-      "state": "Resolved",
-      "count": 36
-    },
-    {
-      "state": "In Progress",
-      "count": 20
-    },
-    {
-      "state": "New",
-      "count": 14
-    },
-    {
-      "state": "Closed",
-      "count": 12
-    }
-  ],
-  "by_priority": [
-    {
-      "priority": "Medium",
-      "count": 60
-    },
-    {
-      "priority": "High",
-      "count": 32
-    },
-    {
-      "priority": "Low",
-      "count": 20
-    },
-    {
-      "priority": "Critical",
-      "count": 8
-    }
-  ],
-  "by_assignee": [
-    {
-      "email": "jane.doe@acme.example",
-      "count": 30
-    },
-    {
-      "email": "alex.kim@acme.example",
-      "count": 24
-    },
-    {
-      "email": "sam.patel@acme.example",
-      "count": 19
-    },
-    {
-      "email": "morgan.lee@acme.example",
-      "count": 15
-    },
-    {
-      "email": "taylor.gomez@acme.example",
-      "count": 10
-    },
-    {
-      "email": "jordan.weiss@acme.example",
-      "count": 8
-    }
-  ],
-  "by_category": [
-    {
-      "category": "Software",
-      "count": 40
-    },
-    {
-      "category": "Hardware",
-      "count": 32
-    },
-    {
-      "category": "Network",
-      "count": 24
-    },
-    {
-      "category": "Acme Corp · Employee onboarding and access requests",
-      "count": 18
-    },
-    {
-      "category": "Uncategorized",
-      "count": 6
-    }
-  ],
-  "median_resolution_hours": 18.5,
+    "by_state": [
+      {
+        "state": "Assigned",
+        "count": 38
+      },
+      {
+        "state": "Resolved",
+        "count": 36
+      },
+      {
+        "state": "In Progress",
+        "count": 20
+      },
+      {
+        "state": "New",
+        "count": 14
+      },
+      {
+        "state": "Closed",
+        "count": 12
+      }
+    ],
+    "by_priority": [
+      {
+        "priority": "Medium",
+        "count": 60
+      },
+      {
+        "priority": "High",
+        "count": 32
+      },
+      {
+        "priority": "Low",
+        "count": 20
+      },
+      {
+        "priority": "Critical",
+        "count": 8
+      }
+    ],
+    "by_assignee": [
+      {
+        "email": "agent1@example.com",
+        "count": 30
+      },
+      {
+        "email": "agent2@example.com",
+        "count": 24
+      },
+      {
+        "email": "agent3@example.com",
+        "count": 19
+      },
+      {
+        "email": "agent4@example.com",
+        "count": 15
+      },
+      {
+        "email": "agent5@example.com",
+        "count": 10
+      },
+      {
+        "email": "agent6@example.com",
+        "count": 8
+      }
+    ],
+    "by_category": [
+      {
+        "category": "Software",
+        "count": 40
+      },
+      {
+        "category": "Hardware",
+        "count": 32
+      },
+      {
+        "category": "Network",
+        "count": 24
+      },
+      {
+        "category": "Employee onboarding and access requests",
+        "count": 18
+      },
+      {
+        "category": "Uncategorized",
+        "count": 6
+      }
+    ],
+    "median_resolution_hours": 18.5,
+    "resolution_duration_samples": 40,
+    "missing_resolved_at": 80,
+    "missing_sla_data": 27,
+    "missing_state": 0,
+    "missing_assignee": 0
+  },
   "scan": {
     "pages_scanned": 5,
-    "truncated": true
+    "truncated": true,
+    "inconsistent_membership": false,
+    "created": {
+      "pages_scanned": 3,
+      "rows_scanned": 75,
+      "upstream_candidates": 180,
+      "unreadable_timestamps": 0,
+      "complete": false,
+      "stop_reason": "budget"
+    },
+    "updated": {
+      "pages_scanned": 2,
+      "rows_scanned": 50,
+      "upstream_candidates": 240,
+      "unreadable_timestamps": 0,
+      "complete": false,
+      "stop_reason": "budget"
+    }
   }
 }

@@ -1,3 +1,5 @@
+import { compareIncidentTimestamps, parseIncidentTimestamp, type IncidentTimestamp } from '../../utils/incidentTimestamp.js';
+import { record, wireId } from '../recordShape.js';
 import type { IncidentSlaViolation } from '../types.js';
 
 export type SlaRiskLevel = 'breached' | 'critical' | 'warning' | 'ok' | 'no_due_date';
@@ -9,105 +11,49 @@ export interface SlaRiskResult {
   sla_violations: IncidentSlaViolation[];
 }
 
-/**
- * Compute SLA breach risk for a single incident.
- *
- * Pure function — takes `now` as a parameter so tests can inject a fixed
- * clock without vi.useFakeTimers().
- *
- * Risk buckets:
- *   - "breached"    — due_at is in the past OR sla_violations is non-empty
- *   - "critical"    — due within 4 hours (<= 240 minutes)
- *   - "warning"     — due within at_risk_within_hours
- *   - "ok"          — due later than the warning window
- *   - "no_due_date" — no due_at set and no sla_violations
- *
- * minutes_to_breach is negative when overdue, positive when time remains.
- * Undefined only when due_at is absent (risk will be "no_due_date" or
- * "breached" if sla_violations exist).
- */
+export function readSlaViolations(value: unknown): IncidentSlaViolation[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(row => {
+    const entry = record(row);
+    const name = typeof entry?.name === 'string' && entry.name.trim() ? entry.name : undefined;
+    const violation_type = [entry?.violation_type, entry?.sla_type].find(
+      (type): type is string => typeof type === 'string' && Boolean(type.trim()),
+    );
+    return name || violation_type || wireId(entry?.id) ? [{ name, violation_type }] : [];
+  });
+}
+
+/** A readable overdue deadline or violation can independently establish a breach. */
+export function readSlaEvidence(dueAt: unknown, rawViolations: unknown, now: IncidentTimestamp) {
+  const deadline = parseIncidentTimestamp(dueAt);
+  const overdue = deadline ? compareIncidentTimestamps(deadline, now) < 0
+    : dueAt === null || dueAt === '' ? false : undefined;
+  const violations = readSlaViolations(rawViolations);
+  const violation = violations.length > 0 ? true
+    : Array.isArray(rawViolations) && rawViolations.length === 0 ? false : undefined;
+  return { deadline, overdue, violation, violations };
+}
+
 export function computeSlaRisk(
-  dueAt: string | undefined,
-  slaViolations: IncidentSlaViolation[],
+  dueAt: unknown,
+  rawViolations: unknown,
   atRiskWithinHours: number,
   now: Date,
-): SlaRiskResult {
-  const violations = Array.isArray(slaViolations) ? slaViolations : [];
+): SlaRiskResult | undefined {
+  const { deadline, overdue, violation, violations } = readSlaEvidence(
+    dueAt, rawViolations, parseIncidentTimestamp(now.toISOString())!,
+  );
+  const breached = overdue === true || violation === true;
+  if (!breached && (overdue === undefined || violation === undefined)) return undefined;
 
-  if (dueAt === undefined || dueAt === '') {
-    if (violations.length > 0) {
-      return {
-        due_at: undefined,
-        minutes_to_breach: undefined,
-        risk: 'breached',
-        sla_violations: violations,
-      };
-    }
-    return {
-      due_at: undefined,
-      minutes_to_breach: undefined,
-      risk: 'no_due_date',
-      sla_violations: [],
-    };
-  }
-
-  const dueDate = new Date(dueAt);
-  if (Number.isNaN(dueDate.getTime())) {
-    if (violations.length > 0) {
-      return {
-        due_at: dueAt,
-        minutes_to_breach: undefined,
-        risk: 'breached',
-        sla_violations: violations,
-      };
-    }
-    return {
-      due_at: dueAt,
-      minutes_to_breach: undefined,
-      risk: 'no_due_date',
-      sla_violations: [],
-    };
-  }
-
-  const diffMs = dueDate.getTime() - now.getTime();
-  const minutesToBreach = Math.round(diffMs / 60_000);
-
-  if (diffMs < 0 || violations.length > 0) {
-    return {
-      due_at: dueAt,
-      minutes_to_breach: minutesToBreach,
-      risk: 'breached',
-      sla_violations: violations,
-    };
-  }
-
-  const criticalMinutes = 4 * 60;
-  const warningMinutes = atRiskWithinHours * 60;
-
-  if (diffMs <= criticalMinutes * 60_000) {
-    return {
-      due_at: dueAt,
-      minutes_to_breach: minutesToBreach,
-      risk: 'critical',
-      sla_violations: violations,
-    };
-  }
-
-  if (diffMs <= warningMinutes * 60_000) {
-    return {
-      due_at: dueAt,
-      minutes_to_breach: minutesToBreach,
-      risk: 'warning',
-      sla_violations: violations,
-    };
-  }
-
-  return {
-    due_at: dueAt,
-    minutes_to_breach: minutesToBreach,
-    risk: 'ok',
-    sla_violations: violations,
-  };
+  const due_at = deadline && typeof dueAt === 'string' ? dueAt : undefined;
+  const diffMs = due_at === undefined ? undefined : Date.parse(due_at) - now.getTime();
+  const minutes_to_breach = diffMs === undefined ? undefined : Math.round(diffMs / 60_000);
+  const risk = breached ? 'breached'
+    : diffMs === undefined ? 'no_due_date'
+    : diffMs <= 4 * 3_600_000 ? 'critical'
+    : diffMs <= atRiskWithinHours * 3_600_000 ? 'warning' : 'ok';
+  return { due_at, minutes_to_breach, risk, sla_violations: violations };
 }
 
 /**

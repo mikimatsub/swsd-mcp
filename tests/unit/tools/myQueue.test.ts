@@ -56,7 +56,7 @@ describe('swsd_my_queue - defaults to current user', () => {
 
   it('resolves JWT user and applies a server-side personal-group filter', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'mine', assignee: { email: 'me@example.com' }, due_at: '2026-06-03T12:00:00Z' },
+      { id: 1, name: 'mine', assignee: { email: 'me@example.com' }, due_at: '2026-06-03T12:00:00Z', sla_violations: [] },
     ]);
 
     const result = (await tool.handler({ page: 1, per_page: 25 }, {})) as StructuredToolResult;
@@ -70,7 +70,7 @@ describe('swsd_my_queue - defaults to current user', () => {
 
   it('includes risk computation on each row', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'overdue', assignee: { email: 'me@example.com' }, due_at: '2026-06-01T10:00:00Z' },
+      { id: 1, name: 'overdue', assignee: { email: 'me@example.com' }, due_at: '2026-06-01T10:00:00Z', sla_violations: [] },
     ]);
 
     const result = (await tool.handler({ page: 1, per_page: 25 }, {})) as StructuredToolResult;
@@ -116,7 +116,7 @@ describe('swsd_my_queue - group mode', () => {
 
   it('uses assigned_to_group server-side without JWT resolution when no assignee_email', async () => {
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'group-ticket', group_assignee: { id: 99 }, assignee: { email: 'someone@example.com' }, due_at: '2026-06-03T12:00:00Z' },
+      { id: 1, name: 'group-ticket', group_assignee: { id: 99 }, assignee: { email: 'someone@example.com' }, due_at: '2026-06-03T12:00:00Z', sla_violations: [] },
     ]);
 
     const result = (await tool.handler(
@@ -158,7 +158,7 @@ describe('swsd_my_queue - assignee_email override', () => {
   it('uses provided assignee_email instead of JWT user', async () => {
     seedPersonalGroup(client, 'colleague@example.com');
     client.setBodyForPath((path) => path === '/incidents.json', [
-      { id: 1, name: 'colleague', assignee: { email: 'colleague@example.com' }, due_at: '2026-06-03T12:00:00Z' },
+      { id: 1, name: 'colleague', assignee: { email: 'colleague@example.com' }, due_at: '2026-06-03T12:00:00Z', sla_violations: [] },
     ]);
 
     const result = (await tool.handler(
