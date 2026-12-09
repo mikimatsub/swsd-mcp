@@ -141,6 +141,7 @@ if (-not $isolatedUi) {
     }
 }
 # DPI awareness before any window is created
+$script:SwsdDpiAwarenessPath = 'Unavailable'
 try {
     Add-Type -TypeDefinition @'
 using System;
@@ -363,6 +364,7 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'assets/tool-catalog.json'))
 $script:SwsdCatalog = @(Get-SwsdRuntimeCatalog)
 $script:SwsdHandlerErrors = @()
 $script:SwsdInstallWorker = $null
+$script:SwsdInstallPollCount = 0
 $script:SwsdLatestVersion = $null
 $script:SwsdUpdateState = 'unchecked'
 $script:SwsdVerified = $false
@@ -1107,10 +1109,21 @@ function Start-SwsdInstall {
         $script:SwsdInstallWorker=@{PowerShell=$powershell; Runspace=$runspace; Handle=$handle; Operation=$Operation}
         $script:SwsdInstallTimer.Start()
     } catch {
+        $script:SwsdInstallTimer.Stop()
         if ($powershell) {$powershell.Dispose()}; if ($runspace) {$runspace.Dispose()}
         $script:SwsdInstallWorker=$null; Set-SwsdBusy $false
         if ($Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $_.Exception}
         Update-SwsdDashboard
+    }
+}
+function Clear-SwsdInstallWorker {
+    $worker=$script:SwsdInstallWorker
+    $script:SwsdInstallWorker=$null
+    if ($null -eq $worker) { return }
+    if ($worker.ContainsKey('Secret')) { $worker.Secret=$null }
+    try { $worker.PowerShell.Dispose() }
+    finally {
+        if ($worker.ContainsKey('Runspace')) { $worker.Runspace.Dispose() }
     }
 }
 function Complete-SwsdInstall {
@@ -1150,7 +1163,7 @@ function Complete-SwsdInstall {
     } catch {
         if ($worker.Operation -eq 'CheckUpdates') {Show-SwsdUpdateUnavailable} else {Show-SwsdError $_.Exception}
     } finally {
-        $worker.PowerShell.Dispose(); $worker.Runspace.Dispose(); $script:SwsdInstallWorker=$null
+        Clear-SwsdInstallWorker
         Set-SwsdBusy $false; Update-SwsdDashboard
     }
 }
@@ -1165,6 +1178,7 @@ function Invoke-SwsdTokenTest {
     Set-SwsdBusy $true; Reset-SwsdAction
     Set-SwsdStatus -Text 'Checking the SWSD connection…'
     $secret=$null; $powershell=$null
+    $script:SwsdInstallPollCount=0
     $script:SwsdVerified=$false; $script:SwsdTokenError=$false; $script:SwsdIdentity=$null
     try {
         $secret=$tokenBox.Password.Trim()
@@ -1196,6 +1210,8 @@ function Invoke-SwsdTokenTest {
         $script:SwsdInstallWorker=@{PowerShell=$powershell; Handle=$handle; Operation='Token'; BaseUrl=$baseUrl; Secret=$secret; Entered=$entered}
         $script:SwsdInstallTimer.Start()
     } catch {
+        $script:SwsdInstallTimer.Stop()
+        $script:SwsdInstallWorker=$null
         if ($powershell) {$powershell.Dispose()}
         Show-SwsdError $_.Exception
         Set-SwsdBusy $false; Update-SwsdDashboard
@@ -1221,9 +1237,7 @@ function Complete-SwsdTokenTest($Worker) {
         $script:SwsdTokenError=$_.Exception.GetBaseException().Message -match '\bSWSD rejected this token \(401\)'
         Show-SwsdError $_.Exception
     } finally {
-        $Worker.Secret=$null
-        $Worker.PowerShell.Dispose()
-        $script:SwsdInstallWorker=$null
+        Clear-SwsdInstallWorker
         Set-SwsdBusy $false; Update-SwsdDashboard
     }
 }
@@ -1240,7 +1254,29 @@ function Save-SwsdSelectedProfile([int]$Index) {
     finally {$script:SwsdSyncing=$false; $script:SwsdArea=''; Update-SwsdDashboard; Update-SwsdTools}
 }
 
-$script:SwsdInstallTimer.Add_Tick({param($sender,$e) Invoke-SwsdSafe -Source 'InstallTick' {$script:SwsdInstallPollCount++; Complete-SwsdInstall}})
+$script:SwsdInstallTimer.Add_Tick({param($sender,$e)
+    try {
+        $script:SwsdInstallPollCount++
+        Complete-SwsdInstall
+    } catch {
+        $sender.Stop()
+        $exceptionType=$_.Exception.GetBaseException().GetType().Name
+        if ($script:SwsdUpdateState -eq 'checking') {
+            $script:SwsdUpdateState='offline'; $script:SwsdLatestVersion=$null
+        }
+        try {
+            Clear-SwsdInstallWorker
+            Update-SwsdDashboard
+        } catch {
+            # Cleanup errors must not produce a second report or bypass UI recovery.
+        }
+        Set-SwsdBusy $false
+        $message='The background action could not be completed. Try again, or ask IT to check the SWSD setup.'
+        $script:SwsdHandlerErrors += "InstallTick: $message"
+        $null=Write-SwsdSetupLog 'InstallTick' "handler-error exception=$exceptionType"
+        Set-SwsdStatus -Kind error -Text $message
+    }
+})
 $form.Add_Closing({param($sender,$e) Invoke-SwsdSafe -Source 'Closing' {
     if ($null -ne $script:SwsdInstallWorker) {$e.Cancel=$true; Set-SwsdStatus -Text 'The background action is still running. Please wait for it to finish before closing this window.'}
 }})
@@ -1522,12 +1558,14 @@ function Test-SwsdUiControls {
         Update-SwsdDashboard
         Assert-Swsd ($updatesDescription.Text -eq "Version $($script:SwsdLatestVersion) is available") 'Update row description must be clean.'
         Assert-Swsd ($checkUpdates.Content -eq 'Update' -and $checkUpdates.Style -eq $form.Resources['PrimaryButton'] -and (Test-SwsdUpdateAvailable)) 'A newer version must offer the primary Update action.'
+        $script:SwsdOperationProbe=$null
         Invoke-SwsdTestClick $checkUpdates
         Assert-Swsd ($script:SwsdOperationProbe -eq 'Update') 'Update must invoke the latest-version installer.'
         $script:SwsdLatestVersion=$script:SwsdPackageVersion
         foreach ($state in @('checked','unchecked','offline')) {
             $script:SwsdUpdateState=$state; Update-SwsdDashboard
             Assert-Swsd ($checkUpdates.Content -eq 'Check now' -and $checkUpdates.Style -ne $form.Resources['PrimaryButton'] -and -not (Test-SwsdUpdateAvailable)) 'Current, unchecked and offline states must offer the default Check now action.'
+            $script:SwsdOperationProbe=$null
             Invoke-SwsdTestClick $checkUpdates
             Assert-Swsd ($script:SwsdOperationProbe -eq 'CheckUpdates') 'Check now must invoke the update check.'
         }
@@ -1757,7 +1795,6 @@ if ($ValidateUi) {
     # Presentation fixture only; no fabricated HTTP response is used as upstream evidence.
     function script:Get-SwsdVerifiedIdentity {param($Token,$BaseUrl) return 'Alex Rivera · Acme IT'}
     function script:Set-SwsdClipboard {param([string]$Text) $script:SwsdMockCalls.Enqueue('clipboard'); $script:SwsdClipboardText=$Text}
-    Test-SwsdAppearanceControls
     $buttons=@($install,$checkUpdates,$nodeInstallButton,$test,$remove,$copyDiagnostics,$copyPrompt)
     function Assert-SwsdAction($Button,[string]$Expected,[switch]$Worker) {
         $script:SwsdHandlerErrors=@(); $Button.IsEnabled=$true
@@ -1780,6 +1817,41 @@ if ($ValidateUi) {
         Assert-Swsd ($script:SwsdHandlerErrors.Count -eq 0) ('Unhandled handler: ' + ($script:SwsdHandlerErrors -join '; '))
         foreach ($b in $buttons) {Assert-Swsd $b.IsEnabled 'An action remained disabled.'}
     }
+    # The first worker in this fresh process must test the saved credential.
+    $secret='synthetic'+[guid]::NewGuid().ToString('N')
+    [SwsdDesktop.Credentials]::Save($script:SwsdCredentialTarget,$secret)
+    Assert-SwsdAction $test 'Connected as Alex Rivera' -Worker
+    Assert-Swsd ($script:SwsdVerified -and $script:SwsdMockCalls.Count -eq 1 -and
+        $script:SwsdMockCalls.ToArray()[0] -eq 'test' -and $tokenBox.SecurePassword.Length -eq 0) 'The first action did not verify the saved credential.'
+    [SwsdDesktop.Credentials]::Remove($script:SwsdCredentialTarget)
+    $script:SwsdVerified=$false; $script:SwsdIdentity=$null
+
+    $completeInstall=(Get-Item Function:Complete-SwsdInstall).ScriptBlock
+    try {
+        function script:Complete-SwsdInstall { throw [InvalidOperationException]::new("Profile JSON: $secret") }
+        $logPath=$script:SwsdDiagnosticsLogPath
+        $logCount=if ([IO.File]::Exists($logPath)) { [IO.File]::ReadAllLines($logPath).Length } else { 0 }
+        Invoke-SwsdTestClick $checkUpdates
+        $worker=$script:SwsdInstallWorker
+        Assert-Swsd ($null -ne $worker -and $script:SwsdInstallTimer.IsEnabled) 'The tick failure probe did not start a worker and its timer.'
+        # Pump several timer intervals so repeated failures would write extra lines.
+        Wait-SwsdDispatcher 300
+        Assert-Swsd ($null -eq $script:SwsdInstallWorker -and -not $script:SwsdInstallTimer.IsEnabled -and
+            $worker.Runspace.RunspaceStateInfo.State -eq 'Closed') 'A failed tick did not stop the timer and release the worker.'
+        $log=[IO.File]::ReadAllLines($logPath)
+        Assert-Swsd ($log.Length -eq ($logCount+1) -and
+            $log[-1] -cmatch '\[InstallTick\] handler-error exception=InvalidOperationException client=[\d.]+$' -and
+            -not $log[-1].Contains($secret)) 'A failed tick must log exactly one entry containing only safe metadata.'
+        Assert-Swsd ($script:SwsdHandlerErrors.Count -eq 1 -and $status.Text -like '*background action could not be completed*' -and
+            -not $status.Text.Contains($secret) -and $progressBar.Visibility -eq 'Collapsed') 'A failed tick did not show a single friendly error and clear the progress indicator.'
+        Assert-Swsd ($UpdateChipText.Text -eq 'Offline') 'A failed update check stayed in the checking state.'
+        foreach ($b in $buttons) {Assert-Swsd $b.IsEnabled 'An action remained disabled after a failed tick.'}
+    } finally {
+        Set-Item Function:Complete-SwsdInstall $completeInstall
+        $script:SwsdHandlerErrors=@()
+    }
+
+    Test-SwsdAppearanceControls
     Assert-SwsdAction $checkUpdates 'Latest published swsd-mcp' -Worker
     Assert-SwsdAction $install 'Tools installed' -Worker
     Assert-Swsd ($ToolsValue.Text -eq ('swsd-mcp '+$script:SwsdPackageVersion)) 'Installed dashboard did not refresh.'
@@ -1840,7 +1912,6 @@ if ($ValidateUi) {
     Assert-Swsd ($setupInstall.Content -eq 'Repair' -and $setupInstall.IsEnabled -and $step1Description.Text -eq 'Restore access to the SWSD repair package.') 'Setup must offer to restore a missing repair source.'
     Assert-SwsdAction $setupInstall 'Tools installed' -Worker
     $script:SwsdMockDesktopStatus=$null
-    $secret='synthetic'+[guid]::NewGuid().ToString('N')
     $tokenBox.Password=$secret
     Assert-SwsdAction $test 'Connected as' -Worker
     Assert-Swsd ($tokenBox.SecurePassword.Length -eq 0 -and $script:SwsdVerified) 'Test did not save/clear the entered secret.'
@@ -1920,7 +1991,7 @@ if ($ValidateUi) {
         Close-SwsdStartupMutex
         $env:SWSD_SETUP_READY = $originalReady
     }
-    Write-Output 'PASS: actual WPF events under StrictMode; isolated credential save/test/remove, failure/rollback and region invalidation; mocked clipboard diagnostics/prompt; redaction; background install/update/Node failure/retry, responsive timer, duplicate and close guards; profile persistence; friendly error recovery.'
+    Write-Output 'PASS: actual WPF events under StrictMode; first-action saved token test; tick failure stops the timer and logs once; isolated credential save/test/remove, failure/rollback and region invalidation; mocked clipboard diagnostics/prompt; redaction; background install/update/Node failure/retry, responsive timer, duplicate and close guards; profile persistence; friendly error recovery.'
 } elseif ($ValidateWindow) {
     Set-SwsdPreviewFixture $PreviewState
     Assert-SwsdUiEncoding
