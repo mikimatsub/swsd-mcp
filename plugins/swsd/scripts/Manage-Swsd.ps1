@@ -1494,7 +1494,8 @@ function Test-SwsdAppearanceControls {
 }
 function Test-SwsdUiControls {
     $hasNewTools = [version]$script:SwsdPackageVersion -ge [version]'3.6.0'
-    $totalCount = if ($hasNewTools) {148} else {146}
+    $hasAttachmentDelete = [version]$script:SwsdPackageVersion -ge [version]'3.7.0'
+    $totalCount = if ($hasAttachmentDelete) {149} elseif ($hasNewTools) {148} else {146}
     $agentCount = if ($hasNewTools) {54} else {52}
     $incidentCount = if ($hasNewTools) {16} else {15}
     $newCount = if ($hasNewTools) {2} else {0}
@@ -1505,7 +1506,7 @@ function Test-SwsdUiControls {
     Assert-Swsd ([object]::ReferenceEquals($profile.ItemsSource,$toolsProfile.ItemsSource)) 'Profile pickers must share their data source.'
     Assert-Swsd ($script:SwsdCatalog.Count -eq $totalCount -and $toolsCount.Text -eq [string]$totalCount) 'The catalog count must match the bundled runtime.'
     Assert-Swsd (@(Get-SwsdProfileTools 'agent').Count -eq $agentCount) 'Agent must match the bundled runtime.'
-    Assert-Swsd (@(Get-SwsdCatalogNotInProfile 'agent').Count -eq 94) 'Agent must have 94 tools outside the profile.'
+    Assert-Swsd (@(Get-SwsdCatalogNotInProfile 'agent').Count -eq ($totalCount-$agentCount)) "Agent must have $($totalCount-$agentCount) tools outside the profile."
     Assert-Swsd (-not $otherTools.IsExpanded) 'Not-in-profile tools must be collapsed by default.'
     Assert-Swsd ($appearance.SelectedIndex -eq 0) 'Appearance must default to Match Windows.'
     Assert-Swsd ([SwsdDesktop.Credentials]::ReadCount -eq 0) 'Loading the dashboard must not read a saved credential.'

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh the Windows plugin and companion source to the published 3.7.0
+  runtime, which adds guarded attachment deletion for 149 tools in Operations.
+
 ## [3.7.0] - 2026-12-09
 
 ### Added
