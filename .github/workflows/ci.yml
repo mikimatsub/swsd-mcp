@@ -36,7 +36,8 @@ jobs:
       - name: Build release candidate
         run: npm run build
 
-      - name: Verify packed candidate with all isolated Windows plugin checks
+      # GitHub Actions sets CI=true, enabling the Start shortcut and DPI checks.
+      - name: Verify packed candidate including Start shortcut and DPI checks
         run: node tests/windows-plugin/check-candidate.mjs
 
   test:

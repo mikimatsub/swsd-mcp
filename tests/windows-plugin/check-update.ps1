@@ -201,6 +201,7 @@ exit /b 1
     New-Item -ItemType Directory -Path (Split-Path $npmCli) -Force | Out-Null
     '// synthetic npm placeholder; never executed' | Set-Content -LiteralPath $npmCli
     $shortcuts = Join-Path $temporary 'shortcuts'
+    $launcherDirectory = Join-Path $temporary 'programs\SWSD Setup'
     New-Item -ItemType Directory -Path $shortcuts -Force | Out-Null
     $entryPoint = Get-SwsdEntryPoint
     New-Item -ItemType Directory -Path (Split-Path $entryPoint) -Force | Out-Null
@@ -209,7 +210,7 @@ exit /b 1
     Save-SwsdSettings -BaseUrl 'https://apieu.samanage.com' -Profile 'knowledge'
     $settingsPath = Join-Path $script:SwsdHome 'settings.json'
     $settingsBefore = Get-Content -LiteralPath $settingsPath -Raw
-    Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts
+    Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
     $installLog = Join-Path $mockBin 'install-called.txt'
     if (Test-Path -LiteralPath $installLog) { throw 'Matching version redundantly ran npm.' }
     $client = Join-Path $script:SwsdHome "client\$script:SwsdClientVersion"
@@ -221,15 +222,32 @@ exit /b 1
     }
     if (-not (Test-Path -LiteralPath (Join-Path $shortcuts 'SWSD Setup.lnk'))) { throw 'Skipped install did not refresh its shortcut.' }
     if ((Get-Content -LiteralPath $settingsPath -Raw) -cne $settingsBefore) { throw 'Skipped install modified settings.' }
-    Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -Force } 'Tool installation failed'
+    $unsafeVersion = '99.99.0'
+    $runtimeRoot = Join-Path $script:SwsdHome 'runtime'
+    $redirectedVersion = Join-Path $runtimeRoot $unsafeVersion
+    $outsideRuntime = Join-Path $temporary 'outside-runtime'
+    $outsideModule = Join-Path $outsideRuntime 'node_modules\swsd-mcp'
+    [void][IO.Directory]::CreateDirectory((Join-Path $outsideModule 'dist'))
+    @{ version=$unsafeVersion } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outsideModule 'package.json')
+    Set-Content -LiteralPath (Join-Path $outsideModule 'dist\cli.js') '// Redirected installation'
+    New-Item -ItemType Junction -Path $redirectedVersion -Target $outsideRuntime | Out-Null
+    try {
+        Write-SwsdAtomicText (Join-Path $runtimeRoot 'active.txt') $unsafeVersion
+        Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
+        if ((Get-SwsdActiveVersion) -ne $script:SwsdPackageVersion -or (Test-Path -LiteralPath $installLog) -or
+            -not [IO.File]::Exists((Join-Path $outsideModule 'dist\cli.js'))) {
+            throw 'Install retained a redirected newer runtime or modified its target instead of reactivating the safe bundled installation.'
+        }
+    } finally { [IO.Directory]::Delete($redirectedVersion) }
+    Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory -Force } 'Tool installation failed'
     if (-not (Test-Path -LiteralPath $installLog)) { throw 'Forced repair did not invoke mocked npm.' }
     Remove-Item -LiteralPath $installLog, $entryPoint -Force
-    Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts } 'Tool installation failed'
+    Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory } 'Tool installation failed'
     if (-not (Test-Path -LiteralPath $installLog)) { throw 'Missing entry point wrongly skipped npm.' }
     Remove-Item -LiteralPath $installLog -Force
     '// synthetic entry point' | Set-Content -LiteralPath $entryPoint
     '{"version":"0.0.1"}' | Set-Content -LiteralPath $manifest
-    Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts } 'Tool installation failed'
+    Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory } 'Tool installation failed'
     if (-not (Test-Path -LiteralPath $installLog)) { throw 'Version mismatch wrongly skipped npm.' }
     Write-Output 'PASS: latest-version update and exact recipe; active runtime detection; registry/install/version/integrity/entry/source failure preserves prior runtimes; npm child excludes SWSD_TOKEN; mocked npm and winget; bundled install/repair and client refresh. Timeout process termination tests are opt-in.'
 } finally {

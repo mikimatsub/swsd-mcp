@@ -2,6 +2,8 @@
 # Layout/awareness assertions are hard failures. Presentation (foreground) is soft when
 # the desktop session cannot take focus (typical for some CI hosts).
 $ErrorActionPreference = 'Stop'
+$skip = & "$PSScriptRoot\..\..\plugins\swsd\scripts\Get-SwsdVisibleUiSkipReason.ps1"
+if ($skip) { Write-Output $skip; exit 0 }
 $script = Join-Path $PSScriptRoot '..\..\plugins\swsd\scripts\Manage-Swsd.ps1'
 $tempJson = Join-Path ([IO.Path]::GetTempPath()) ('swsd-dpi-' + [guid]::NewGuid().ToString('N') + '.json')
 try {

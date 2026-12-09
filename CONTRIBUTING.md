@@ -60,6 +60,12 @@ Opening an issue does not constitute an invitation to submit an implementation.
 
 ## Local development
 
+Run the [non-window Windows plugin checks](tests/windows-plugin/README.md) when
+developing on a shared desktop. Coding agents must leave
+`SWSD_ALLOW_VISIBLE_UI_TESTS` unset and must never simulate CI to run visible
+checks locally. The desktop owner can opt in deliberately when ready to see
+the real setup windows and dialogs.
+
 ```bash
 git clone https://github.com/mikimatsub/swsd-mcp.git
 cd swsd-mcp

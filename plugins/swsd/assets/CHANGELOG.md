@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.7.0] - 2026-12-08
+## [3.7.0] - 2026-12-09
 
 ### Added
 
@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each date query scanned, why each scan stopped, and the breakdowns observed.
   Exact totals are shown where the tool can verify them. A null total means
   the evidence was insufficient.
+- Install a Windows launcher for **SWSD Setup** in the per-user Programs <!-- swsd-setup -->
+  folder. It opens without a PowerShell console and restores the existing
+  window when you select the Start shortcut again.
+- Add **Diagnostics > Uninstall SWSD Setup** and a matching PowerShell <!-- swsd-setup -->
+  switch. Uninstall removes the local app, tools, and owned shortcuts.
+  Settings and custom profiles stay unless you choose to remove them.
+  Removing the saved JSON Web Token requires its own confirmation,
+  which defaults to No.
 
 ### Changed
 
@@ -72,6 +80,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Windows app: the plugin and companion source are at 3.4.5 with a matching
   launcher path and bundled release notes. The bundled runtime is the published
   3.6.0 package, and the Windows tool catalog describes that runtime.
+- Refresh the Windows plugin and companion to 3.4.6 with the published
+  3.6.0 runtime. Install and repair validate the client before activating
+  it. Repair also keeps a working server newer than the bundled version.
+- If Windows cannot rebuild the Start launcher, setup keeps a verified <!-- swsd-setup -->
+  existing launcher. If none is available, the shortcut opens setup from
+  the installed SWSD plugin. Setup reports the problem and logs the reason.
+
+### Removed
+
+- Install, repair, and uninstall remove the obsolete Start shortcut with <!-- swsd-setup -->
+  the spelled-out SWSD name, including the one from the first 2.3.3
+  installation. Other apps' shortcuts and legacy installation files are kept.
 
 ### Fixed
 
@@ -220,6 +240,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ticket stats tiles label lower bounds and counts based on recorded
   resolutions. Counts from saved partial 3.6.0 scans appear as observations,
   and narrow tiles can display the full Unknown label.
+- Opening **SWSD Setup** from Start could flash a PowerShell window and <!-- swsd-setup -->
+  close because its shortcut pointed to a version-specific script that
+  had been removed. The launcher can use the active client, the newest
+  complete client, or the installed plugin's copy of setup to recover.
+  After a fallback client opens, setup restores the active client selection.
+- Once the launcher is installed, missing files, PowerShell execution <!-- swsd-setup -->
+  policy blocks, and other startup failures show a recovery dialog. Startup
+  and setup diagnostics share a redacted log under `%LOCALAPPDATA%\swsd-mcp\logs`.
+- **SWSD Setup** keeps one startup error dialog open until you dismiss it, <!-- swsd-setup -->
+  even if you select the Start shortcut again while it is open.
+- **Repair** loads the Windows PowerShell modules it needs when setup
+  inherits module paths from PowerShell 7.
+- With supported Node.js and tools already installed, **Repair** is <!-- swsd-setup -->
+  available before you save a JSON Web Token if setup detects a missing or
+  incomplete client, a Start shortcut problem, or a missing repair package.
+  If **Repair** reports a missing package, close **SWSD Setup**, reopen it
+  from the matching installed SWSD plugin, and select **Repair** again.
+- An interrupted **Repair** leaves enough information for setup to <!-- swsd-setup -->
+  replace or remove its existing Start shortcut. Restoring an older client
+  also preserves the repair package for a newer active client.
+- Uninstall from Start can remove the running setup client's files <!-- swsd-setup -->
+  and preserves locally saved repair packages.
+- Uninstall can finish when Windows blocks removal of an unused launcher <!-- swsd-setup -->
+  folder. Setup detects folders occupying repair package record paths before
+  installing tools or publishing a Start shortcut.
+- **Test** checks the connection while the window stays responsive and <!-- swsd-setup -->
+  distinguishes a rejected JSON Web Token from a permissions, network,
+  or save failure.
+- Imported profiles open as drafts. Saving a new or imported profile <!-- swsd-setup -->
+  with an existing name prompts you to choose another name, and exports
+  include the edits currently shown in the profile builder.
+- Tool search matches area names. The guide shows bundled information <!-- swsd-setup -->
+  when the installed catalog cannot be read, and setup preserves saved
+  tool selections until it can confirm membership. **Ready to use**
+  also checks whether Node.js is supported.
+- **What's new** keeps its section headings and its title when the <!-- swsd-setup -->
+  appearance changes, and displays selected release notes as readable text.
+  An explicit appearance choice stays in effect, and the bug form fills
+  in the required server version when known.
 
 ## [3.6.0] - 2026-12-07
 
@@ -255,7 +314,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rounding the display. Preserve the latest valid row in ticket statistics.
 - Refresh the Windows plugin and companion source candidate to 3.4.4 with the
   published 3.5.1 runtime, matching launcher path and bundled release notes.
-- Hide the empty Upcoming heading in the Windows companion's What's new page.
+- Hide the empty Upcoming heading in the Windows companion's What's new page. <!-- swsd-setup -->
 
 ### Security
 
@@ -365,30 +424,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Appearance themes: Dracula, Catppuccin, Nord, Gruvbox, Tokyo Night and more.
 - Custom profiles: pick exactly the tools your AI apps can use, save them by
   name, and share them as a file.
-- On Windows, build custom profiles on the Tools page, then save, rename,
+- On Windows, build custom profiles on the Tools page, then save, rename, <!-- swsd-setup -->
   delete, import, or export them. Saved custom profiles appear in the Home and
   Tools pickers.
 - What's new shows release notes offline inside the Windows app.
-- Report a bug and Request a feature open forms with app, server, Windows, and
+- Report a bug and Request a feature open forms with app, server, Windows, and <!-- swsd-setup -->
   profile details filled in. They never include credentials or personal details.
 - Issue forms accept optional app, server, Windows, and profile fields so
   reports can be prefilled. Do not put secrets in those fields.
 
 ### Changed
 
-- Operations now includes every tool. Full has been merged into Operations;
+- Operations now includes every tool. Full has been merged into Operations; <!-- swsd-setup -->
   existing setups that use Full keep working.
 - Delete tools are only available in Operations, or when you add them to a
   custom profile. Deletes still preview what would be removed and ask for
   confirmation.
-- Windows app: Home and Tools pages, a searchable tool guide with Read, Edit,
+- Windows app: Home and Tools pages, a searchable tool guide with Read, Edit, <!-- swsd-setup -->
   and Delete badges, profile locks, and Match Windows / Light / Dark appearance.
   JSON Web Token help shows how to generate a token in SWSD.
-- The profile picker shows Triage, Agent, Knowledge, Operations, and your saved
+- The profile picker shows Triage, Agent, Knowledge, Operations, and your saved <!-- swsd-setup -->
   custom profiles.
-- After a successful connection test, the JSON Web Token row shows a masked
+- After a successful connection test, the JSON Web Token row shows a masked <!-- swsd-setup -->
   token and "Verified just now".
-- Update installs the newest published SWSD tools, checks them before switching
+- Update installs the newest published SWSD tools, checks them before switching <!-- swsd-setup -->
   over, and keeps your previous tools if something goes wrong.
 - Release tags publish container images with matching version tags.
 
@@ -407,7 +466,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Custom prompts and widgets only appear when all of their tools are available.
 - Windows Update action, clearer Read/Edit/Delete labels, and consistent
   Operations naming.
-- Windows display scaling, including moving between monitors, keeps the layout
+- Windows display scaling, including moving between monitors, keeps the layout <!-- swsd-setup -->
   readable.
 - Documentation lists all ten widgets and clarifies the incident-list title
   total.
