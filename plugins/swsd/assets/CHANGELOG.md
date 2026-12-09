@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Release testing: this release was checked against a live SolarWinds
+  Service Desk tenant. A read suite covered the list, search, queue, SLA,
+  stats and lookup tools, and a real write pass exercised the create, update,
+  link and delete tools on clearly labeled test records. Each change was read
+  back, and every test record was deleted afterwards. Creating users, updating
+  printers, and group assignment or membership changes were not run live.
 - Attachments: use `swsd_delete_attachment` in the Operations profile to
   preview a file and its parent record. The tool checks that the file still
   belongs to that parent when you confirm the attachment.
