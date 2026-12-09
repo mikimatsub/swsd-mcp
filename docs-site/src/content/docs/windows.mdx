@@ -22,6 +22,10 @@ description: Install swsd-mcp on Windows, choose a profile, and manage the conne
 
 Settings, custom profiles, and the installed tools live under `%LOCALAPPDATA%\swsd-mcp`. The token stays in Windows Credential Manager. See [Security](/security/#zero-credentials-at-rest).
 
+The **SWSD Setup** shortcut restores an open setup window. After you install or repair from the updated plugin, the shortcut can reopen the plugin's copy of setup even if the local app folder is missing.
+
+If an older Start shortcut flashes a PowerShell window and closes, open setup from the updated SWSD plugin and choose **Install tools** or **Repair** once. The new launcher shows a recovery dialog and logs startup failures in `%LOCALAPPDATA%\swsd-mcp\logs\swsd-settings.log`. If the dialog reports an execution policy block, ask IT to review the script-signing policy and whether Windows marked the files as downloaded from the Internet.
+
 ## Connection and status
 
 **Home** shows whether you are ready to work:
@@ -35,11 +39,11 @@ Settings, custom profiles, and the installed tools live under `%LOCALAPPDATA%\sw
 | Profile | Active profile and its tool count |
 | Updates | **Up to date**, or that a newer published release is available |
 
-Changing the region clears the verified state until you select **Test** again. **Repair** reinstalls the tools. **Remove saved JSON Web Token** deletes the credential on this PC. Quit the AI app afterwards so a running server stops using its in-memory copy. The token remains valid in SWSD until it is revoked there.
+Changing the region clears the verified state until you select **Test** again. Setup stays responsive during the check and distinguishes a rejected JSON Web Token from a permissions or connection failure. **Repair** reinstalls the bundled tools as needed and keeps a working newer runtime. **Remove saved JSON Web Token** deletes the credential on this PC. Quit the AI app afterwards so a running server stops using its in-memory copy. The token remains valid in SWSD until it is revoked there.
 
 ## Tool guide
 
-**Tools** is a searchable catalog for the active runtime and the profile you select. **Ctrl+F** focuses search, which matches the friendly name, the tool id, and the description. If nothing matches, try another name, id, or area.
+**Tools** is a searchable catalog for the active runtime and the profile you select. **Ctrl+F** focuses search, which matches the friendly name, the tool ID, the area, and the description. If setup cannot read the installed catalog, it displays the bundled guide and asks you to repair the tools before saving changes to custom tool selections.
 
 Area chips limit the list to tools that profile includes, such as Incidents or Knowledge. Each tool is marked **Read**, **Edit**, or **Delete**. Read looks up a record, Edit creates or changes one, and Delete always previews the record first. A delete tool is available in Operations, or in a custom profile that includes it, and asks you to confirm the record before removing it.
 
@@ -63,7 +67,7 @@ Open **Custom profiles** on Tools:
 
 **Rename** saves the profile under the new name. **Delete** removes it. Deleting the active custom profile returns the selection to **Agent**. **New** clears the form.
 
-**Export JSON** saves the profile as a file you can share. **Import JSON** loads a file into the builder. Select **Save profile** to start using an import. The file is the same version-1 profile documented in [Custom profiles](/configuration/#custom-profiles): `name`, `version`, `tools`, and an optional `description`. Extra fields are rejected. Unknown tool names are skipped and listed. Names that match Triage, Agent, Knowledge, Operations, or Full are reserved.
+**Export JSON** writes the current name, description, and checked tools to a file you can share, including unsaved edits. **Import JSON** loads a draft into the builder. Choose a unique name and select **Save profile** to use it. The version-1 file contains `name`, `version`, `tools`, and an optional `description`. Extra fields are rejected. Setup skips tools it cannot find and shows a notice. Names that match Triage, Agent, Knowledge, Operations, or Full are reserved. See [Custom profiles](/configuration/#custom-profiles).
 
 ![Custom profile builder with save, export, and import.](/windows/profile-builder.png)
 
@@ -75,15 +79,15 @@ Open **Custom profiles** on Tools:
 
 | Profile | Tools | Use |
 |---|---:|---|
-| Triage | 22 | Incident review, catalog context, task and problem visibility, and comments |
-| Agent | 52 | Everyday ticket handling, tasks, problems, time entries, attachments, and knowledge search |
+| Triage | 23 | Incident review, catalog context, task and problem visibility, and comments |
+| Agent | 54 | Everyday ticket handling, tasks, problems, time entries, attachments, and knowledge search |
 | Knowledge | 17 | Knowledge search, article creation and updates, and incident context |
-| Operations | 146 | Every tool. SWSD account permissions still apply |
+| Operations | 148 | Every tool. SWSD account permissions still apply |
 | Custom | Your list | The tools checked in the builder |
 
 Older settings saved as Full open as Operations. Other MCP clients still select an exported file with `SWSD_PROFILE=custom` and `SWSD_PROFILE_FILE`.
 
-These counts describe the bundled 3.5.1 runtime. The source tool reference lists 148 tools, including two scheduled for the next server release.
+These counts describe the bundled 3.6.0 runtime.
 
 ## Appearance
 
@@ -106,3 +110,7 @@ Dracula, Catppuccin Mocha, Catppuccin Macchiato, Catppuccin Frappe, Catppuccin L
 ## Help and issue links
 
 **Report a bug** and **Request a feature** open GitHub with the app version, server version, Windows version, and profile filled in.
+
+## Uninstall SWSD Setup
+
+Close apps using SWSD, then choose **Diagnostics > Uninstall SWSD Setup**. You can also run `Manage-Swsd.ps1 -Uninstall` from the plugin in Windows PowerShell. Uninstall removes the installed tools, companion files, launcher, and SWSD shortcuts. Setup asks separately before deleting your settings and saved custom profiles or removing the saved JSON Web Token. Both choices default to No.

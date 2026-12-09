@@ -21,12 +21,13 @@ namespace SwsdDesktop {
     $runtime=Join-Path $temporary ('runtime/'+$recipe.dependencies.'swsd-mcp'+'/node_modules/swsd-mcp')
     New-Item -ItemType Directory -Path (Join-Path $runtime 'dist') -Force | Out-Null
     @{version=$recipe.dependencies.'swsd-mcp'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runtime 'package.json')
+    # Save against the bundled catalog before creating the synthetic CLI fixture.
+    $profilePath=(Save-SwsdCustomProfile ([pscustomobject]@{name='Launcher test';version=1;tools=@('swsd_get_incident')})).path
     @'
 const custom = process.env.SWSD_PROFILE === 'custom'
   ? JSON.parse(require('node:fs').readFileSync(process.env.SWSD_PROFILE_FILE, 'utf8')) : null;
 console.log(JSON.stringify({profile:process.env.SWSD_PROFILE, file:process.env.SWSD_PROFILE_FILE || null, tools:process.env.SWSD_TOOLS || null, name:custom?.name}));
 '@ | Set-Content -LiteralPath (Join-Path $runtime 'dist/cli.js') -Encoding ASCII
-    $profilePath=(Save-SwsdCustomProfile ([pscustomobject]@{name='Launcher test';version=1;tools=@('swsd_get_incident')})).path
     foreach ($profile in @('custom','triage','agent','knowledge','operations','full')) {
         $settings=@{baseUrl='https://api.samanage.com'; profile=$profile}
         if ($profile -eq 'custom') {$settings.profileFile=$profilePath}
@@ -40,6 +41,25 @@ console.log(JSON.stringify({profile:process.env.SWSD_PROFILE, file:process.env.S
         if ($profile -eq 'custom' -and $actual.name -ne 'Launcher test') {throw 'Node could not parse the saved profile.'}
         if (($output -join '') -match 'synthetic-launcher-credential') {throw 'Launcher leaked its credential.'}
     }
+    function Assert-SwsdStdioFailure([string]$Expected) {
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = Get-SwsdPowerShellPath
+        $start.Arguments = '-NoProfile -NonInteractive -File "' + (Join-Path $temporary 'Start-Swsd.ps1') + '"'
+        $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $stdout = $process.StandardOutput.ReadToEndAsync(); $stderr = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'STDIO startup failure did not exit.' }
+            if ($process.ExitCode -eq 0 -or $stdout.Result -or $stderr.Result -notmatch $Expected -or $stderr.Result -match 'synthetic-launcher-credential') {
+                throw 'STDIO failure did not leave stdout empty and provide actionable stderr.'
+            }
+        } finally { $process.Dispose() }
+    }
+    [IO.File]::Delete((Join-Path $runtime 'dist/cli.js'))
+    Assert-SwsdStdioFailure 'tools are not installed'
+    Add-Content -LiteralPath (Join-Path $temporary 'Common.ps1') -Encoding UTF8 -Value "function Get-SwsdNode { throw 'Node.js is unsupported. Ask IT to install supported Node.js LTS.' }"
+    Assert-SwsdStdioFailure 'Node.js is unsupported'
     Write-Output 'PASS: actual launcher sets custom profile/file and clears stale overrides for all built-in profiles; temporary home and fake credential reader only.'
 } finally {
     $env:SWSD_PROFILE_FILE=$originalProfileFile; $env:SWSD_TOOLS=$originalTools

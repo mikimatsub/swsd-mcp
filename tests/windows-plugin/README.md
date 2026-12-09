@@ -21,6 +21,7 @@ $env:PSModulePath = $null
 npm ci --ignore-scripts --strict-peer-deps --prefix plugins/swsd/runtime
 npm audit --audit-level=low --prefix plugins/swsd/runtime
 powershell.exe -NoProfile -NonInteractive -File tests/windows-plugin/check-install.ps1
+powershell.exe -NoProfile -STA -File tests/windows-plugin/check-start-menu.ps1
 powershell.exe -NoProfile -NonInteractive -File tests/windows-plugin/check-profiles.ps1
 powershell.exe -NoProfile -NonInteractive -File tests/windows-plugin/check-ui-handlers.ps1
 powershell.exe -NoProfile -NonInteractive -STA -File tests/windows-plugin/check-dpi.ps1
@@ -32,8 +33,9 @@ node tests/windows-plugin/check-stdio.mjs plugins/swsd/runtime/node_modules/swsd
 The WPF UI self-test never shows a window and saves only temporary settings.
 `check-ui-handlers.ps1` also runs `check-ps1-encoding.ps1`, which requires UTF-8
 BOMs on every shipped PowerShell script and rejects literal mojibake and implicit
-`Get-Content` encodings. The install check verifies copied BOMs and launches the
-installed UI using the exact saved Start menu arguments plus `-ValidateUi`.
+`Get-Content` encodings. The install check verifies copied BOMs, the compiled
+launcher and saved shortcut properties, and runs `-ValidateUi` on the installed
+client. It also checks legacy migration and separate uninstall consent.
 All UI Validate modes replace Credential Manager with a guarded in-memory fixture.
 Handler validation exercises real WPF events and the DispatcherTimer worker loop;
 clipboard, network, Node installation, and runtime installation use test doubles.
@@ -44,6 +46,14 @@ Its credential methods throw, and it never touches the real Start menu or deskto
 installation. It also checks installed catalog/image hashes and loads the installed
 WPF client in ValidateUi mode. The private runtime recipe retains the reviewed
 server version (enforced by `tests/unit/pluginRuntimeVersion.test.ts`).
+
+The Start shortcut check needs a Windows desktop in its session. It shell-opens
+the saved fixture shortcut as-is and uses UI Automation to find the real WPF
+window and dismiss the native error dialogs. It verifies that relaunch restores
+the same window and that setup recovers after the entire fixture home goes away.
+The check changes script admission only for a fixture child process and replaces
+Credential Manager with an in-memory fixture. It removes only its own files and
+processes.
 The STDIO check uses an in-process credential reader fixture whose write/delete
 methods throw. It launches the real PowerShell launcher for each profile, checks
 the server version and exact tool list, and verifies the fixture token stays out of protocol output.
@@ -79,7 +89,7 @@ powershell.exe -NoProfile -NonInteractive -STA -File scripts/Capture-A3Shots.ps1
 This writes `review-shots/app-{ready,firstrun,jwt-help,error,tools,tool-detail}-{light,dark}.png`
 and matching JSON probes. PNGs render the actual WPF visual tree at 96 DPI with
 an opaque fallback canvas; they do not capture the wallpaper-dependent DWM effect.
-`SWSD_THEME=light|dark` overrides the saved Appearance without changing it.
+`SWSD_THEME=light|dark` is available only in the UI validation and capture modes.
 Regenerate friendly catalog metadata with `node scripts/build-a3-catalog.mjs dist`
 after compiling the server. CI diffs the catalog against both the pinned runtime
 and the current source build, including all annotations and profile memberships.

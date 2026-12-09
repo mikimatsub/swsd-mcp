@@ -17,7 +17,7 @@ Never ask the user to paste a token into chat, a tool argument, a command line, 
 2. Check readiness with Windows PowerShell: `powershell.exe -NoProfile -File "<absolute script path>" -CheckOnly`. The output contains booleans and a version, never credentials.
 3. If Node.js is unsupported or absent, explain that this release needs Node.js 24.15+ within version 24 or Node.js 26+. Node 25 is not supported. Setup can install the current supported Node.js LTS through winget when permitted by the organization; otherwise use its approved software deployment process or ask IT. Do not change machine security policy, bypass AppLocker/WDAC, or install an arbitrary latest Node version.
 4. Launch the private setup window with `Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile -STA -WindowStyle Hidden -File "<absolute script path>"'`. The window is intentionally interactive; do not fill or inspect the token field. Do not add execution-policy bypasses.
-5. On first use choose **Install tools**. For an existing installation, **Repair** installs the bundled runtime and refreshes this version of the companion app and launcher. Select the correct region, privately paste a personal JSON Web Token if none is saved, then choose **Test**. With a saved token, **Test** reuses it; never ask for a replacement simply because the plugin was updated. Do not generate a token on the user's behalf.
+5. On first use choose **Install tools**. For an existing installation, **Repair** refreshes the companion and Start launcher and keeps a working runtime newer than the plugin's pin. Select the correct region, privately paste a personal JSON Web Token if none is saved, then choose **Test**. With a saved token, **Test** reuses it; never ask for a replacement simply because the plugin was updated. Do not generate a token on the user's behalf.
 6. **Remove saved JSON Web Token** removes this computer's credential. It does not revoke the token in SWSD or stop a server already running with it. Fully quit the desktop app after removal or replacement to end old sessions.
 7. Once setup is finished, run `-CheckOnly` again. All three booleans should be true. This only verifies prerequisites. A successful private window connection test, followed by `swsd_health_check` in a new chat, verifies live access.
 8. Start a new chat to load the tools. If they remain unavailable, fully quit and reopen the desktop app. Call `swsd_health_check` when available; do not claim success without it. For personal incident queries, use `swsd_get_me` or `swsd_list_my_incidents`.
@@ -32,7 +32,7 @@ Tell the user to fully quit and reopen the desktop app, then start a new chat. P
 
 ## Troubleshooting
 
-- Missing launcher or runtime after a plugin update: open this skill's bundled companion app and choose **Install tools** or **Repair**. A global npm install does not install the plugin's per-user launcher or companion app.
+- If **SWSD Setup** flashes a PowerShell window and closes, open this skill's bundled companion app and choose **Install tools** or **Repair** to replace the old Start link. The updated Start launcher can fall back to the plugin package when the local app folder is missing. If startup fails, it displays a recovery message and writes a redacted log under `%LOCALAPPDATA%\swsd-mcp\logs`.
 - Node requirement: Node.js 24.15+ within major 24 or Node.js 26+, with npm, must be installed on the host. Node 25 is not supported.
 - 401: invalid or revoked personal token; replace it in the private window.
 - 403: account permissions or wrong service access; contact the SWSD administrator.
@@ -47,5 +47,6 @@ Tell the user to fully quit and reopen the desktop app, then start a new chat. P
 - **Home > Updates > Check now** checks the published server version; **Update** installs it after validating the candidate and retains the previous tools if validation fails. This updates the server runtime, not the plugin package or companion scripts. A new companion release requires the marketplace/plugin update followed by **Repair** from the new package.
 - **Appearance** selects Match Windows, Light, Dark, or a named theme.
 - **Diagnostics > Copy report** produces a redacted support report. Do not send it elsewhere unless requested.
+- **Diagnostics > Uninstall SWSD Setup** or `Manage-Swsd.ps1 -Uninstall` removes the local app and tools. Let the user make each confirmation privately. Saved settings and custom profiles are kept by default. Removing the saved JSON Web Token requires a separate confirmation that defaults to No.
 - **What's new** shows bundled release notes offline. **Report a bug** and **Request a feature** open issue forms; opening the form does not authorize submission.
 - After setup, reopen **SWSD Setup** from the Windows Start menu. See `../../README.md` for the user guide.

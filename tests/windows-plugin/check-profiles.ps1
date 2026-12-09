@@ -1,5 +1,14 @@
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '../../plugins/swsd')
+Add-Type -TypeDefinition @'
+namespace SwsdDesktop {
+    public static class Credentials {
+        public static string Read(string target) { throw new System.InvalidOperationException("Credential reads are forbidden."); }
+        public static void Save(string target, string value) { throw new System.InvalidOperationException("Credential writes are forbidden."); }
+        public static void Remove(string target) { throw new System.InvalidOperationException("Credential deletes are forbidden."); }
+    }
+}
+'@
 . (Join-Path $root 'scripts/Common.ps1')
 $script:SwsdHome = Join-Path ([IO.Path]::GetTempPath()) ('swsd-profile-test-' + [guid]::NewGuid().ToString('N'))
 $target = 'swsd-mcp/test/' + [guid]::NewGuid().ToString('N')
@@ -16,13 +25,11 @@ try {
     if ((Resolve-SwsdProfileId 'full') -ne 'operations') { throw 'Full must resolve to Operations.' }
     if ((Get-SwsdProfileDisplayName 'full') -ne 'Operations') { throw 'Full must display as Operations.' }
     if ((Get-SwsdProfileRow 'full').id -ne 'operations') { throw 'Full alias must load the Operations row.' }
-    $credentialBefore = [SwsdDesktop.Credentials]::Read($target)
     foreach ($profile in @('triage','agent','knowledge','operations','full')) {
         Save-SwsdProfile -Profile $profile
         $saved = Get-SwsdSettings
         if ($saved.profile -ne $profile) { throw 'Profile was not persisted.' }
         if ($saved.baseUrl -ne 'https://apieu.samanage.com') { throw 'Profile change altered the region.' }
-        if ([SwsdDesktop.Credentials]::Read($target) -ne $credentialBefore) { throw 'Profile change altered the credential.' }
     }
     $rejected = $false
     try { Save-SwsdProfile -Profile 'invalid' } catch { $rejected = $true }
@@ -45,8 +52,13 @@ try {
         $bytes=[IO.File]::ReadAllBytes($path)
         if ($bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191) {throw 'Saved and exported profiles must omit the UTF-8 BOM for Node JSON.parse.'}
     }
-    $imported=Import-SwsdCustomProfile $export
-    if (($imported.profile | ConvertTo-Json -Compress) -cne ($loaded | ConvertTo-Json -Compress)) {throw 'Export/import changed schema data.'}
+    $rejected=$false
+    try { Import-SwsdCustomProfile $export | Out-Null } catch {
+        if ($_.Exception.Message -notlike '*name already exists*') { throw }
+        $rejected=$true
+    }
+    if (-not $rejected) { throw 'A duplicate name silently overwrote a profile.' }
+    if (((Read-SwsdProfileFile $export) | ConvertTo-Json -Compress) -cne ($loaded | ConvertTo-Json -Compress)) {throw 'Export changed schema data.'}
     if (@($loaded.PSObject.Properties.Name | Where-Object {$_ -notin @($schema.properties.PSObject.Properties.Name)}).Count) {throw 'Saved profile has extra fields.'}
     Save-SwsdSettings -BaseUrl 'https://apieu.samanage.com' -Profile custom -ProfileFile $saved.path
     if ((Get-SwsdSettings).profile -ne 'custom' -or (Get-SwsdSettings).profileFile -ne $saved.path) {throw 'Custom selection did not save an absolute profile path.'}
@@ -57,9 +69,10 @@ try {
     $renamed=Save-SwsdCustomProfile $fixture -PreviousPath $saved.path
     if ((Test-Path -LiteralPath $saved.path) -or (Get-SwsdSettings).profileFile -ne $renamed.path) {throw 'Rename left an old file or stale active setting.'}
     $fixture.tools=@('swsd_get_incident','unknown_tool')
-    $unknown=Save-SwsdCustomProfile $fixture
+    $unknown=Save-SwsdCustomProfile $fixture -PreviousPath $renamed.path
     if ($unknown.skipped -cnotcontains 'unknown_tool' -or $unknown.notice -notlike '*unknown_tool*' -or $unknown.profile.tools.Count -ne 1) {throw 'Unknown tools were not skipped with a notice.'}
-    $fixture | ConvertTo-Json | Set-Content -LiteralPath $export -Encoding UTF8
+    $importFixture=[pscustomobject]@{name='Imported follow-up';version=1;tools=$fixture.tools}
+    $importFixture | ConvertTo-Json | Set-Content -LiteralPath $export -Encoding UTF8
     if ((Import-SwsdCustomProfile $export).notice -notlike '*unknown_tool*') {throw 'Import omitted the unknown-tool notice.'}
     $invalid=@(
         '{"name":"Valid","version":1,"tools":[],"extra":true}',
@@ -87,6 +100,20 @@ try {
     }
     $boundary=Save-SwsdCustomProfile ([pscustomobject]@{name=('a'*80); version=1; tools=@('swsd_get_incident')*512;description=('b'*2048)})
     if ($boundary.profile.tools.Count -ne 512) {throw 'Schema boundary was rejected.'}
+    $entry = Get-SwsdEntryPoint
+    $config = Join-Path (Split-Path $entry) 'config'
+    [void][IO.Directory]::CreateDirectory($config)
+    [IO.File]::WriteAllText($entry, '// Isolated runtime fixture')
+    [IO.File]::WriteAllText((Join-Path $config 'profiles.js'), 'export const PROFILE_TOOLS = {};')
+    $bundled = @(Get-SwsdRuntimeCatalog)
+    if (-not $script:SwsdCatalogEstimated -or $bundled.Count -lt 100) { throw 'Empty installed metadata erased the bundled guide.' }
+    $rejected=$false
+    $previousHash=(Get-FileHash -LiteralPath $renamed.path).Hash
+    try { Save-SwsdCustomProfile $fixture -PreviousPath $renamed.path | Out-Null } catch {
+        if ($_.Exception.Message -notlike '*Repair SWSD tools before changing tool membership*') { throw }
+        $rejected=$true
+    }
+    if (-not $rejected -or (Get-FileHash -LiteralPath $renamed.path).Hash -ne $previousHash) { throw 'Estimated membership caused a profile rewrite.' }
     Remove-SwsdCustomProfile $renamed.path
     if ((Get-SwsdSettings).profile -ne 'agent') {throw 'Delete did not select a working built-in profile.'}
     Save-SwsdSettings -BaseUrl 'https://api.samanage.com' -Profile agent

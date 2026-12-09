@@ -5,7 +5,11 @@ namespace SwsdDesktop {
   public static class Credentials {
     public static string Read(string target) { throw new System.InvalidOperationException("Credential reads are forbidden in this test."); }
     public static void Save(string target, string secret) { throw new System.InvalidOperationException("Credential writes are forbidden in this test."); }
-    public static void Remove(string target) { throw new System.InvalidOperationException("Credential deletes are forbidden in this test."); }
+    public static int Removes;
+    public static void Remove(string target) {
+      if (target != "swsd-mcp/test-uninstall") throw new System.InvalidOperationException("Unexpected credential target.");
+      Removes++;
+    }
   }
 }
 '@
@@ -15,6 +19,7 @@ $originalLocalAppData = $env:LOCALAPPDATA
 $originalModulePath = $env:PSModulePath
 $env:LOCALAPPDATA = Join-Path $temporary 'local-app-data'
 $shortcuts = Join-Path $temporary 'shortcuts'
+$launcherDirectory = Join-Path $temporary 'programs\SWSD Setup'
 try {
     . (Join-Path $root 'scripts/Common.ps1')
     # GetFolderPath('LocalApplicationData') does not follow the process env override.
@@ -31,13 +36,22 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'runtime/package-lock.json') -Destination (Join-Path $stale 'runtime')
     '{"dependencies":{"swsd-mcp":"0.0.0-test-only"}}' | Set-Content -LiteralPath (Join-Path $stale 'runtime/package.json')
     $rejected = $false
-    try { Install-SwsdTools -SourceRoot $stale -ShortcutDirectory $shortcuts } catch {
+    try { Install-SwsdTools -SourceRoot $stale -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory } catch {
         if ($_.Exception.Message -notlike 'The SWSD runtime recipe does not match*') { throw }
         $rejected = $true
     }
     if (-not $rejected -or (Test-Path -LiteralPath $script:SwsdHome)) { throw 'A stale recipe was not rejected before installation.' }
 
-    Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcutPath = Join-Path $shortcuts 'SWSD Setup.lnk'
+    $legacyPath = Join-Path $shortcuts 'SolarWinds Service Desk Setup.lnk'
+    foreach ($previousPath in @($shortcutPath, $legacyPath)) {
+        $legacy = $shell.CreateShortcut($previousPath)
+        $legacy.TargetPath = Get-SwsdPowerShellPath
+        $legacy.Arguments = '-NoProfile -STA -WindowStyle Hidden -File "' + (Join-Path $script:SwsdHome 'client\2.3.3\Manage-Swsd.ps1') + '"'
+        $legacy.Save()
+    }
+    Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
     $client = Join-Path $script:SwsdHome "client/$script:SwsdClientVersion"
     $package = Get-Content -LiteralPath (Join-Path $script:SwsdHome "runtime/$script:SwsdPackageVersion/node_modules/swsd-mcp/package.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($package.version -ne $script:SwsdPackageVersion -or -not (Test-Path -LiteralPath (Get-SwsdEntryPoint))) { throw 'Pinned server was not installed.' }
@@ -52,28 +66,29 @@ try {
     foreach ($name in @('tool-catalog.json','CHANGELOG.md','jwt-help/jwt-help-profile-crop.png','jwt-help/jwt-help-actions-crop.png')) {
         if ((Get-FileHash -LiteralPath (Join-Path $root "assets/$name")).Hash -ne (Get-FileHash -LiteralPath (Join-Path $client "assets/$name")).Hash) { throw "Installed WPF asset $name differs from source." }
     }
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut((Join-Path $shortcuts 'SWSD Setup.lnk'))
-    if ($shortcut.TargetPath -ne (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe')) { throw 'Shortcut targets the wrong executable.' }
-    if ($shortcut.Arguments -ne ('-NoProfile -STA -WindowStyle Hidden -File "' + (Join-Path $client 'Manage-Swsd.ps1') + '"')) { throw 'Shortcut targets the wrong setup script.' }
-    if ($shortcut.Arguments -match 'ExecutionPolicy') { throw 'Shortcut must not override script execution policy.' }
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $exe = Join-Path $launcherDirectory 'SwsdSetup.exe'
+    if ($shortcut.TargetPath -ne $exe -or $shortcut.WorkingDirectory -ne $launcherDirectory -or $shortcut.Arguments) { throw 'Shortcut target, working directory, or arguments differ from the stable launcher.' }
+    if (-not [IO.File]::Exists($exe) -or (Test-Path -LiteralPath $legacyPath)) { throw 'The launcher did not compile or legacy shortcut migration failed.' }
+    if ([IO.File]::ReadAllText((Join-Path $script:SwsdHome 'client\active.txt')).Trim() -ne $script:SwsdClientVersion) { throw 'Active client pointer was not published.' }
 
-    # Reinstall from the same retained recipe used by Start menu repair.
-    $repair = Join-Path $temporary 'repair-source'
-    New-Item -ItemType Directory -Path (Join-Path $repair 'scripts') -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $repair 'runtime') -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $client 'Common.ps1'), (Join-Path $client 'Manage-Swsd.ps1'), (Join-Path $client 'Start-Swsd.ps1') -Destination (Join-Path $repair 'scripts')
-    Copy-Item -LiteralPath (Join-Path $client 'runtime/package.json'), (Join-Path $client 'runtime/package-lock.json') -Destination (Join-Path $repair 'runtime')
-    Copy-Item -LiteralPath (Join-Path $client 'assets') -Destination $repair -Recurse
+    # Repair from the installed generation and preserve unrelated same-name links.
+    $legacy = $shell.CreateShortcut($legacyPath)
+    $legacy.TargetPath = Get-SwsdPowerShellPath
+    $legacy.Arguments = '-NoProfile -STA -WindowStyle Hidden -File "' + (Join-Path $temporary 'unrelated.ps1') + '"'
+    $legacy.Save()
+    $unrelatedHash = (Get-FileHash -LiteralPath $legacyPath).Hash
     Save-SwsdSettings -BaseUrl 'https://apieu.samanage.com' -Profile 'knowledge'
-    $settingsHash = (Get-FileHash -LiteralPath (Join-Path $script:SwsdHome 'settings.json')).Hash
-    Install-SwsdTools -SourceRoot $repair -ShortcutDirectory $shortcuts
-    if ((Get-FileHash -LiteralPath (Join-Path $script:SwsdHome 'settings.json')).Hash -ne $settingsHash) { throw 'Repair changed saved settings.' }
+    $settingsPath = Join-Path $script:SwsdHome 'settings.json'
+    $settingsHash = (Get-FileHash -LiteralPath $settingsPath).Hash
+    Install-SwsdTools -SourceRoot $client -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
+    if ((Get-FileHash -LiteralPath $settingsPath).Hash -ne $settingsHash) { throw 'Repair changed saved settings.' }
+    if ((Get-FileHash -LiteralPath $legacyPath).Hash -ne $unrelatedHash) { throw 'Repair modified an unrelated same-name link.' }
     $env:PSModulePath=$null
-    # Preserve the exact saved shortcut arguments; append only the isolated test switch.
+    # Exercise installed client validation separately from the shell-open test.
     $start = New-Object Diagnostics.ProcessStartInfo
-    $start.FileName = $shortcut.TargetPath
-    $start.Arguments = $shortcut.Arguments + ' -ValidateUi'
+    $start.FileName = Get-SwsdPowerShellPath
+    $start.Arguments = '-NoProfile -STA -File "' + (Join-Path $client 'Manage-Swsd.ps1') + '" -ValidateUi'
     $start.UseShellExecute = $false; $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
     $process = New-Object Diagnostics.Process
@@ -89,7 +104,24 @@ try {
         if ($process.ExitCode -ne 0 -or $uiOutput -notmatch '(?m)^PASS:') { throw "Installed WPF validation failed: $uiErrors" }
         Write-Output $uiOutput.Trim()
     } finally { $process.Dispose() }
-    Write-Output "PASS: isolated install and repair preserve settings, install server $script:SwsdPackageVersion and client $script:SwsdClientVersion, retain exact repair files and create the expected shortcut without credential access or policy overrides."
+    $script:SwsdCredentialTarget='swsd-mcp/test-uninstall'
+    $savedProfile = Save-SwsdCustomProfile ([pscustomobject]@{name='Keep on uninstall';version=1;tools=@('swsd_get_incident')})
+    $uninstall = @{
+        ShortcutDirectory=$shortcuts; LauncherDirectory=$launcherDirectory
+        ConfirmSettings={ 'No' }; ConfirmCredential={ 'No' }
+    }
+    if (Uninstall-SwsdSetup @uninstall -ConfirmUninstall { 'No' }) { throw 'Cancelled uninstall reported success.' }
+    if (-not (Test-Path -LiteralPath $exe)) { throw 'Cancelled uninstall modified the installation.' }
+    if (-not (Uninstall-SwsdSetup @uninstall -ConfirmUninstall { 'Yes' })) { throw 'Uninstall did not finish.' }
+    foreach ($removed in @($exe,$shortcutPath,(Join-Path $script:SwsdHome 'client'),(Join-Path $script:SwsdHome 'runtime'))) {
+        if (Test-Path -LiteralPath $removed) { throw 'Uninstall left installed SWSD files or shortcuts.' }
+    }
+    if ([SwsdDesktop.Credentials]::Removes -ne 0 -or -not (Test-Path -LiteralPath $settingsPath) -or -not (Test-Path -LiteralPath $savedProfile.path) -or
+        (Get-FileHash -LiteralPath $legacyPath).Hash -ne $unrelatedHash) { throw 'Uninstall did not preserve settings, profiles, credentials, or unrelated shortcuts by default.' }
+    $uninstall.ConfirmSettings={ 'Yes' }; $uninstall.ConfirmCredential={ 'Yes' }
+    if (-not (Uninstall-SwsdSetup @uninstall -ConfirmUninstall { 'Yes' }) -or [SwsdDesktop.Credentials]::Removes -ne 1 -or
+        (Test-Path -LiteralPath $settingsPath) -or (Test-Path -LiteralPath $savedProfile.path)) { throw 'Explicit settings and credential cleanup failed.' }
+    Write-Output "PASS: isolated install, repair, migration and uninstall consent for server $script:SwsdPackageVersion and client $script:SwsdClientVersion."
 } finally {
     $env:LOCALAPPDATA = $originalLocalAppData
     $env:PSModulePath = $originalModulePath

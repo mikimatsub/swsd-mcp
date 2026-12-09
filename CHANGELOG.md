@@ -7,10 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Install a Windows launcher for **SWSD Setup** in the per-user Programs
+  folder. It opens without a PowerShell console and restores the existing
+  window when you select the Start shortcut again.
+- Add **Diagnostics > Uninstall SWSD Setup** and a matching PowerShell
+  switch. Uninstall removes the local app, tools, and owned shortcuts.
+  Settings and custom profiles stay unless you choose to remove them.
+  Removing the saved JSON Web Token requires its own confirmation,
+  which defaults to No.
+
 ### Changed
 
-- Refresh the Windows plugin and companion source candidate to 3.4.5 with the
-  published 3.6.0 runtime, matching launcher path and bundled release notes.
+- Refresh the Windows plugin and companion to 3.4.6 with the published
+  3.6.0 runtime. Install and repair validate the client before activating
+  it. Repair also keeps a working server newer than the bundled version.
+- If Windows cannot compile the launcher, setup records the failure and
+  saves a Windows PowerShell shortcut so setup can still be opened.
+
+### Removed
+
+- Install and repair remove obsolete SWSD Start shortcuts after verifying
+  the replacement. Shortcuts with the same names that belong to other
+  apps are kept.
+
+### Fixed
+
+- Opening **SWSD Setup** from Start could flash a PowerShell window and
+  close because its shortcut pointed to a version-specific script that
+  had been removed. The launcher can use the active client, the newest
+  complete client, or the installed plugin's copy of setup to recover.
+- Missing files, PowerShell execution policy blocks, and other startup
+  failures now show a recovery dialog. Startup and setup diagnostics
+  share a redacted log under `%LOCALAPPDATA%\swsd-mcp\logs`.
+- **Test** checks the connection while the window stays responsive and
+  distinguishes a rejected JSON Web Token from a permissions, network,
+  or save failure.
+- Imported profiles open as drafts. Saving a new or imported profile
+  with an existing name prompts you to choose another name, and exports
+  include the edits currently shown in the profile builder.
+- Tool search matches area names. The guide shows bundled information
+  when the installed catalog cannot be read, and setup preserves saved
+  tool selections until it can confirm membership. **Ready to use**
+  also checks whether Node.js is supported.
+- **What's new** keeps its section headings and its title when the
+  appearance changes, and shows release notes relevant to the app.
+  An explicit appearance choice stays in effect, and the bug form fills
+  in the required server version when known.
 
 ## [3.6.0] - 2026-12-07
 

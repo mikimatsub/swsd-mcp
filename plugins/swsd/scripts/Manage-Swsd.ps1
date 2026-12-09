@@ -1,5 +1,19 @@
-﻿param([switch]$CheckOnly, [switch]$ValidateUi, [switch]$ValidateWindow, [switch]$ValidateHandlers, [switch]$ValidateDpiChanges, [ValidateRange(1,15)][int]$WindowTestSeconds = 2, [ValidateSet('ready','appearance','firstrun','jwt-help','error','tools','tool-detail','profile-builder','custom-selected','import-error','whats-new')][string]$PreviewState = 'ready', [string]$ScreenshotPath, [string]$PreviewTheme)
+﻿param([switch]$Uninstall, [switch]$CheckOnly, [switch]$ValidateUi, [switch]$ValidateWindow, [switch]$ValidateHandlers, [switch]$ValidateDpiChanges, [ValidateRange(1,15)][int]$WindowTestSeconds = 2, [ValidateSet('ready','appearance','firstrun','jwt-help','error','tools','tool-detail','profile-builder','custom-selected','import-error','whats-new')][string]$PreviewState = 'ready', [string]$ScreenshotPath, [string]$PreviewTheme)
 $ErrorActionPreference = 'Stop'
+$isolatedUi = $ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges
+$script:SwsdDialogsAvailable = -not ($isolatedUi -or $CheckOnly)
+$script:SwsdStartupLogHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'swsd-mcp'
+$script:SwsdStartupMutex = $null
+$script:SwsdStartupMutexOwned = $false
+$script:SwsdReadySent = $false
+function Close-SwsdStartupMutex {
+    if ($script:SwsdStartupMutex) {
+        if ($script:SwsdStartupMutexOwned) { $script:SwsdStartupMutex.ReleaseMutex() }
+        $script:SwsdStartupMutex.Dispose()
+        $script:SwsdStartupMutex = $null
+    }
+}
+try {
 if ($PreviewState -eq 'appearance' -and -not $ValidateWindow) {throw 'Appearance dropdown preview requires the isolated ValidateWindow mode.'}
 if ($PreviewTheme -and -not ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges)) {throw 'PreviewTheme requires an isolated UI validation mode.'}
 if ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges) {
@@ -31,9 +45,25 @@ if ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChange
     $script:SwsdHome = Join-Path ([IO.Path]::GetTempPath()) ('swsd-ui-test-' + [guid]::NewGuid().ToString('N'))
     $script:SwsdCredentialTarget = 'swsd-mcp/ui-test-' + [guid]::NewGuid().ToString('N')
 }
-$script:SwsdDiagnosticsLogPath = Join-Path $env:TEMP 'swsd-settings.log'
-if ($ValidateUi -or $ValidateWindow -or $ValidateHandlers -or $ValidateDpiChanges) {
-    $script:SwsdDiagnosticsLogPath = Join-Path $script:SwsdHome 'swsd-settings.log'
+$script:SwsdStartupLogHome = $script:SwsdHome
+$script:SwsdDiagnosticsLogPath = Get-SwsdDiagnosticsLogPath
+function Invoke-SwsdUninstallPrompt {
+    Add-Type -AssemblyName System.Windows.Forms
+    $title = 'Uninstall SWSD Setup'
+    Uninstall-SwsdSetup -ConfirmUninstall {
+        [Windows.Forms.MessageBox]::Show('Remove SWSD Setup and the installed tools from this computer? Close any apps using SWSD tools before continuing.', $title, 'YesNo', 'Question', 'Button2')
+    } -ConfirmSettings {
+        [Windows.Forms.MessageBox]::Show('Also remove your SWSD settings and saved custom profiles?', $title, 'YesNo', 'Question', 'Button2')
+    } -ConfirmCredential {
+        [Windows.Forms.MessageBox]::Show('Also remove the saved SWSD JSON Web Token from Windows Credential Manager? This does not revoke it in SWSD.', $title, 'YesNo', 'Question', 'Button2')
+    }
+}
+if ($Uninstall) {
+    if ($isolatedUi) { throw 'Uninstall cannot run during UI validation.' }
+    if (Invoke-SwsdUninstallPrompt) {
+        [void][Windows.Forms.MessageBox]::Show('SWSD Setup and its installed tools were removed.', 'Uninstall SWSD Setup')
+    }
+    exit 0
 }
 if ($CheckOnly) {
     $s = Get-SwsdStatus
@@ -97,11 +127,30 @@ namespace SwsdDesktop {
   public static class Windows {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetProp(IntPtr window, string name, IntPtr value);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr window, string name);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] private static extern bool FlashWindow(IntPtr window, bool invert);
+    private delegate bool WindowVisitor(IntPtr window, IntPtr parameter);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    public static bool ActivateSetup(string name) {
+      IntPtr existing = IntPtr.Zero;
+      EnumWindows(delegate(IntPtr window, IntPtr parameter) {
+        if (!IsWindowVisible(window) || GetProp(window, name) == IntPtr.Zero) return true;
+        existing = window;
+        return false;
+      }, IntPtr.Zero);
+      if (existing == IntPtr.Zero) return false;
+      if (IsIconic(existing)) ShowWindowAsync(existing, 9); // SW_RESTORE
+      if (!SetForegroundWindow(existing)) FlashWindow(existing, true);
+      return true;
+    }
     public static bool IsBehindForeground(IntPtr window) {
       IntPtr foreground = GetForegroundWindow();
       if (foreground == IntPtr.Zero || foreground == window) return false;
@@ -145,6 +194,23 @@ namespace SwsdDesktop {
   }
 }
 '@
+}
+
+$script:SwsdWindowProperty = $null
+if (-not $isolatedUi) {
+    # Direct launches from the plugin and the Start launcher share one window.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $homeHash = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($script:SwsdHome.ToUpperInvariant()))).Replace('-', '') }
+    finally { $hash.Dispose() }
+    $script:SwsdWindowProperty = "Swsd.Setup.$sid.$homeHash"
+    if (-not $env:SWSD_SETUP_READY) {
+        $script:SwsdStartupMutex = New-Object Threading.Mutex($false, ('Local\' + $script:SwsdWindowProperty))
+        try { $script:SwsdStartupMutexOwned = $script:SwsdStartupMutex.WaitOne(45000) }
+        catch [Threading.AbandonedMutexException] { $script:SwsdStartupMutexOwned = $true }
+        if (-not $script:SwsdStartupMutexOwned) { throw 'SWSD Setup is still opening.' }
+        if ([SwsdDesktop.Windows]::ActivateSetup($script:SwsdWindowProperty)) { exit 0 }
+    }
 }
 
 # Windows PowerShell targets an older Framework. Opt in before loading WPF or creating an HWND.
@@ -308,7 +374,7 @@ $regionXaml = New-SwsdRowXaml 'region' 'globe' 'Region' 'Where your SWSD data is
 $tokenXaml = New-SwsdRowXaml 'token' 'key' 'JSON Web Token' 'Select Test to verify' '<Grid Width="230"><PasswordBox Name="tokenBox" AutomationProperties.Name="JSON Web Token"/><TextBlock Name="tokenPlaceholder" Text="Paste token" Foreground="{DynamicResource Muted}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False"/><TextBlock Name="tokenVerified" Text="✓" Foreground="{DynamicResource SuccessForeground}" FontWeight="SemiBold" FontSize="16" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="Verified connection"/></Grid><Button Name="test" Content="Test" Width="64" Margin="8,0,0,0"/>'
 $profileXaml = New-SwsdRowXaml 'profile' 'prof' 'Profile' '' '<ComboBox Name="profile" Width="200" AutomationProperties.Name="Tool profile"/>'
 $updateXaml = New-SwsdRowXaml 'updates' 'upd' 'Updates' 'Check for a newer version of SWSD tools' '<Button Name="releaseNotes" Content="What&#x2019;s new" Style="{StaticResource LinkButton}" Margin="0,0,12,0"/><Button Name="checkUpdates" Content="Check now" Width="110"/>'
-$diagnosticsXaml = New-SwsdRowXaml 'diagnostics' 'diag' 'Diagnostics' 'Copy a redacted report for support. Tokens are never included.' '<Button Name="copyDiagnostics" Content="Copy report" Width="110" AutomationProperties.Name="Copy diagnostics"/>'
+$diagnosticsXaml = New-SwsdRowXaml 'diagnostics' 'diag' 'Diagnostics' 'Copy a redacted report for support. Tokens are never included.' '<Button Name="copyDiagnostics" Content="Copy report" Width="110" AutomationProperties.Name="Copy diagnostics"/><Button Name="uninstallSetup" Content="Uninstall SWSD Setup" Margin="8,0,0,0"/>'
 $repairXaml = New-SwsdRowXaml 'repair' 'wrench' 'Repair tools' 'Fix a damaged or incomplete installation.' '<Button Name="install" Content="Repair" Width="110"/>'
 $appearanceItems = foreach ($entry in $script:SwsdThemes.GetEnumerator()) {
     if ($entry.Key -eq 'dracula') {'<ComboBoxItem Tag="__separator" IsEnabled="False" Focusable="False" IsHitTestVisible="False"><ComboBoxItem.Template><ControlTemplate TargetType="ComboBoxItem"><Border Height="1" Background="{DynamicResource Divider}" Margin="8,6"/></ControlTemplate></ComboBoxItem.Template></ComboBoxItem>'}
@@ -463,11 +529,21 @@ function Set-SwsdAppearanceSelection([string]$Id) {
     $appearance.SelectedItem=@($appearance.Items | Where-Object {$_ -is [Windows.Controls.ComboBoxItem] -and $_.Tag -eq $Id})[0]
 }
 Set-SwsdAppearanceSelection $savedSettings.theme
-foreach ($pair in @(@($jwtProfileImage,'jwt-help-profile-crop.png'),@($jwtActionsImage,'jwt-help-actions-crop.png'))) {
-    $bitmap = New-Object Windows.Media.Imaging.BitmapImage
-    $bitmap.BeginInit(); $bitmap.CacheOption = 'OnLoad'
-    $bitmap.UriSource = New-Object Uri (Join-Path $script:SwsdAssetRoot ('jwt-help/' + $pair[1]))
-    $bitmap.EndInit(); $bitmap.Freeze(); $pair[0].Source = $bitmap
+$script:SwsdHelpImagesLoaded = $false
+function Initialize-SwsdHelpImages {
+    if ($script:SwsdHelpImagesLoaded) { return }
+    foreach ($pair in @(@($jwtProfileImage,'jwt-help-profile-crop.png'),@($jwtActionsImage,'jwt-help-actions-crop.png'))) {
+        try {
+            $bitmap = New-Object Windows.Media.Imaging.BitmapImage
+            $bitmap.BeginInit(); $bitmap.CacheOption = 'OnLoad'
+            $bitmap.UriSource = New-Object Uri (Join-Path $script:SwsdAssetRoot ('jwt-help/' + $pair[1]))
+            $bitmap.EndInit(); $bitmap.Freeze(); $pair[0].Source = $bitmap
+        } catch {
+            $pair[0].Visibility = 'Collapsed'
+            $null = Write-SwsdSetupLog 'help' 'illustration-unavailable'
+        }
+    }
+    $script:SwsdHelpImagesLoaded = $true
 }
 
 function Set-SwsdTheme {
@@ -481,7 +557,7 @@ function Set-SwsdTheme {
         if ($personalize -and $personalize.PSObject.Properties['AppsUseLightTheme']) { $dark = ([int]$personalize.AppsUseLightTheme -eq 0) }
     }
     # Keep existing light/dark capture overrides; named choices always show their own palette.
-    if ($script:SwsdUseMica) {
+    if ($script:SwsdUseMica -and $isolatedUi) {
         if ($env:SWSD_THEME -eq 'dark') { $dark = $true } elseif ($env:SWSD_THEME -eq 'light') { $dark = $false }
     }
     $resolved = if ($script:SwsdUseMica) {if ($dark) {'dark'} else {'light'}} else {$mode}
@@ -544,8 +620,10 @@ function Format-SwsdFriendlyError([Exception]$Exception) {
         '^Tool installation failed: The (downloaded|installed) tools did not pass' { $friendly = 'The update did not pass version and integrity checks. Your previous tools remain available. Try again later.'; break }
         'timed out' { $friendly = 'Installation timed out. Check npm registry access and retry.'; break }
         'Tool installation failed|npm registry' { $friendly = 'Tool installation failed. Ask IT to check npm registry access and proxy settings.'; break }
-        '\(401\)' { $friendly = 'SolarWinds rejected this token. Check that you copied the full JSON Web Token.'; break }
-        '\(403\)' { $friendly = 'SolarWinds denied incident access. Ask your SWSD administrator to review your account permissions.'; break }
+        '\(401\)' { $friendly = 'SWSD rejected this token. Check that you copied the full JSON Web Token.'; break }
+        '\(403\)' { $friendly = 'SWSD denied incident access. Ask your SWSD administrator to review your account permissions.'; break }
+        '^SWSD returned HTTP \d{3}' { $friendly = 'SWSD could not complete the connection check. Check the selected region and service availability.'; break }
+        '^SWSD setup is already changing|^An existing Start shortcut' { $friendly = $message; break }
         'Connection failed|network|DNS|proxy' { $friendly = 'Connection failed. Check network access, proxy settings, and the selected SWSD region.'; break }
         '^No token is saved' { $friendly = 'No JSON Web Token is saved. Paste one into the masked field, then select Test.'; break }
         '^Paste your' { $friendly = 'Paste your JSON Web Token into the masked field first.'; break }
@@ -556,7 +634,7 @@ function Format-SwsdFriendlyError([Exception]$Exception) {
     return @{ Friendly=$friendly; Technical=('Error type: ' + $Exception.GetBaseException().GetType().Name + '. ' + $friendly) }
 }
 function Set-SwsdBusy([bool]$Busy) {
-    foreach ($name in @('install','setupInstall','checkUpdates','nodeInstallButton','test','remove','region','tokenBox','profile','toolsProfile','appearance','copyDiagnostics','copyPrompt','switchProfile','profileBuilder')) { (Get-Variable $name -Scope Script -ValueOnly).IsEnabled = -not $Busy }
+    foreach ($name in @('install','setupInstall','checkUpdates','nodeInstallButton','test','remove','region','tokenBox','profile','toolsProfile','appearance','copyDiagnostics','uninstallSetup','copyPrompt','switchProfile','profileBuilder')) { (Get-Variable $name -Scope Script -ValueOnly).IsEnabled = -not $Busy }
     $progressBar.Visibility = if ($Busy) { 'Visible' } else { 'Collapsed' }
 }
 function Show-SwsdError([Exception]$Exception) {
@@ -569,7 +647,7 @@ function Invoke-SwsdSafe {
     try { & $Body } catch {
         $info = Format-SwsdFriendlyError $_.Exception
         $script:SwsdHandlerErrors += "${Source}: $($info.Friendly)"
-        try { Add-Content -LiteralPath $script:SwsdDiagnosticsLogPath -Value ((Get-Date -Format u) + ' [' + $Source + '] ' + $info.Friendly) } catch {}
+        $null = Write-SwsdSetupLog $Source 'handler-error'
         Set-SwsdStatus -Kind error -Text ('Something went wrong: ' + $info.Friendly)
         if ($null -eq $script:SwsdInstallWorker) { Set-SwsdBusy $false }
     }
@@ -637,7 +715,9 @@ function Update-SwsdDashboard {
     $firstRun = -not $s.toolsInstalled -or (-not $s.credentialSaved -and -not $script:SwsdTokenError)
     $dashboard.Visibility = if ($firstRun -or $script:SwsdHelpOpen) {'Collapsed'} else {'Visible'}
     $setup.Visibility = if ($firstRun -and -not $script:SwsdHelpOpen) {'Visible'} else {'Collapsed'}
-    $pageTitle.Text = if ($toolsNav.IsChecked) {'Tools'} elseif ($firstRun -and -not $script:SwsdHelpOpen) {'Set up'} else {'Overview'}
+    if ($whatsNewPage.Visibility -ne 'Visible') {
+        $pageTitle.Text = if ($toolsNav.IsChecked) {'Tools'} elseif ($firstRun -and -not $script:SwsdHelpOpen) {'Set up'} else {'Overview'}
+    }
     $readySteps = [int]$s.nodeSupported + [int]$s.toolsInstalled
     $setupProgress.Value = if ($readySteps -eq 2) {1.2} else {0.1}
     $step1Description.Text = if ($readySteps -eq 2) {'Tools and Node.js are ready.'} elseif (-not $s.nodeSupported) {'Install the supported Node.js version, then install SWSD tools.'} else {'Install SWSD tools on this PC.'}
@@ -650,7 +730,7 @@ function Update-SwsdDashboard {
     $step1Number.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$(if ($readySteps -eq 2) {'SuccessText'} else {'AccentChipText'}))
     $step1Circle.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,$(if ($readySteps -eq 2) {'SuccessBackground'} else {'IconBackground'}))
     $step2Circle.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'IconBackground')
-    $healthTitle.Text = if ($verified -and $s.toolsInstalled) {'Ready to use'} else {'Action needed'}
+    $healthTitle.Text = if ($verified -and $s.toolsInstalled -and $s.nodeSupported) {'Ready to use'} else {'Action needed'}
     $healthDescription.Text = if ($script:SwsdTokenError) {'Update your JSON Web Token to finish connecting'} elseif (-not $verified) {'Test your JSON Web Token to verify the connection'} elseif ($updateKind -eq 'Warning') {'One update available'} else {'Connect your AI apps to SWSD'}
     $good = [int]$s.nodeSupported + [int]$s.toolsInstalled + [int]$verified + 2 + [int]($updateKind -eq 'Success')
     $healthCount.Text = "$good/6"
@@ -718,7 +798,10 @@ function New-SwsdToolRow($Item, [bool]$Locked) {
 function Update-SwsdTools {
     $id=$script:SwsdPickerProfiles[$profile.SelectedIndex].id; $name=$script:SwsdPickerProfiles[$profile.SelectedIndex].name
     $inProfile=@(Get-SwsdProfileTools $id)
-    $pageSubtitle.Text=if ($toolsNav.IsChecked) { "$($inProfile.Count) of $($script:SwsdCatalog.Count) enabled by your $name profile" } else {'Connect your AI apps to SWSD'}
+    if ($whatsNewPage.Visibility -ne 'Visible') {
+        if ($toolsNav.IsChecked -and $script:SwsdCatalogEstimated) { $pageSubtitle.Text='Showing bundled tools. Repair SWSD tools to confirm your profile.' }
+        else { $pageSubtitle.Text=if ($toolsNav.IsChecked) { "$($inProfile.Count) of $($script:SwsdCatalog.Count) enabled by your $name profile" } else {'Connect your AI apps to SWSD'} }
+    }
     $areaFilters.Children.Clear()
     $filters=@(@{Name="In $name"; Area=''; Count=$inProfile.Count})
     foreach ($area in $script:SwsdAreaOrder) {
@@ -738,7 +821,7 @@ function Update-SwsdTools {
     $searchPlaceholder.Visibility=if ($query) {'Collapsed'} else {'Visible'}
     $matches=@($script:SwsdCatalog | Where-Object {
         (-not $script:SwsdArea -or $_.area -eq $script:SwsdArea) -and
-        (-not $query -or ($_.friendly + ' ' + $_.name + ' ' + $_.description).IndexOf($query,[StringComparison]::OrdinalIgnoreCase) -ge 0)
+        (-not $query -or ($_.friendly + ' ' + $_.name + ' ' + $_.area + ' ' + $_.description).IndexOf($query,[StringComparison]::OrdinalIgnoreCase) -ge 0)
     })
     $enabled=@($matches | Where-Object {Test-SwsdToolInProfile $_ $id})
     $notInProfile=@(Get-SwsdCatalogNotInProfile $id)
@@ -824,9 +907,9 @@ function Show-SwsdWhatsNew {
     $homePage.Visibility='Collapsed'; $toolsPage.Visibility='Collapsed'; $whatsNewPage.Visibility='Visible'
     $pageTitle.Text="What’s new"; $pageSubtitle.Text='Release notes for SWSD for AI apps'
     $releaseNoteContent.Children.Clear()
-    foreach ($part in (Get-SwsdReleaseNotes -AssetRoot $script:SwsdAssetRoot)) {
+    foreach ($part in (Get-SwsdReleaseNotes -AssetRoot $script:SwsdAssetRoot -ForDisplay)) {
         $block=New-Object Windows.Controls.TextBlock
-        $block.Text=($part.text -replace 'SolarWinds Service Desk','SWSD' -replace '`','')
+        $block.Text=($part.text -replace 'SolarWinds Service Desk','SWSD' -replace '\bJWTs\b','JSON Web Tokens' -replace '\bJWT\b','JSON Web Token' -replace '`','')
         $block.TextWrapping='Wrap'
         $block.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Text')
         switch ($part.kind) {
@@ -835,6 +918,7 @@ function Show-SwsdWhatsNew {
                 $block.FontSize=22; $block.FontWeight='SemiBold'; $block.Margin='0,12,0,8'
             }
             section {$block.FontSize=14; $block.FontWeight='SemiBold'; $block.Margin='0,12,0,6'}
+            subheading {$block.FontSize=13; $block.FontWeight='SemiBold'; $block.Margin='0,8,0,5'}
             item {$block.Text='•  ' + $block.Text; $block.FontSize=12.5; $block.Margin='0,0,0,8'}
         }
         [void]$releaseNoteContent.Children.Add($block)
@@ -843,12 +927,12 @@ function Show-SwsdWhatsNew {
 }
 
 $script:SwsdEditingProfilePath=$null
-function Set-SwsdProfileEditor([string]$Path) {
+function Set-SwsdProfileEditor([string]$Path, $Value) {
     $script:SwsdEditingProfilePath=$Path
-    $value=if ($Path) {Read-SwsdProfileFile $Path} else {$null}
+    if ($Path) { $value=Read-SwsdProfileFile $Path }
     $customName.Text=if ($value) {$value.name} else {''}
     $customDescription.Text=if ($value -and $value.PSObject.Properties['description']) {$value.description} else {''}
-    $selected=if ($value) {@($value.tools)} else {@((Get-SwsdProfileTools $script:SwsdPickerProfiles[$profile.SelectedIndex].id).name)}
+    $selected=if ($value) {@($value.tools)} else {@(Get-SwsdProfileTools $script:SwsdPickerProfiles[$profile.SelectedIndex].id | ForEach-Object { $_.name })}
     $customTools.Children.Clear()
     foreach ($tool in ($script:SwsdCatalog | Sort-Object @{Expression={[array]::IndexOf($script:SwsdAreaOrder,$_.area)}},friendly)) {
         $check=New-Object Windows.Controls.CheckBox
@@ -859,15 +943,18 @@ function Set-SwsdProfileEditor([string]$Path) {
         $check.Add_Checked({Update-SwsdCustomCount}); $check.Add_Unchecked({Update-SwsdCustomCount})
         [void]$customTools.Children.Add($check)
     }
-    $renameCustom.IsEnabled=[bool]$Path; $deleteCustom.IsEnabled=[bool]$Path; $exportCustom.IsEnabled=[bool]$Path
+    $renameCustom.IsEnabled=[bool]$Path; $deleteCustom.IsEnabled=[bool]$Path; $exportCustom.IsEnabled=$true
     Update-SwsdCustomCount
 }
 function Update-SwsdCustomCount {
     $customCount.Text= [string]@($customTools.Children | Where-Object {$_.IsChecked}).Count + ' tools selected'
 }
+function Get-SwsdProfileEditorValue {
+    return [pscustomobject]@{name=$customName.Text; version=1; tools=@($customTools.Children | Where-Object {$_.IsChecked} | ForEach-Object {[string]$_.Tag}); description=$customDescription.Text}
+}
 function Save-SwsdProfileEditor {
     try {
-        $value=[pscustomobject]@{name=$customName.Text; version=1; tools=@($customTools.Children | Where-Object {$_.IsChecked} | ForEach-Object {[string]$_.Tag}); description=$customDescription.Text}
+        $value=Get-SwsdProfileEditorValue
         if ($value.tools.Count -eq 0) {throw 'Profile JSON: Select at least one tool before saving your selection.'}
         $result=Save-SwsdCustomProfile -Value $value -PreviousPath $script:SwsdEditingProfilePath
         Save-SwsdProfile -Profile custom -ProfileFile $result.path
@@ -878,10 +965,13 @@ function Save-SwsdProfileEditor {
 }
 function Import-SwsdProfileFromPath([string]$Path) {
     try {
-        $result=Import-SwsdCustomProfile $Path
-        Update-SwsdProfilePickers; Set-SwsdProfileEditor $result.path
+        $value=Read-SwsdProfileFile $Path
+        Set-SwsdProfileEditor '' $value
         $profileBuilder.IsExpanded=$true
-        Set-SwsdStatus -Kind $(if ($result.skipped.Count) {'warn'} else {'success'}) -Text ('Profile imported. Select Save profile to use it. ' + $result.notice)
+        $known=@($script:SwsdCatalog | ForEach-Object {$_.name})
+        $unknown=@($value.tools | Where-Object { $_ -cnotin $known })
+        $notice=if ($unknown.Count) {' Some tools from the file are unavailable.'} else {''}
+        Set-SwsdStatus -Kind $(if ($unknown.Count) {'warn'} else {'success'}) -Text ('Profile loaded. Select Save profile to use it. If the name is already in use, choose another name.' + $notice)
     } catch {Show-SwsdError $_.Exception}
 }
 function Select-SwsdProfileFile([bool]$Save) {
@@ -896,7 +986,7 @@ function Set-SwsdJwtHelp([bool]$Open) {
     $jwtFlyout.Visibility=if ($Open) {'Visible'} else {'Collapsed'}
     $helpSpacer.Visibility=if ($Open) {'Visible'} else {'Collapsed'}
     $accountHeading.Margin=if ($Open) {'2,4,0,8'} else {'2,20,0,8'}
-    if ($Open) { $toast.Visibility='Collapsed' }
+    if ($Open) { Initialize-SwsdHelpImages; $toast.Visibility='Collapsed' }
     $tokenHelp.SetResourceReference([Windows.Controls.Control]::BackgroundProperty,$(if ($Open) {'Accent'} else {'Control'}))
     $tokenHelp.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,$(if ($Open) {'AccentText'} else {'Muted'}))
     Update-SwsdDashboard
@@ -946,14 +1036,6 @@ function Start-SwsdInstall {
             if ($Operation -eq 'Update') { Update-SwsdRuntime; return }
             $sourceRoot=Split-Path $ScriptsRoot
             if (Test-Path -LiteralPath (Join-Path $ScriptsRoot 'runtime/package.json')) { $sourceRoot=$ScriptsRoot }
-            if ($sourceRoot -eq $ScriptsRoot) {
-                $stage=Join-Path $script:SwsdHome 'repair-source'
-                New-Item -ItemType Directory -Path (Join-Path $stage 'scripts'),(Join-Path $stage 'runtime') -Force | Out-Null
-                foreach ($name in @('Common.ps1','Manage-Swsd.ps1','Start-Swsd.ps1')) { Copy-Item -LiteralPath (Join-Path $ScriptsRoot $name) -Destination (Join-Path $stage 'scripts') -Force }
-                Copy-Item -LiteralPath (Join-Path $ScriptsRoot 'runtime/package.json'),(Join-Path $ScriptsRoot 'runtime/package-lock.json') -Destination (Join-Path $stage 'runtime') -Force
-                if (Test-Path -LiteralPath (Join-Path $ScriptsRoot 'assets')) { Copy-Item -LiteralPath (Join-Path $ScriptsRoot 'assets') -Destination $stage -Recurse -Force }
-                $sourceRoot=$stage
-            }
             Install-SwsdTools -SourceRoot $sourceRoot -Force
         }).AddArgument($PSScriptRoot).AddArgument($script:SwsdHome).AddArgument($script:SwsdCredentialTarget).AddArgument($mockBody).AddArgument($mockFails).AddArgument($mockCalls).AddArgument($Operation).AddArgument($operationFunction).AddArgument($mockResult)
         $handle=$powershell.BeginInvoke()
@@ -970,6 +1052,7 @@ function Complete-SwsdInstall {
     $worker=$script:SwsdInstallWorker
     if ($null -eq $worker -or -not $worker.Handle.IsCompleted) { return }
     $script:SwsdInstallTimer.Stop()
+    if ($worker.Operation -eq 'Token') { Complete-SwsdTokenTest $worker; return }
     try {
         $result=@($worker.PowerShell.EndInvoke($worker.Handle))
         if ($worker.PowerShell.HadErrors) { throw $worker.PowerShell.Streams.Error[0].Exception }
@@ -988,6 +1071,7 @@ function Complete-SwsdInstall {
             }
             Node {Set-SwsdStatus -Kind success -Text 'Node.js installed. Reopen this window to continue setup.'}
             default {
+                $script:SwsdManifestPath = $null
                 $script:SwsdCatalog = @(Get-SwsdRuntimeCatalog)
                 $toolsCount.Text = [string]$script:SwsdCatalog.Count
                 Set-SwsdProfileEditor $script:SwsdEditingProfilePath
@@ -1011,26 +1095,69 @@ function Invoke-SwsdNodeInstall {
 function Invoke-SwsdTokenTest {
     if ($null -ne $script:SwsdInstallWorker) {return}
     Set-SwsdBusy $true; Reset-SwsdAction
-    $secret=$null; $script:SwsdVerified=$false; $script:SwsdIdentity=$null
+    Set-SwsdStatus -Text 'Checking the SWSD connection…'
+    $secret=$null; $powershell=$null
+    $script:SwsdVerified=$false; $script:SwsdTokenError=$false; $script:SwsdIdentity=$null
     try {
-        $secret=$tokenBox.Password.Trim(); $tokenBox.Clear()
+        $secret=$tokenBox.Password.Trim()
         $entered=-not [string]::IsNullOrWhiteSpace($secret)
         if (-not $entered) {$secret=[SwsdDesktop.Credentials]::Read($script:SwsdCredentialTarget)}
         if ([string]::IsNullOrWhiteSpace($secret)) {throw 'No token is saved.'}
         $baseUrl=@('https://api.samanage.com','https://apieu.samanage.com')[$region.SelectedIndex]
-        Test-SwsdToken -Token $secret -BaseUrl $baseUrl
+        $mock=$null
+        if ($ValidateHandlers) {
+            $mock=@{
+                Test=(Get-Item Function:Test-SwsdToken).ScriptBlock.ToString()
+                Identity=(Get-Item Function:Get-SwsdVerifiedIdentity).ScriptBlock.ToString()
+                Calls=$script:SwsdMockCalls; Failure=$script:SwsdMockTokenFails
+            }
+        }
+        $powershell=[Management.Automation.PowerShell]::Create()
+        [void]$powershell.AddScript({
+            param($ScriptsRoot,$Secret,$BaseUrl,$Mock)
+            . (Join-Path $ScriptsRoot 'Common.ps1')
+            if ($Mock) {
+                $script:SwsdMockCalls=$Mock.Calls; $script:SwsdMockTokenFails=$Mock.Failure
+                Set-Item Function:Test-SwsdToken ([scriptblock]::Create($Mock.Test))
+                Set-Item Function:Get-SwsdVerifiedIdentity ([scriptblock]::Create($Mock.Identity))
+            }
+            Test-SwsdToken -Token $Secret -BaseUrl $BaseUrl
+            Get-SwsdVerifiedIdentity -Token $Secret -BaseUrl $BaseUrl
+        }).AddArgument($PSScriptRoot).AddArgument($secret).AddArgument($baseUrl).AddArgument($mock)
+        $handle=$powershell.BeginInvoke()
+        $script:SwsdInstallWorker=@{PowerShell=$powershell; Handle=$handle; Operation='Token'; BaseUrl=$baseUrl; Secret=$secret; Entered=$entered}
+        $script:SwsdInstallTimer.Start()
+    } catch {
+        if ($powershell) {$powershell.Dispose()}
+        Show-SwsdError $_.Exception
+        Set-SwsdBusy $false; Update-SwsdDashboard
+    } finally {$secret=$null}
+}
+
+function Complete-SwsdTokenTest($Worker) {
+    try {
+        $result=@($Worker.PowerShell.EndInvoke($Worker.Handle))
+        if ($Worker.PowerShell.HadErrors) {throw $Worker.PowerShell.Streams.Error[0].Exception}
         $old=Get-SwsdSettings
-        Save-SwsdSettings -BaseUrl $baseUrl -Profile $old.profile
-        try {if ($entered) {[SwsdDesktop.Credentials]::Save($script:SwsdCredentialTarget,$secret)}} catch {
-            Save-SwsdSettings -BaseUrl $old.baseUrl -Profile $old.profile
+        Save-SwsdSettings -BaseUrl $Worker.BaseUrl -Profile $old.profile -ProfileFile $old.profileFile
+        try {if ($Worker.Entered) {[SwsdDesktop.Credentials]::Save($script:SwsdCredentialTarget,$Worker.Secret)}} catch {
+            Save-SwsdSettings -BaseUrl $old.baseUrl -Profile $old.profile -ProfileFile $old.profileFile
             throw
         }
-        $script:SwsdVerified=$true; $script:SwsdTokenError=$false
-        $script:SwsdIdentity=Get-SwsdVerifiedIdentity -Token $secret -BaseUrl $baseUrl
+        $script:SwsdVerified=$true
+        $script:SwsdIdentity=if ($result.Count) {[string]$result[0]}
+        $tokenBox.Clear()
         $message=if ($script:SwsdIdentity) {'Connected as ' + $script:SwsdIdentity + ' (' + $(if ($region.SelectedIndex -eq 1) {'EU'} else {'US'}) + ')'} else {'Connected to SWSD · JSON Web Token verified'}
         Set-SwsdStatus -Kind success -Text ($message + '. Start a new chat; fully reopen your AI app if an old connection remains.')
-    } catch {$script:SwsdTokenError=$true; Show-SwsdError $_.Exception}
-    finally {$secret=$null; Set-SwsdBusy $false; Update-SwsdDashboard}
+    } catch {
+        $script:SwsdTokenError=$_.Exception.GetBaseException().Message -match '\bSWSD rejected this token \(401\)'
+        Show-SwsdError $_.Exception
+    } finally {
+        $Worker.Secret=$null
+        $Worker.PowerShell.Dispose()
+        $script:SwsdInstallWorker=$null
+        Set-SwsdBusy $false; Update-SwsdDashboard
+    }
 }
 function Save-SwsdSelectedProfile([int]$Index) {
     if ($script:SwsdSyncing -or $Index -lt 0) {return}
@@ -1062,6 +1189,15 @@ $form.Add_ContentRendered({param($sender,$e) Invoke-SwsdSafe -Source 'ContentRen
     if ($script:SwsdPresentationCount -eq 0) {
         $script:SwsdPresentationCount=1
         [void]$form.Activate(); [void][SwsdDesktop.Windows]::SetForegroundWindow($script:SwsdHandle)
+        if ($script:SwsdWindowProperty -and -not [SwsdDesktop.Windows]::SetProp($script:SwsdHandle, $script:SwsdWindowProperty, [IntPtr]1)) {
+            throw 'Unable to register the setup window.'
+        }
+        if ($env:SWSD_SETUP_READY) {
+            $ready = [Threading.EventWaitHandle]::OpenExisting($env:SWSD_SETUP_READY)
+            try { [void]$ready.Set() } finally { $ready.Dispose() }
+            $script:SwsdReadySent = $true
+        }
+        Close-SwsdStartupMutex
     }
 }})
 $form.Add_PreviewKeyDown({param($sender,$e) Invoke-SwsdSafe -Source 'KeyDown' {
@@ -1093,8 +1229,20 @@ $appearance.Add_SelectionChanged({param($sender,$e) Invoke-SwsdSafe -Source 'App
 $tokenBox.Add_PasswordChanged({param($sender,$e) Invoke-SwsdSafe -Source 'PasswordChanged' {$tokenPlaceholder.Visibility=if ($tokenBox.SecurePassword.Length -gt 0) {'Collapsed'} else {'Visible'}; $tokenVerified.Visibility=if ($tokenBox.SecurePassword.Length -eq 0 -and $script:SwsdVerified) {'Visible'} else {'Collapsed'}}})
 $showDetails.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'DetailsClick' {$open=$errorDetails.Visibility -ne 'Visible'; $errorDetails.Visibility=if ($open) {'Visible'} else {'Collapsed'}; $showDetails.Content=if ($open) {'Hide details'} else {'Show details'}}})
 $copyDiagnostics.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'DiagnosticsClick' {
-    $report=Get-SwsdDiagnostics -LogPath $script:SwsdDiagnosticsLogPath -Dpi $script:SwsdDeviceDpi -Scale ($script:SwsdUiScale * $script:SwsdDeviceDpi / 96) -Theme $(if ($script:SwsdDarkMode) {'dark'} else {'light'})
+    $report=Get-SwsdDiagnostics -Dpi $script:SwsdDeviceDpi -Scale ($script:SwsdUiScale * $script:SwsdDeviceDpi / 96) -Theme $(if ($script:SwsdDarkMode) {'dark'} else {'light'})
     Set-SwsdClipboard -Text $report; Set-SwsdStatus -Kind success -Text 'Diagnostics copied. The report includes credential presence only and redacts recent log entries.'
+}})
+$uninstallSetup.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'UninstallClick' {
+    if ($isolatedUi) { return }
+    try {
+        if (Invoke-SwsdUninstallPrompt) {
+            [void][Windows.Forms.MessageBox]::Show('SWSD Setup and its installed tools were removed.', 'Uninstall SWSD Setup')
+            $form.Close()
+        }
+    } catch {
+        $null = Write-SwsdSetupLog 'uninstall' 'uninstall-failed'
+        Set-SwsdStatus -Kind error -Text 'SWSD Setup could not finish the uninstall. Close apps using SWSD tools and try again, or ask IT to review the installation.'
+    }
 }})
 $copyPrompt.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'CopyPromptClick' {
     $item=$script:SwsdCatalog | Where-Object {$_.name -eq $script:SwsdSelectedTool} | Select-Object -First 1
@@ -1110,7 +1258,7 @@ $saveCustom.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'SaveProfile' {
 $renameCustom.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'RenameProfile' {Save-SwsdProfileEditor}})
 $deleteCustom.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'DeleteProfile' {Remove-SwsdCustomProfile $script:SwsdEditingProfilePath; Update-SwsdProfilePickers; Set-SwsdProfileEditor ''; Update-SwsdDashboard; Update-SwsdTools; Set-SwsdStatus -Text 'Custom profile deleted.'}})
 $importCustom.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'ImportProfile' {$path=Select-SwsdProfileFile $false; if ($path) {Import-SwsdProfileFromPath $path}}})
-$exportCustom.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'ExportProfile' {$path=Select-SwsdProfileFile $true; if ($path) {Export-SwsdCustomProfile $script:SwsdEditingProfilePath $path; Set-SwsdStatus -Kind success -Text 'Profile exported.'}}})
+$exportCustom.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'ExportProfile' {$path=Select-SwsdProfileFile $true; if ($path) {Export-SwsdCustomProfile -Destination $path -Value (Get-SwsdProfileEditorValue); Set-SwsdStatus -Kind success -Text 'Profile exported.'}}})
 $tokenHelp.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'HelpClick' {Set-SwsdJwtHelp (-not $script:SwsdHelpOpen)}})
 $findToken.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'FindTokenClick' {Set-SwsdJwtHelp $true}})
 $closeHelp.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'CloseHelpClick' {Set-SwsdJwtHelp $false}})
@@ -1137,7 +1285,7 @@ if ($savedSettings.profileError) {Set-SwsdStatus -Kind warn -Text $savedSettings
 $themeTimer=New-Object Windows.Threading.DispatcherTimer
 $themeTimer.Interval=[TimeSpan]::FromSeconds(2)
 $themeTimer.Add_Tick({param($sender,$e) Invoke-SwsdSafe -Source 'WindowsThemeChanged' {
-    if ($appearance.SelectedIndex -eq 0 -and $env:SWSD_THEME -notin @('light','dark')) {
+    if ($appearance.SelectedIndex -eq 0 -and (-not $isolatedUi -or $env:SWSD_THEME -notin @('light','dark'))) {
         $setting=Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue
         $dark=$setting -and $setting.PSObject.Properties['AppsUseLightTheme'] -and [int]$setting.AppsUseLightTheme -eq 0
         if ($dark -ne $script:SwsdDarkMode) {Set-SwsdTheme; Update-SwsdDashboard; Update-SwsdTools}
@@ -1279,6 +1427,9 @@ function Test-SwsdUiControls {
     Invoke-SwsdTestClick $more
     Assert-Swsd ($toolGroups.Children[1].Child.Children.Count -eq $incidentCount) 'Expanded incident rows must match the chip count.'
     Assert-SwsdProfileLabels
+    $search.Text='Incidents'
+    $areaMatches=@($script:SwsdCatalog | Where-Object {$_.area -eq 'Incidents'}).Count
+    Assert-Swsd ($toolGroups.Children[0].Text -eq "Search results · $areaMatches matches") 'Searching by area must include every tool in that area.'
     $search.Text='delete incident'
     Assert-Swsd ($detailId.Text -eq 'swsd_delete_incident' -and $deleteNotice.Visibility -eq 'Visible' -and $switchProfile.Visibility -eq 'Visible') 'Locked delete search must show its details, safety note, and profile action.'
     Assert-Swsd ($detailProfiles.Text -eq 'in Operations') 'Delete profile label must show Operations once.'
@@ -1328,18 +1479,32 @@ function Test-SwsdUiControls {
     Assert-Swsd ($profile.SelectedItem -eq 'Renamed follow-up') 'Rename did not refresh both pickers.'
     $script:SwsdDialogProbe=Join-Path $script:SwsdHome 'profile-export.json'
     function Select-SwsdProfileFile {param($Save) return $script:SwsdDialogProbe}
+    $customDescription.Text='Unsaved description'
     Invoke-SwsdTestClick $exportCustom
-    Assert-Swsd ((Read-SwsdProfileFile $script:SwsdDialogProbe).tools.Count -eq 2) 'Export button did not write a profile.'
+    $exported = Read-SwsdProfileFile $script:SwsdDialogProbe
+    Assert-Swsd ($exported.tools.Count -eq 2 -and $exported.description -eq 'Unsaved description') 'Export did not write the current edits.'
+    $activeFile=(Get-SwsdSettings).profileFile
+    $before=(Get-FileHash -LiteralPath $activeFile).Hash
+    Invoke-SwsdTestClick $importCustom
+    Assert-Swsd ($status.Text -like '*Profile loaded*' -and $customName.Text -eq 'Renamed follow-up' -and -not $script:SwsdEditingProfilePath) 'Import button did not load a draft.'
+    Invoke-SwsdTestClick $saveCustom
+    Assert-Swsd ($status.Text -like '*name already exists*' -and (Get-FileHash -LiteralPath $activeFile).Hash -eq $before) 'A same-name import replaced the active profile.'
+    Set-SwsdProfileEditor $activeFile
     Invoke-SwsdTestClick $deleteCustom
     Assert-Swsd ((Get-SwsdSettings).profile -eq 'agent' -and $profile.Items.Count -eq 4) 'Delete did not restore the built-in picker.'
     Invoke-SwsdTestClick $importCustom
-    Assert-Swsd ($status.Text -like '*Profile imported*' -and $customName.Text -eq 'Renamed follow-up') 'Import button did not load the exported profile.'
+    Assert-Swsd ($status.Text -like '*Profile loaded*' -and $customName.Text -eq 'Renamed follow-up' -and $profile.Items.Count -eq 4) 'Import changed the saved profile picker before Save profile.'
+    Invoke-SwsdTestClick $saveCustom
+    Assert-Swsd ($profile.SelectedItem -eq 'Renamed follow-up') 'Saving an imported draft did not activate it.'
     '{"name":"Invalid","version":1,"tools":[],"extra":true}' | Set-Content -LiteralPath $script:SwsdDialogProbe
     Invoke-SwsdTestClick $importCustom
     Assert-Swsd ($status.Text -like '*Profile JSON:*Only*' -and $toast.Visibility -eq 'Visible') 'Invalid import must show a friendly banner.'
     Invoke-SwsdTestClick $releaseNotes
     Assert-Swsd ($whatsNewPage.Visibility -eq 'Visible' -and $releaseNoteContent.Children.Count -gt 5) 'What''s new must render bundled release notes in-app.'
     Assert-Swsd ($pageSubtitle.Text -ceq 'Release notes for SWSD for AI apps') 'What''s new must explain the page.'
+    $releaseTitle=$pageTitle.Text
+    Update-SwsdDashboard; Update-SwsdTools
+    Assert-Swsd ($pageTitle.Text -ceq $releaseTitle -and $pageSubtitle.Text -ceq 'Release notes for SWSD for AI apps') 'Refreshing the theme reset the release notes header.'
     Assert-Swsd (@($releaseNoteContent.Children | Where-Object {$_.Text -cmatch '\bFull\b'}).Count -gt 0) 'Release notes must retain the explanation of Full.'
     $bundledAssetRoot=$script:SwsdAssetRoot
     try {
@@ -1426,7 +1591,7 @@ function Set-SwsdPreviewFixture([string]$PreviewState) {
     if ($PreviewState -eq 'error') {
         $script:SwsdVerified=$false; $script:SwsdTokenError=$true
         $tokenBox.Password='synthetic'+[guid]::NewGuid().ToString('N')
-        Set-SwsdStatus -Kind error -Text 'SolarWinds rejected this token. Check that you copied the complete JSON Web Token.'
+        Set-SwsdStatus -Kind error -Text 'SWSD rejected this token. Check that you copied the complete JSON Web Token.'
     }
     Update-SwsdDashboard
     if ($PreviewState -in @('ready','appearance')) {
@@ -1437,14 +1602,17 @@ function Set-SwsdPreviewFixture([string]$PreviewState) {
     if ($PreviewState -in @('tools','tool-detail')) {$toolsNav.IsChecked=$true; $script:SwsdArea='Incidents'; Update-SwsdTools}
     if ($PreviewState -eq 'tool-detail') {$search.Text='delete incident'}
     if ($PreviewState -in @('profile-builder','custom-selected','import-error')) {
-        $result=Save-SwsdCustomProfile ([pscustomobject]@{name='Incident follow-up'; version=1; description='Incidents and comments for daily follow-up'; tools=@('swsd_list_my_incidents','swsd_get_incident','swsd_add_incident_comment')})
+        $fixtureProfile=Get-SwsdCustomProfiles | Where-Object {$_.name -eq 'Incident follow-up'} | Select-Object -First 1
+        $fixturePath=if ($fixtureProfile) { $fixtureProfile.profileFile } else {
+            (Save-SwsdCustomProfile ([pscustomobject]@{name='Incident follow-up'; version=1; description='Incidents and comments for daily follow-up'; tools=@('swsd_list_my_incidents','swsd_get_incident','swsd_add_incident_comment')})).path
+        }
         Update-SwsdProfilePickers
         if ($PreviewState -eq 'custom-selected') {
-            Save-SwsdProfile -Profile custom -ProfileFile $result.path
+            Save-SwsdProfile -Profile custom -ProfileFile $fixturePath
             Update-SwsdProfilePickers; Update-SwsdDashboard; Update-SwsdTools
-            Set-SwsdProfileEditor $result.path
+            Set-SwsdProfileEditor $fixturePath
         } else {
-            $toolsNav.IsChecked=$true; Set-SwsdProfileEditor $result.path; $profileBuilder.IsExpanded=$true
+            $toolsNav.IsChecked=$true; Set-SwsdProfileEditor $fixturePath; $profileBuilder.IsExpanded=$true
         }
         if ($PreviewState -eq 'import-error') {
             $bad=Join-Path $script:SwsdHome 'invalid-profile.json'
@@ -1499,7 +1667,8 @@ if ($ValidateUi) {
         param($Token,$BaseUrl)
         $script:SwsdMockCalls.Enqueue('test')
         if ($BaseUrl -notin @('https://api.samanage.com','https://apieu.samanage.com')) {throw 'Unexpected test destination.'}
-        if ($script:SwsdMockTokenFails) {throw 'SolarWinds rejected this token (401).'}
+        Start-Sleep -Milliseconds 350
+        if ($script:SwsdMockTokenFails) {throw $script:SwsdMockTokenFails}
     }
     # Presentation fixture only; no fabricated HTTP response is used as upstream evidence.
     function script:Get-SwsdVerifiedIdentity {param($Token,$BaseUrl) return 'Alex Rivera · Acme IT'}
@@ -1564,23 +1733,30 @@ if ($ValidateUi) {
     Assert-SwsdAction $nodeInstallButton 'already installed'
     $secret='synthetic'+[guid]::NewGuid().ToString('N')
     $tokenBox.Password=$secret
-    Assert-SwsdAction $test 'Connected as'
+    Assert-SwsdAction $test 'Connected as' -Worker
     Assert-Swsd ($tokenBox.SecurePassword.Length -eq 0 -and $script:SwsdVerified) 'Test did not save/clear the entered secret.'
     Assert-Swsd ($tokenDescription.Text -ceq 'Verified just now' -and $tokenPlaceholder.Text -eq '••••••••' -and $tokenVerified.Visibility -eq 'Visible') 'Saved verified credential must show a mask, check, and exact verification subtitle.'
     $region.SelectedIndex=1
     Assert-Swsd (-not $script:SwsdVerified) 'Changing region retained a verified banner.'
     Assert-Swsd ((Get-SwsdSettings).baseUrl -eq 'https://api.samanage.com') 'Untested region was persisted.'
     [SwsdDesktop.Credentials]::FailSave=$true; $tokenBox.Password=$secret
-    Assert-SwsdAction $test 'could not be completed'
+    Assert-SwsdAction $test 'could not be completed' -Worker
     Assert-Swsd ((Get-SwsdSettings).baseUrl -eq 'https://api.samanage.com') 'Credential failure did not roll back region.'
     [SwsdDesktop.Credentials]::FailSave=$false; $tokenBox.Password=$secret
-    Assert-SwsdAction $test 'Connected as'
+    Assert-SwsdAction $test 'Connected as' -Worker
     Assert-Swsd ((Get-SwsdSettings).baseUrl -eq 'https://apieu.samanage.com') 'Verified region was not saved.'
-    $script:SwsdMockTokenFails=$true
-    Assert-SwsdAction $test 'rejected this token'
+    $script:SwsdMockTokenFails='Connection failed.'
+    Assert-SwsdAction $test 'Check network access' -Worker
+    Assert-Swsd (-not $script:SwsdTokenError -and $TokenChipText.Text -ne '× Invalid') 'Network failure marked the JSON Web Token invalid.'
+    $script:SwsdMockTokenFails='SWSD denied incident access (403).'
+    Assert-SwsdAction $test 'review your account permissions' -Worker
+    Assert-Swsd (-not $script:SwsdTokenError -and $TokenChipText.Text -ne '× Invalid') 'Permission failure marked the JSON Web Token invalid.'
+    $script:SwsdMockTokenFails='SWSD rejected this token (401).'
+    Assert-SwsdAction $test 'rejected this token' -Worker
     Assert-Swsd (-not $script:SwsdVerified -and $script:SwsdTokenError -and $TokenChipText.Text -eq '× Invalid') 'Failed verification retained verified state.'
     $script:SwsdMockTokenFails=$false
-    Assert-SwsdAction $test 'Connected as'
+    Assert-SwsdAction $test 'Connected as' -Worker
+    [void][IO.Directory]::CreateDirectory((Split-Path $script:SwsdDiagnosticsLogPath))
     @('safe log line',('Authorization: Bearer '+$secret),$secret,('fragment '+$secret.Substring(7,8))) | Set-Content -LiteralPath $script:SwsdDiagnosticsLogPath -Encoding UTF8
     $reads=[SwsdDesktop.Credentials]::ReadCount
     Assert-SwsdAction $copyDiagnostics 'Diagnostics copied'
@@ -1756,4 +1932,35 @@ if ($ValidateUi) {
     $themeTimer.Stop(); $script:SwsdInstallTimer.Stop(); $tokenBox.Clear()
     if ($null -eq $script:SwsdInstallWorker -and $form.IsVisible) {$form.Close()}
     Remove-SwsdUiFixture
+}
+} catch {
+    if (-not $script:SwsdDialogsAvailable) { throw }
+    $policy = $_.Exception -is [Management.Automation.PSSecurityException] -or $_.FullyQualifiedErrorId -eq 'UnauthorizedAccess'
+    if ($env:SWSD_SETUP_READY -and -not $script:SwsdReadySent) {
+        # The launcher owns the startup dialog. Send a fixed category only.
+        [Console]::Error.WriteLine($(if ($policy) {'SWSD_SETUP_POLICY'} else {'SWSD_SETUP_STARTUP'}))
+        exit 1
+    }
+    $message = if ($policy) {
+        'Windows PowerShell execution policy blocked SWSD Setup. Ask IT to review the execution policy and whether the setup files are marked as downloaded from the Internet. See the SWSD Windows setup documentation.'
+    } elseif ($Uninstall) {
+        'SWSD Setup could not finish the uninstall. Close apps using SWSD tools and try again, or ask IT to review the installation.'
+    } else {
+        'SWSD Setup closed before it could open its window. Open the installed SWSD plugin and choose Set up SWSD on this computer. If setup still cannot open, ask IT to repair the installation.'
+    }
+    try {
+        $log = Join-Path $script:SwsdStartupLogHome 'logs\swsd-settings.log'
+        if (Get-Command Write-SwsdSetupLog -ErrorAction SilentlyContinue) {
+            $log = Write-SwsdSetupLog 'startup' $(if ($policy) {'script-policy'} else {'startup-error'})
+        } else {
+            [void][IO.Directory]::CreateDirectory((Split-Path $log))
+            [IO.File]::AppendAllText($log, ('{0:o} [startup] common-load-error' -f [DateTime]::UtcNow) + [Environment]::NewLine)
+        }
+        if ($log) { $message += [Environment]::NewLine + [Environment]::NewLine + 'Diagnostic log: ' + $log }
+    } catch {}
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][Windows.Forms.MessageBox]::Show($message, 'SWSD Setup', 'OK', 'Error')
+    exit 1
+} finally {
+    Close-SwsdStartupMutex
 }

@@ -54,7 +54,7 @@ try {
   npm(['ci', '--ignore-scripts', '--strict-peer-deps', '--no-fund'], false, runtime);
   npm(['audit', '--audit-level=low'], false, runtime);
   run(process.execPath, ['tests/windows-plugin/check-tool-catalog.mjs', join(runtime, 'node_modules/swsd-mcp/dist')]);
-  for (const file of ['check-install', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics', 'check-dpi']) {
+  for (const file of ['check-install', 'check-start-menu', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics', 'check-dpi']) {
     ps(`tests/windows-plugin/${file}.ps1`);
   }
   ps('plugins/swsd/scripts/Manage-Swsd.ps1', '-ValidateUi');

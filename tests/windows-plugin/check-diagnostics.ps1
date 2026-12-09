@@ -1,5 +1,16 @@
 ﻿$ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '../../plugins/swsd')
+Add-Type -TypeDefinition @'
+namespace SwsdDesktop {
+    public static class Credentials {
+        private static bool present;
+        public static bool Exists(string target) { return present; }
+        public static void Save(string target, string value) { present = true; }
+        public static void Remove(string target) { present = false; }
+        public static string Read(string target) { throw new System.InvalidOperationException("Credential reads are forbidden."); }
+    }
+}
+'@
 . (Join-Path $root 'scripts/Common.ps1')
 $target = 'swsd-mcp/test/' + [guid]::NewGuid().ToString('N')
 $testHome = Join-Path ([IO.Path]::GetTempPath()) ('swsd-diagnostics-test-' + [guid]::NewGuid().ToString('N'))
@@ -44,7 +55,6 @@ try {
         ('fragment ' + $syntheticToken.Substring(7, 8))
     )
     $log | Set-Content -LiteralPath $logPath -Encoding UTF8
-    # These assertions still run when this session cannot access Credential Manager.
     $report = Get-SwsdDiagnostics -LogPath $logPath -Dpi 144 -Scale 1.5 -Theme dark
     Assert-DiagnosticReport $report
     Write-Output 'PASS: diagnostics sections, values, 20-line tail and synthetic token/fragment redaction without UI or clipboard access.'
@@ -68,7 +78,7 @@ try {
     $saved = $false
     if ([SwsdDesktop.Credentials]::Exists($target)) { throw 'Test credential was not removed.' }
     if ((Get-SwsdDiagnostics -LogPath $logPath) -notmatch 'Credential PRESENT: no') { throw 'Removed credential was still reported present.' }
-    Write-Output 'PASS: real isolated credential presence, no token fragments in reports, missing/empty logs and credential cleanup.'
+    Write-Output 'PASS: isolated fake credential presence, no token fragments in reports, missing/empty logs and credential cleanup.'
 } finally {
     try {
         if ($saved) { [SwsdDesktop.Credentials]::Remove($target) }
