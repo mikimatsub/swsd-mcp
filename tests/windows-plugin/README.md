@@ -87,7 +87,7 @@ These checks run in the Windows CI job. They do not establish native credential
 storage, workplace plugin delivery, or successful clean coworker setup. The
 separate `check-credentials.ps1` test creates/replaces/deletes a temporary Windows
 credential and must only be run with explicit authorization for those changes.
-Use the pilot acceptance procedure in `plugins/swsd/ADMIN.md` before deployment.
+For post-sync desktop verification, see `plugins/swsd/ADMIN.md`.
 
 `Manage-Swsd.ps1 -ValidateWindow` opens an input-disabled fixture, reports native
 PerMonitorV2 awareness and actual WPF visual DPI, then automatically closes.

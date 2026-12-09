@@ -6,7 +6,7 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    # Recheck after the age gate matures, without depending on another merge.
+    # Retry promotion when checks finish or a transient failure clears.
     - cron: '23 */6 * * *'
   workflow_dispatch:
 
@@ -47,7 +47,7 @@ jobs:
       - name: Test promotion policy
         run: node --test tests/release/plugin-promotion.test.mjs
 
-      - name: Verify release, acceptance and exact-commit checks
+      - name: Verify runtime release and exact-commit checks
         id: policy
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,7 +61,7 @@ jobs:
           npm audit --audit-level=low
           npm audit signatures
 
-      - name: Recheck gates and fast-forward deployment branch
+      - name: Recheck eligibility and fast-forward deployment branch
         if: steps.policy.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ github.token }}

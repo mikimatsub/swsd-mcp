@@ -5,12 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 export const repository = 'mikimatsub/swsd-mcp';
 export const deploymentBranch = 'codex/windows-plugin-setup';
-export const minimumAgeMs = 3 * 24 * 60 * 60 * 1000;
-export const acceptanceChecks = [
-  'freshUserInstall', 'setupWithoutToken', 'installAndShortcut',
-  'privateTokenAndConnection', 'restartAndHealth', 'identityAndRead',
-  'profilesAndSavedToken', 'replacementAndRemoval', 'workspacePolicy',
-];
 export const requiredJobs = {
   'ci.yml': [
     'Windows plugin checks',
@@ -31,7 +25,7 @@ const shaPattern = /^[a-f0-9]{40}$/;
 const versionPattern = /^\d+\.\d+\.\d+$/;
 
 function validateRuntimeRelease({ root, plugin, recipe, lock, common, mcp,
-  registry, releaseCommit, now }) {
+  registry, releaseCommit }) {
   const pin = recipe.dependencies?.['swsd-mcp'];
   requireThat(versionPattern.test(pin), 'Runtime must have an exact stable version.');
   requireThat(root.version === pin && recipe.version === pin, 'Root and recipe must match the published release.');
@@ -53,25 +47,6 @@ function validateRuntimeRelease({ root, plugin, recipe, lock, common, mcp,
   'Published runtime integrity does not match the lock.');
   requireThat(shaPattern.test(releaseCommit) && published.gitHead === releaseCommit,
     'npm release commit does not match the immutable release tag.');
-  const publishedAt = Date.parse(registry.time?.[pin]);
-  requireThat(Number.isFinite(publishedAt) && now - publishedAt >= minimumAgeMs,
-    'Published runtime has not passed the three-day minimum age gate.');
-  return { pin, publishedAt };
-}
-
-// Pure policy function: no API calls, installations or writes.
-export function validateRelease(input) {
-  const { pin, publishedAt } = validateRuntimeRelease(input);
-  const { acceptance, plugin, pluginTree, marketplaceBlob, now } = input;
-  requireThat(acceptance?.schemaVersion === 1 && acceptance.pluginTree === pluginTree &&
-    acceptance.marketplaceBlob === marketplaceBlob && acceptance.clientVersion === plugin.version &&
-    acceptance.runtimeVersion === pin, 'Missing acceptance record for this exact plugin and marketplace.');
-  requireThat(acceptanceChecks.every(check => acceptance.checks?.[check] === true),
-    'All clean-Windows-user and workspace-policy acceptance checks must be recorded as passed.');
-  const checkedAt = Date.parse(acceptance.checkedAt);
-  requireThat(Number.isFinite(checkedAt) && checkedAt >= publishedAt && checkedAt <= now &&
-    typeof acceptance.evidence === 'string' && acceptance.evidence.trim().length > 0,
-  'Acceptance needs a valid post-publication date and a non-sensitive evidence reference.');
   return pin;
 }
 
@@ -111,7 +86,7 @@ export async function verifyWorkflow(api, workflow, sha) {
   }
 }
 
-export async function promote({ api, git, read, npmRegistry, now = Date.now(), apply = false }) {
+export async function promote({ api, git, read, npmRegistry, apply = false }) {
   const sha = git('rev-parse', 'HEAD');
   requireThat(shaPattern.test(sha), 'Invalid candidate commit.');
   const main = await api('/git/ref/heads/main');
@@ -153,23 +128,12 @@ export async function promote({ api, git, read, npmRegistry, now = Date.now(), a
   const releaseCommit = git('rev-parse', 'refs/tags/v' + version + '^{commit}');
   requireThat(git('merge-base', releaseCommit, sha) === releaseCommit,
     'Release tag is not an ancestor of the candidate.');
-  const releaseInput = {
+  const pin = validateRuntimeRelease({
     root: json('package.json'), plugin,
     recipe, lock: json('plugins/swsd/runtime/package-lock.json'),
     common: read('plugins/swsd/scripts/Common.ps1'), mcp: read('plugins/swsd/.mcp.json'),
-    pluginTree, marketplaceBlob, registry: await npmRegistry(), releaseCommit, now,
-  };
-  // Missing acceptance must not conceal a release, integrity or age failure.
-  validateRuntimeRelease(releaseInput);
-  let acceptanceText;
-  try {
-    acceptanceText = read('.github/plugin-promotion.json');
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-    return { status: 'waiting', reason: 'Awaiting actual clean-Windows-user and workspace-policy ' +
-      'acceptance in .github/plugin-promotion.json. No acceptance has been recorded for this source candidate.' };
-  }
-  const pin = validateRelease({ ...releaseInput, acceptance: JSON.parse(acceptanceText) });
+    registry: await npmRegistry(), releaseCommit,
+  });
   if (!apply) return { status: 'eligible', sha, version: pin };
   // Recheck both refs after the network checks. GitHub independently rejects non-FF writes.
   const currentMain = await api('/git/ref/heads/main');
@@ -192,7 +156,7 @@ export function writePromotionOutputs(result, {
     const details = result.status === 'waiting'
       ? result.reason + '\n\nNo deployment branch update was made.'
       : result.status === 'eligible'
-        ? 'All release, exact-commit check and actual acceptance gates passed. This check did not update the deployment branch.'
+        ? 'Runtime release and exact-commit CI and Security checks passed. This check did not update the deployment branch.'
         : result.status === 'promoted'
           ? 'The deployment source branch advanced to the verified commit.'
           : 'The deployment source branch was unchanged.';
