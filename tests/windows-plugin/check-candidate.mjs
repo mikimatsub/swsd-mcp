@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../..');
+const headless = process.argv.includes('--headless');
 const temporary = mkdtempSync(join(tmpdir(), 'swsd-candidate-'));
 const lockPath = join(root, 'plugins/swsd/runtime/package-lock.json');
 const original = readFileSync(lockPath);
@@ -57,10 +58,12 @@ try {
   for (const file of ['check-install', 'check-profiles', 'check-launcher', 'check-ui-handlers', 'check-update', 'check-diagnostics']) {
     ps(`tests/windows-plugin/${file}.ps1`);
   }
-  const visibleUiSkipReason = ps('plugins/swsd/scripts/Get-SwsdVisibleUiSkipReason.ps1', [], true).trim();
-  for (const file of ['check-start-menu', 'check-dpi']) {
-    if (visibleUiSkipReason) console.log(visibleUiSkipReason);
-    else ps(`tests/windows-plugin/${file}.ps1`);
+  if (!headless) {
+    const visibleUiSkipReason = ps('plugins/swsd/scripts/Get-SwsdVisibleUiSkipReason.ps1', [], true).trim();
+    for (const file of ['check-start-menu', 'check-dpi']) {
+      if (visibleUiSkipReason) console.log(visibleUiSkipReason);
+      else ps(`tests/windows-plugin/${file}.ps1`);
+    }
   }
   ps('plugins/swsd/scripts/Manage-Swsd.ps1', ['-ValidateUi']);
   run(process.execPath, ['tests/windows-plugin/check-stdio.mjs', join(runtime, 'node_modules/swsd-mcp/dist')]);

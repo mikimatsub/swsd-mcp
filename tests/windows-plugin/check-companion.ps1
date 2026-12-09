@@ -27,12 +27,12 @@ try {
 ## [3.6.0] - 2026-12-07
 ### Added
 ### Fixed
-- Keep a published entry
+- Keep a published entry <!-- swsd-setup -->
   and its continuation.
 
 **Other improvements**
 
-- Keep this heading with its own entry.
+- Keep this heading with its own entry. <!-- swsd-setup -->
 
 **Internal**
 
@@ -83,5 +83,9 @@ foreach ($name in @('Manage-Swsd.ps1','Common.ps1')) {
 }
 $notes=@(Get-SwsdReleaseNotes)
 if (-not @($notes | Where-Object {$_.kind -eq 'version' -and $_.text -match '^\d+\.'}).Count -or -not @($notes | Where-Object {$_.kind -eq 'section' -and $_.text -eq 'Added'}).Count) {throw 'Bundled Keep a Changelog rendering failed.'}
+if (-not @($notes | Where-Object {$_.text -like 'Windows candidate checks*'}).Count -or
+    @(Get-SwsdReleaseNotes -ForDisplay | Where-Object {$_.text -like 'Windows candidate checks*'}).Count) {
+    throw 'The full changelog must retain the Windows candidate note, outside the in-app release notes.'
+}
 if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../CHANGELOG.md')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../../plugins/swsd/assets/CHANGELOG.md')).Hash) {throw 'Bundled release notes must match CHANGELOG.md byte-for-byte.'}
 Write-Output 'PASS: allowlisted issue prefills exclude secrets and paths; credential copy; bundled offline changelog.'

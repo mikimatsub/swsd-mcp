@@ -10,6 +10,7 @@ $script:SwsdStartupLogHome = [IO.Path]::Combine([Environment]::GetFolderPath('Lo
 $script:SwsdStartupMutex = $null
 $script:SwsdWindowProperty = $null
 $script:SwsdReadySent = $false
+$script:SwsdPresentationError = $null
 function Get-SwsdInstanceName([string]$SetupHome) {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $hash = [Security.Cryptography.SHA256]::Create()
@@ -31,6 +32,29 @@ function Close-SwsdStartupMutex {
         $script:SwsdStartupMutex.ReleaseMutex()
         $script:SwsdStartupMutex.Dispose()
         $script:SwsdStartupMutex = $null
+    }
+}
+function Complete-SwsdPresentation([scriptblock]$RegisterWindow, [scriptblock]$CloseWindow) {
+    if ($script:SwsdPresentationCount -or $script:SwsdPresentationError) { return }
+    try {
+        & $RegisterWindow
+        if ($env:SWSD_SETUP_READY) {
+            $ready = [Threading.EventWaitHandle]::OpenExisting($env:SWSD_SETUP_READY)
+            try {
+                if (-not $ready.Set()) { throw 'Unable to acknowledge setup readiness.' }
+                $script:SwsdReadySent = $true
+            } finally { $ready.Dispose() }
+        }
+        $script:SwsdPresentationCount = 1
+    } catch {
+        $script:SwsdPresentationError = $_
+        & $CloseWindow
+    } finally { Close-SwsdStartupMutex }
+}
+function Get-SwsdStartupLog([string]$Category) {
+    if ((Get-Command Write-SwsdSetupLog -ErrorAction SilentlyContinue) -and
+        (Get-Command Assert-SwsdSafePath -ErrorAction SilentlyContinue)) {
+        Write-SwsdSetupLog 'startup' $Category
     }
 }
 try {
@@ -66,6 +90,9 @@ if ($isolatedUi) {
     $script:SwsdHome = Join-Path ([IO.Path]::GetTempPath()) ('swsd-ui-test-' + [guid]::NewGuid().ToString('N'))
     $script:SwsdCredentialTarget = 'swsd-mcp/ui-test-' + [guid]::NewGuid().ToString('N')
 }
+$script:SwsdShortcutDirectory = if ($isolatedUi) { Join-Path $script:SwsdHome 'test-shortcuts' }
+$script:SwsdLauncherDirectory = if ($isolatedUi) { Join-Path $script:SwsdHome 'test-programs\SWSD Setup' }
+if (-not ($isolatedUi -or $CheckOnly)) { Move-SwsdWorkingDirectory }
 $script:SwsdStartupLogHome = $script:SwsdHome
 $script:SwsdDiagnosticsLogPath = Get-SwsdDiagnosticsLogPath
 function Invoke-SwsdUninstallPrompt {
@@ -556,7 +583,9 @@ function Initialize-SwsdHelpImages {
         try {
             $bitmap = New-Object Windows.Media.Imaging.BitmapImage
             $bitmap.BeginInit(); $bitmap.CacheOption = 'OnLoad'
-            $bitmap.UriSource = New-Object Uri (Join-Path $script:SwsdAssetRoot ('jwt-help/' + $pair[1]))
+            $imagePath = Join-Path $script:SwsdAssetRoot ('jwt-help\' + $pair[1])
+            Assert-SwsdSafePath $imagePath
+            $bitmap.UriSource = New-Object Uri $imagePath
             $bitmap.EndInit(); $bitmap.Freeze(); $pair[0].Source = $bitmap
         } catch {
             $pair[0].Visibility = 'Collapsed'
@@ -643,7 +672,7 @@ function Format-SwsdFriendlyError([Exception]$Exception) {
         '\(401\)' { $friendly = 'SWSD rejected this token. Check that you copied the full JSON Web Token.'; break }
         '\(403\)' { $friendly = 'SWSD denied incident access. Ask your SWSD administrator to review your account permissions.'; break }
         '^SWSD returned HTTP \d{3}' { $friendly = 'SWSD could not complete the connection check. Check the selected region and service availability.'; break }
-        '^SWSD setup is already changing|^An existing Start shortcut' { $friendly = $message; break }
+        '^SWSD setup is already changing|^An existing Start shortcut|^The SWSD repair package is missing|^Open setup from the installed SWSD plugin' { $friendly = $message; break }
         'Connection failed|network|DNS|proxy' { $friendly = 'Connection failed. Check network access, proxy settings, and the selected SWSD region.'; break }
         '^No token is saved' { $friendly = 'No JSON Web Token is saved. Paste one into the masked field, then select Test.'; break }
         '^Paste your' { $friendly = 'Paste your JSON Web Token into the masked field first.'; break }
@@ -695,8 +724,14 @@ function Set-SwsdCell([string]$Id, [string]$Value, [string]$Chip, [string]$Kind)
     $label.Text = $Chip; $label.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$key)
     (Get-Variable "${Id}Chip" -ValueOnly -Scope Script).SetResourceReference([Windows.Controls.Border]::BackgroundProperty,($Kind+'Background'))
 }
+function Get-SwsdUiStatus {
+    Get-SwsdStatus -IncludeDesktop -ShortcutDirectory $script:SwsdShortcutDirectory -LauncherDirectory $script:SwsdLauncherDirectory
+}
+function Test-SwsdSetupNeeded($Status) {
+    return -not ($Status.toolsInstalled -and $Status.clientReady -and $Status.launcherReady)
+}
 function Update-SwsdDashboard {
-    $s = Get-SwsdStatus
+    $s = Get-SwsdUiStatus
     $selection = Get-SwsdProfileRow $s.profile
     $count = @(Get-SwsdProfileTools $s.profile).Count
     Set-SwsdCell 'Node' $(if ($s.nodeVersion) {'v' + $s.nodeVersion} else {'Not installed'}) $(if ($s.nodeSupported) {'✓ OK'} else {'Needed'}) $(if ($s.nodeSupported) {'Success'} else {'Warning'})
@@ -738,10 +773,11 @@ function Update-SwsdDashboard {
     if ($whatsNewPage.Visibility -ne 'Visible') {
         $pageTitle.Text = if ($toolsNav.IsChecked) {'Tools'} elseif ($firstRun -and -not $script:SwsdHelpOpen) {'Set up'} else {'Overview'}
     }
-    $readySteps = [int]$s.nodeSupported + [int]$s.toolsInstalled
+    $setupNeeded = Test-SwsdSetupNeeded $s
+    $readySteps = [int]$s.nodeSupported + [int](-not $setupNeeded)
     $setupProgress.Value = if ($readySteps -eq 2) {1.2} else {0.1}
-    $step1Description.Text = if ($readySteps -eq 2) {'Tools and Node.js are ready.'} elseif (-not $s.nodeSupported) {'Install the supported Node.js version, then install SWSD tools.'} else {'Install SWSD tools on this PC.'}
-    $setupInstall.Content = if ($readySteps -eq 2) {'✓ Done'} elseif (-not $s.nodeSupported) {'Install Node.js'} else {'Install tools'}
+    $step1Description.Text = if ($readySteps -eq 2) {'Tools and Node.js are ready.'} elseif (-not $s.nodeSupported) {'Install the supported Node.js version, then install SWSD tools.'} elseif ($s.toolsInstalled) {'Install or repair SWSD Setup and its Start shortcut.'} else {'Install SWSD tools on this PC.'}
+    $setupInstall.Content = if ($readySteps -eq 2) {'✓ Done'} elseif (-not $s.nodeSupported) {'Install Node.js'} elseif ($s.installedVersion -or $s.runtimeNeedsRepair) {'Repair'} else {'Install tools'}
     $setupInstall.Height = if ($readySteps -eq 2) {22} else {32}
     $setupInstall.FontSize = if ($readySteps -eq 2) {11.5} else {13}
     $setupInstall.SetResourceReference([Windows.Controls.Control]::BackgroundProperty,$(if ($readySteps -eq 2) {'SuccessBackground'} else {'Accent'}))
@@ -750,9 +786,9 @@ function Update-SwsdDashboard {
     $step1Number.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$(if ($readySteps -eq 2) {'SuccessText'} else {'AccentChipText'}))
     $step1Circle.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,$(if ($readySteps -eq 2) {'SuccessBackground'} else {'IconBackground'}))
     $step2Circle.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'IconBackground')
-    $healthTitle.Text = if ($verified -and $s.toolsInstalled -and $s.nodeSupported) {'Ready to use'} else {'Action needed'}
-    $healthDescription.Text = if ($script:SwsdTokenError) {'Update your JSON Web Token to finish connecting'} elseif (-not $verified) {'Test your JSON Web Token to verify the connection'} elseif ($updateKind -eq 'Warning') {'One update available'} else {'Connect your AI apps to SWSD'}
-    $good = [int]$s.nodeSupported + [int]$s.toolsInstalled + [int]$verified + 2 + [int]($updateKind -eq 'Success')
+    $healthTitle.Text = if ($verified -and -not $setupNeeded -and $s.nodeSupported) {'Ready to use'} else {'Action needed'}
+    $healthDescription.Text = if ($script:SwsdTokenError) {'Update your JSON Web Token to finish connecting'} elseif ($setupNeeded) {'Install or repair SWSD Setup'} elseif (-not $verified) {'Test your JSON Web Token to verify the connection'} elseif ($updateKind -eq 'Warning') {'One update available'} else {'Connect your AI apps to SWSD'}
+    $good = [int]$s.nodeSupported + [int](-not $setupNeeded) + [int]$verified + 2 + [int]($updateKind -eq 'Success')
     $healthCount.Text = "$good/6"
     $angle = [Math]::Min(359.9, 360 * $good / 6.0); $rad = $angle * [Math]::PI / 180
     $endX = 30 + 26 * [Math]::Sin($rad); $endY = 30 - 26 * [Math]::Cos($rad)
@@ -929,7 +965,9 @@ function Show-SwsdWhatsNew {
     $releaseNoteContent.Children.Clear()
     foreach ($part in (Get-SwsdReleaseNotes -AssetRoot $script:SwsdAssetRoot -ForDisplay)) {
         $block=New-Object Windows.Controls.TextBlock
-        $block.Text=($part.text -replace 'SolarWinds Service Desk','SWSD' -replace '\bJWTs\b','JSON Web Tokens' -replace '\bJWT\b','JSON Web Token' -replace '`','')
+        $plainText = $part.text -replace '(\*\*|__)(?=\S)(.+?)(?<=\S)\1','$2' `
+            -replace '(?<!\w)(\*|_)(?=\S)(.+?)(?<=\S)\1(?!\w)','$2' -replace '`',''
+        $block.Text = $plainText -replace 'SolarWinds Service Desk','SWSD' -replace '\bJWTs\b','JSON Web Tokens' -replace '\bJWT\b','JSON Web Token'
         $block.TextWrapping='Wrap'
         $block.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Text')
         switch ($part.kind) {
@@ -1041,10 +1079,11 @@ function Start-SwsdInstall {
         if ($ValidateHandlers) {
             $mockBody=(Get-Item ('Function:'+$operationFunction)).ScriptBlock.ToString()
             $mockFails=if ($Operation -eq 'Node') {$script:SwsdMockNodeFails} else {$script:SwsdMockInstallFails}
-            $mockCalls=$script:SwsdMockCalls; $mockResult=$script:SwsdMockLatestVersion
+            $mockCalls=$script:SwsdMockCalls
+            $mockResult=if ($Operation -eq 'Install') { $script:SwsdMockInstallWarning } else { $script:SwsdMockLatestVersion }
         }
         [void]$powershell.AddScript({
-            param($ScriptsRoot,$HomeOverride,$CredentialTarget,$MockBody,$MockFails,$MockCalls,$Operation,$OperationFunction,$MockResult)
+            param($ScriptsRoot,$HomeOverride,$CredentialTarget,$MockBody,$MockFails,$MockCalls,$Operation,$OperationFunction,$MockResult,$ShortcutDirectory,$LauncherDirectory)
             . "$ScriptsRoot\Common.ps1"
             $script:SwsdHome=$HomeOverride; $script:SwsdCredentialTarget=$CredentialTarget
             if ($MockBody) {
@@ -1054,10 +1093,12 @@ function Start-SwsdInstall {
             if ($Operation -eq 'CheckUpdates') { return Get-SwsdLatestVersion }
             if ($Operation -eq 'Node') { Install-SwsdNode; return }
             if ($Operation -eq 'Update') { Update-SwsdRuntime; return }
-            $sourceRoot=Split-Path $ScriptsRoot
-            if (Test-Path -LiteralPath (Join-Path $ScriptsRoot 'runtime/package.json')) { $sourceRoot=$ScriptsRoot }
-            Install-SwsdTools -SourceRoot $sourceRoot -Force
-        }).AddArgument($PSScriptRoot).AddArgument($script:SwsdHome).AddArgument($script:SwsdCredentialTarget).AddArgument($mockBody).AddArgument($mockFails).AddArgument($mockCalls).AddArgument($Operation).AddArgument($operationFunction).AddArgument($mockResult)
+            $sourceRoot = if ((Split-Path $ScriptsRoot -Leaf) -eq 'scripts') { Split-Path $ScriptsRoot } else { $ScriptsRoot }
+            $paths = @{}
+            if ($ShortcutDirectory) { $paths.ShortcutDirectory = $ShortcutDirectory }
+            if ($LauncherDirectory) { $paths.LauncherDirectory = $LauncherDirectory }
+            Install-SwsdTools -SourceRoot $sourceRoot -Force @paths
+        }).AddArgument($PSScriptRoot).AddArgument($script:SwsdHome).AddArgument($script:SwsdCredentialTarget).AddArgument($mockBody).AddArgument($mockFails).AddArgument($mockCalls).AddArgument($Operation).AddArgument($operationFunction).AddArgument($mockResult).AddArgument($script:SwsdShortcutDirectory).AddArgument($script:SwsdLauncherDirectory)
         $handle=$powershell.BeginInvoke()
         $script:SwsdInstallWorker=@{PowerShell=$powershell; Runspace=$runspace; Handle=$handle; Operation=$Operation}
         $script:SwsdInstallTimer.Start()
@@ -1096,7 +1137,10 @@ function Complete-SwsdInstall {
                 $toolsCount.Text = [string]$script:SwsdCatalog.Count
                 Set-SwsdProfileEditor $script:SwsdEditingProfilePath
                 Update-SwsdTools
-                Set-SwsdStatus -Kind success -Text 'Tools installed. Test your JSON Web Token next. Setup is also available from the Windows Start menu.'
+                $warning = $worker.PowerShell.Streams.Warning | Select-Object -Last 1
+                if ($warning) { Set-SwsdStatus -Kind warn -Text $warning.Message }
+                elseif ($worker.Operation -eq 'Update') { Set-SwsdStatus -Kind success -Text 'Tools installed. Test your JSON Web Token next.' }
+                else { Set-SwsdStatus -Kind success -Text 'Tools installed. Test your JSON Web Token next. Setup is also available from the Windows Start menu.' }
             }
         }
     } catch {
@@ -1205,21 +1249,14 @@ $form.Add_SourceInitialized({param($sender,$e) Invoke-SwsdSafe -Source 'SourceIn
     [SwsdDesktop.Windows]::ApplyRoundedCorners($script:SwsdHandle)
 }})
 $form.Add_DpiChanged({param($sender,$e) Invoke-SwsdSafe -Source 'DpiChanged' {$script:SwsdDeviceDpi=[int][Math]::Round($e.NewDpi.PixelsPerInchX)}})
-$form.Add_ContentRendered({param($sender,$e) Invoke-SwsdSafe -Source 'ContentRendered' {
-    if ($script:SwsdPresentationCount -eq 0) {
-        $script:SwsdPresentationCount=1
+$form.Add_ContentRendered({param($sender,$e)
+    Complete-SwsdPresentation {
         [void]$form.Activate(); [void][SwsdDesktop.Windows]::SetForegroundWindow($script:SwsdHandle)
         if ($script:SwsdWindowProperty -and -not [SwsdDesktop.Windows]::SetProp($script:SwsdHandle, $script:SwsdWindowProperty, [IntPtr]1)) {
             throw 'Unable to register the setup window.'
         }
-        if ($env:SWSD_SETUP_READY) {
-            $ready = [Threading.EventWaitHandle]::OpenExisting($env:SWSD_SETUP_READY)
-            try { [void]$ready.Set() } finally { $ready.Dispose() }
-            $script:SwsdReadySent = $true
-        }
-        Close-SwsdStartupMutex
-    }
-}})
+    } { $form.Close() }
+})
 $form.Add_PreviewKeyDown({param($sender,$e) Invoke-SwsdSafe -Source 'KeyDown' {
     if ($e.Key -eq 'F' -and [Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control) {$toolsNav.IsChecked=$true; [void]$search.Focus(); $search.SelectAll(); $e.Handled=$true}
     if ($e.Key -eq 'Escape' -and $script:SwsdHelpOpen) {Set-SwsdJwtHelp $false; [void]$tokenHelp.Focus(); $e.Handled=$true}
@@ -1228,7 +1265,11 @@ $form.Add_PreviewMouseDown({param($sender,$e) Invoke-SwsdSafe -Source 'DismissHe
     if ($script:SwsdHelpOpen -and -not $jwtFlyout.IsMouseOver -and -not $tokenHelp.IsMouseOver -and -not $findToken.IsMouseOver) {Set-SwsdJwtHelp $false}
 }})
 $install.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'InstallClick' {Start-SwsdInstall}})
-$setupInstall.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'SetupClick' {if (-not (Get-SwsdStatus).nodeSupported) {Invoke-SwsdNodeInstall} elseif (-not (Get-SwsdStatus).toolsInstalled) {Start-SwsdInstall}}})
+$setupInstall.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'SetupClick' {
+    $s = Get-SwsdUiStatus
+    if (-not $s.nodeSupported) { Invoke-SwsdNodeInstall }
+    elseif (Test-SwsdSetupNeeded $s) { Start-SwsdInstall }
+}})
 $checkUpdates.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'UpdateClick' {if (Test-SwsdUpdateAvailable) {Start-SwsdInstall -Operation Update} else {Start-SwsdInstall -Operation CheckUpdates}}})
 $nodeInstallButton.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'NodeClick' {Invoke-SwsdNodeInstall}})
 $test.Add_Click({param($sender,$e) Invoke-SwsdSafe -Source 'TestClick' {Invoke-SwsdTokenTest}})
@@ -1465,7 +1506,12 @@ function Test-SwsdUiControls {
     $installProbe=(Get-Item Function:Start-SwsdInstall).ScriptBlock
     $oldUpdateState=$script:SwsdUpdateState; $oldLatest=$script:SwsdLatestVersion
     try {
-        function script:Get-SwsdStatus {$s=& $script:SwsdStatusProbe; $s.installedVersion=$script:SwsdPackageVersion; return $s}
+        function script:Get-SwsdStatus {
+            param([switch]$IncludeDesktop, [string]$ShortcutDirectory, [string]$LauncherDirectory)
+            $s=& $script:SwsdStatusProbe @PSBoundParameters
+            $s.installedVersion=$script:SwsdPackageVersion
+            return $s
+        }
         function script:Start-SwsdInstall {param($Operation) $script:SwsdOperationProbe=$Operation}
         $v=[version]$script:SwsdPackageVersion
         $script:SwsdLatestVersion="$($v.Major).$($v.Minor).$($v.Build+1)"; $script:SwsdUpdateState='checked'
@@ -1536,14 +1582,17 @@ function Test-SwsdUiControls {
 
 ## [3.6.0] - 2026-12-07
 ### Fixed
-- Keep published notes visible.
+- Keep published notes visible. <!-- swsd-setup -->
+- An internal implementation note.
 '@
         $fixture | Set-Content -LiteralPath $fixturePath -Encoding UTF8
         Show-SwsdWhatsNew
         Assert-Swsd ($releaseNoteContent.Children.Count -eq 3 -and $releaseNoteContent.Children[0].Text -ceq '3.6.0 - 2026-12-07') 'Empty Unreleased notes must leave only the published release visible.'
-        $fixture.Replace('### Added', "### Added`n- Preview a new feature.") | Set-Content -LiteralPath $fixturePath -Encoding UTF8
+        ($fixture -replace '(?m)^### Added\r?$', "### Added`n- **Preview** a *new* feature for __SolarWinds Service Desk__ and _JWT_. <!-- swsd-setup -->") |
+            Set-Content -LiteralPath $fixturePath -Encoding UTF8
         Show-SwsdWhatsNew
-        Assert-Swsd ($releaseNoteContent.Children.Count -eq 6 -and $releaseNoteContent.Children[0].Text -ceq 'Upcoming' -and $releaseNoteContent.Children[2].Text -like '* Preview a new feature.') 'Populated Unreleased notes must appear under Upcoming.'
+        Assert-Swsd ($releaseNoteContent.Children.Count -eq 6 -and $releaseNoteContent.Children[0].Text -ceq 'Upcoming' -and
+            $releaseNoteContent.Children[2].Text -ceq '•  Preview a new feature for SWSD and JSON Web Token.') 'Upcoming notes must render emphasis and use SWSD wording.'
     } finally {
         $script:SwsdAssetRoot=$bundledAssetRoot
     }
@@ -1591,8 +1640,9 @@ function Set-SwsdPreviewFixture([string]$PreviewState) {
     # Deterministic presentation fixture. All credential operations stay in memory;
     # no network, installer, user settings or clipboard is available in this mode.
     function script:Get-SwsdStatus {
+        param([switch]$IncludeDesktop, [string]$ShortcutDirectory, [string]$LauncherDirectory)
         $s=Get-SwsdSettings
-        return [pscustomobject]@{nodePath=''; nodeVersion='24.15.0'; nodeSupported=$true; toolsInstalled=$true; credentialSaved=[SwsdDesktop.Credentials]::Exists($script:SwsdCredentialTarget); credentialAvailable=$true; packageVersion=$script:SwsdPackageVersion; installedVersion=$script:SwsdPackageVersion; profile=$s.profile; region=$(if ($s.baseUrl -eq 'https://apieu.samanage.com') {'EU'} else {'US'}); baseUrl=$s.baseUrl}
+        return [pscustomobject]@{nodePath=''; nodeVersion='24.15.0'; nodeSupported=$true; toolsInstalled=$true; runtimeNeedsRepair=$false; clientReady=$true; launcherReady=$true; credentialSaved=[SwsdDesktop.Credentials]::Exists($script:SwsdCredentialTarget); credentialAvailable=$true; packageVersion=$script:SwsdPackageVersion; installedVersion=$script:SwsdPackageVersion; profile=$s.profile; region=$(if ($s.baseUrl -eq 'https://apieu.samanage.com') {'EU'} else {'US'}); baseUrl=$s.baseUrl}
     }
     function script:Test-SwsdToken {throw 'Network is forbidden in window validation.'}
     function script:Get-SwsdVerifiedIdentity {throw 'Network is forbidden in window validation.'}
@@ -1655,17 +1705,23 @@ if ($ValidateUi) {
 } elseif ($ValidateHandlers) {
     $script:SwsdMockCalls=New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
     $script:SwsdMockInstallFails=$false; $script:SwsdMockNodeFails=$false
+    $script:SwsdMockInstallWarning=$null
     $script:SwsdMockLatestVersion=$script:SwsdPackageVersion
     $script:SwsdMockNodeSupported=$false; $script:SwsdMockNodeConfirm='Yes'; $script:SwsdMockRemoveConfirm='Yes'
     $script:SwsdMockTokenFails=$false; $script:SwsdClipboardText=$null
     $script:SwsdRealGetStatus=(Get-Item Function:Get-SwsdStatus).ScriptBlock
-    function script:Get-SwsdStatus {$s=& $script:SwsdRealGetStatus; $s.nodeSupported=$script:SwsdMockNodeSupported; return $s}
+    function script:Get-SwsdStatus {
+        param([switch]$IncludeDesktop, [string]$ShortcutDirectory, [string]$LauncherDirectory)
+        $s=& $script:SwsdRealGetStatus @PSBoundParameters
+        $s.nodeSupported=$script:SwsdMockNodeSupported
+        return $s
+    }
     function script:Get-SwsdLatestVersion {$script:SwsdMockCalls.Enqueue('update-check'); Start-Sleep -Milliseconds 350; if ($script:SwsdMockInstallFails) {throw 'Synthetic worker failure.'}; return $script:SwsdMockLatestVersion}
     function script:Install-SwsdNode {$script:SwsdMockCalls.Enqueue('node-install'); Start-Sleep -Milliseconds 350; if ($script:SwsdMockInstallFails) {throw 'Node.js installation failed.'}}
     function script:Confirm-SwsdNodeInstall {$script:SwsdMockCalls.Enqueue('node-confirm'); return $script:SwsdMockNodeConfirm}
     function script:Confirm-SwsdRemove {return $script:SwsdMockRemoveConfirm}
     function script:Install-SwsdTools {
-        param($SourceRoot,[switch]$Force)
+        param($SourceRoot,[switch]$Force,$ShortcutDirectory,$LauncherDirectory)
         if (-not $Force) {throw 'Repair must force installation.'}
         $script:SwsdMockCalls.Enqueue('install'); Start-Sleep -Milliseconds 350
         if ($script:SwsdMockInstallFails) {throw 'mock install failure'}
@@ -1673,6 +1729,7 @@ if ($ValidateUi) {
         New-Item -ItemType Directory -Path (Split-Path $entry) -Force | Out-Null
         Set-Content -LiteralPath $entry -Value '// isolated UI fixture'
         @{version=$script:SwsdPackageVersion} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path (Split-Path (Split-Path $entry)) 'package.json')
+        if ($script:SwsdMockLatestVersion) { Write-Warning $script:SwsdMockLatestVersion }
     }
     function script:Update-SwsdRuntime {
         $script:SwsdMockCalls.Enqueue('update-latest'); Start-Sleep -Milliseconds 350
@@ -1751,6 +1808,22 @@ if ($ValidateUi) {
     Assert-SwsdAction $nodeInstallButton 'Node.js installed' -Worker
     $script:SwsdMockNodeSupported=$true
     Assert-SwsdAction $nodeInstallButton 'already installed'
+    $olderClient = Join-Path $script:SwsdHome 'client\3.4.5'
+    [void][IO.Directory]::CreateDirectory($olderClient)
+    Write-SwsdAtomicText (Join-Path (Split-Path $olderClient) 'active.txt') '3.4.5'
+    $s = Get-SwsdUiStatus
+    Assert-Swsd ($s.toolsInstalled -and -not $s.clientReady -and -not $s.launcherReady -and -not $s.credentialSaved) 'A healthy runtime and old desktop installation must be reported separately.'
+    Update-SwsdDashboard
+    Assert-Swsd ($setup.Visibility -eq 'Visible' -and $setupInstall.Content -eq 'Repair' -and $setupInstall.IsEnabled) 'Repair must be available before saving a JSON Web Token.'
+    $runtimePointer = Join-Path $script:SwsdHome 'runtime\active.txt'
+    $activeRuntime = Get-SwsdActiveVersion
+    Write-SwsdAtomicText $runtimePointer 'invalid'
+    Update-SwsdDashboard
+    Assert-Swsd ((Get-SwsdUiStatus).runtimeNeedsRepair -and $setupInstall.Content -eq 'Repair') 'An invalid runtime selection must offer Repair.'
+    Write-SwsdAtomicText $runtimePointer $activeRuntime
+    $script:SwsdMockInstallWarning='SWSD Setup could not install its Start launcher.'
+    Assert-SwsdAction $setupInstall 'could not install its Start launcher' -Worker
+    $script:SwsdMockInstallWarning=$null
     $secret='synthetic'+[guid]::NewGuid().ToString('N')
     $tokenBox.Password=$secret
     Assert-SwsdAction $test 'Connected as' -Worker
@@ -1805,6 +1878,32 @@ if ($ValidateUi) {
     Invoke-SwsdSafe -Source 'probe' {throw 'synthetic handler crash'}
     Assert-Swsd ($status.Text -like '*Something went wrong*' -and $test.IsEnabled) 'Last-resort handler did not recover.'
     $script:SwsdHandlerErrors=@()
+    # Exercise first presentation without showing a WPF window or a dialog.
+    $startupName = 'Swsd.Setup.Handshake.Test.' + [guid]::NewGuid().ToString('N')
+    $originalReady = $env:SWSD_SETUP_READY
+    try {
+        foreach ($failure in @('registration', 'acknowledgment')) {
+            $script:SwsdStartupMutex = Enter-SwsdSetupMutex $startupName
+            $script:SwsdPresentationError = $null
+            $script:SwsdPresentationCount = 0
+            $script:SwsdReadySent = $false
+            $script:SwsdClosedOnStartup = $false
+            $env:SWSD_SETUP_READY = if ($failure -eq 'acknowledgment') { "Local\$startupName.Missing" }
+            Complete-SwsdPresentation { if ($failure -eq 'registration') { throw 'Registration failed.' } } { $script:SwsdClosedOnStartup = $true }
+            Assert-Swsd ($script:SwsdPresentationError -and $script:SwsdClosedOnStartup -and -not $script:SwsdStartupMutex -and
+                -not $script:SwsdPresentationCount -and -not $script:SwsdReadySent) "Presentation must close and release startup on $failure failure."
+        }
+        $script:SwsdPresentationError = $null
+        $env:SWSD_SETUP_READY = "Local\$startupName.Ready"
+        $signal = [Threading.EventWaitHandle]::new($false, 'ManualReset', $env:SWSD_SETUP_READY)
+        try {
+            Complete-SwsdPresentation {} { throw 'Successful startup must leave the window open.' }
+            Assert-Swsd ($signal.WaitOne(0) -and $script:SwsdReadySent -and $script:SwsdPresentationCount -eq 1) 'Presentation must complete after acknowledging readiness.'
+        } finally { $signal.Dispose() }
+    } finally {
+        Close-SwsdStartupMutex
+        $env:SWSD_SETUP_READY = $originalReady
+    }
     Write-Output 'PASS: actual WPF events under StrictMode; isolated credential save/test/remove, failure/rollback and region invalidation; mocked clipboard diagnostics/prompt; redaction; background install/update/Node failure/retry, responsive timer, duplicate and close guards; profile persistence; friendly error recovery.'
 } elseif ($ValidateWindow) {
     Set-SwsdPreviewFixture $PreviewState
@@ -1947,6 +2046,7 @@ if ($ValidateUi) {
 } else {
     $themeTimer.Start()
     [void]$form.ShowDialog()
+    if ($script:SwsdPresentationError) { throw $script:SwsdPresentationError }
 }
 } finally {
     $themeTimer.Stop(); $script:SwsdInstallTimer.Stop(); $tokenBox.Clear()
@@ -1973,13 +2073,7 @@ if ($ValidateUi) {
             'SWSD Setup closed before it could open its window. Open the installed SWSD plugin and choose Set up SWSD on this computer. If setup still cannot open, ask IT to repair the installation.'
         }
         try {
-            $log = Join-Path $script:SwsdStartupLogHome 'logs\swsd-settings.log'
-            if (Get-Command Write-SwsdSetupLog -ErrorAction SilentlyContinue) {
-                $log = Write-SwsdSetupLog 'startup' $(if ($policy) {'script-policy'} else {'startup-error'})
-            } else {
-                [void][IO.Directory]::CreateDirectory((Split-Path $log))
-                [IO.File]::AppendAllText($log, ('{0:o} [startup] common-load-error' -f [DateTime]::UtcNow) + [Environment]::NewLine)
-            }
+            $log = Get-SwsdStartupLog $(if ($policy) {'script-policy'} else {'startup-error'})
             if ($log) { $message += [Environment]::NewLine + [Environment]::NewLine + 'Diagnostic log: ' + $log }
         } catch {}
         Add-Type -AssemblyName System.Windows.Forms

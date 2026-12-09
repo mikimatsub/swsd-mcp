@@ -150,11 +150,14 @@ function Get-SwsdAssetRoot {
 }
 
 function Get-SwsdRuntimeCatalog {
-    $catalog = Get-Content -LiteralPath (Join-Path (Get-SwsdAssetRoot) 'tool-catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $entryPoint = Get-SwsdEntryPoint
-    $manifest = Join-Path (Split-Path $entryPoint) 'config/profiles.js'
-    $script:SwsdCatalogEstimated = $false
-    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    $catalogPath = Join-Path (Get-SwsdAssetRoot) 'tool-catalog.json'
+    Assert-SwsdSafePath $catalogPath
+    $catalog = Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $version = Get-SwsdActiveVersion
+    $runtime = if ($version) { Get-SwsdRuntimePaths (Join-Path $script:SwsdHome "runtime\$version") }
+    $manifest = if ($runtime -and (Get-SwsdRuntimeVersion $runtime -RequireEntry) -eq $version) { $runtime.Profiles }
+    $script:SwsdCatalogEstimated = -not $runtime
+    if ($manifest -and [IO.File]::Exists($manifest)) {
         if ($script:SwsdManifestPath -ne $manifest) {
             $script:SwsdRuntimeProfiles = $null
             try {
@@ -175,11 +178,11 @@ function Get-SwsdRuntimeCatalog {
             if ($known.Count) { return $known }
         }
         $script:SwsdCatalogEstimated = $true
-    } elseif (Test-Path -LiteralPath $entryPoint -PathType Leaf) {
+    } elseif ($runtime -and [IO.File]::Exists($runtime.Entry)) {
         $script:SwsdCatalogEstimated = $true
     }
     # Before installation, show the selections available in the bundled runtime.
-    $version = [version](Get-SwsdActiveVersion)
+    $version = [version]$script:SwsdPackageVersion
     return @($catalog | Where-Object {
         $minimum = $_.PSObject.Properties['minimumRuntimeVersion']
         -not $minimum -or [version]$minimum.Value -le $version
@@ -517,29 +520,66 @@ function Get-SwsdNode {
 
 function Get-SwsdEntryPoint {
     $version = Get-SwsdActiveVersion
-    return Join-Path $script:SwsdHome "runtime\$version\node_modules\swsd-mcp\dist\cli.js"
+    if ($version) {
+        $runtime = Get-SwsdRuntimePaths (Join-Path $script:SwsdHome "runtime\$version")
+        if ($runtime) { return $runtime.Entry }
+    }
 }
 
 function Get-SwsdActiveVersion {
     $path = Join-Path $script:SwsdHome 'runtime\active.txt'
-    if (Test-Path -LiteralPath $path -PathType Leaf) {
-        $value = (Get-Content -LiteralPath $path -Raw -Encoding UTF8).Trim()
-        if ($value -match '^\d+\.\d+\.\d+$') { return $value }
-    }
+    try {
+        Assert-SwsdSafePath $path
+        if ([IO.File]::Exists($path)) {
+            $value = [IO.File]::ReadAllText($path).Trim()
+            $version = $null
+            if ($value -match '^\d+\.\d+\.\d+$' -and [version]::TryParse($value, [ref]$version)) { return $value }
+            return $null
+        }
+        if ([IO.Directory]::Exists($path)) { return $null }
+    } catch { return $null }
     return $script:SwsdPackageVersion
+}
+
+function Get-SwsdRuntimePaths([string]$Directory) {
+    try {
+        $module = Join-Path $Directory 'node_modules\swsd-mcp'
+        $paths = @{
+            Manifest = Join-Path $module 'package.json'
+            Entry = Join-Path $module 'dist\cli.js'
+            Profiles = Join-Path $module 'dist\config\profiles.js'
+        }
+        foreach ($path in $paths.Values) { Assert-SwsdSafePath $path }
+        return $paths
+    } catch { return $null }
+}
+
+function Get-SwsdRuntimeVersion($Paths, [switch]$RequireEntry) {
+    if (-not $Paths -or ($RequireEntry -and -not [IO.File]::Exists($Paths.Entry))) { return $null }
+    try {
+        $package = [IO.File]::ReadAllText($Paths.Manifest) | ConvertFrom-Json
+        $version = $null
+        if ($package.version -match '^\d+\.\d+\.\d+$' -and [version]::TryParse($package.version, [ref]$version)) { return $package.version }
+    } catch { return $null }
+}
+
+function Assert-SwsdRuntimePointer {
+    foreach ($file in 'active.txt', 'previous.txt') {
+        $path = Join-Path $script:SwsdHome "runtime\$file"
+        Assert-SwsdSafePath $path
+        if ([IO.Directory]::Exists($path)) { throw 'SWSD setup could not update the installed tools. Ask IT to review the installation.' }
+    }
 }
 
 function Set-SwsdActiveVersion([string]$Version) {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Tool installation failed: The requested version is invalid.' }
     $runtime = Join-Path $script:SwsdHome "runtime\$Version"
-    $pkg = Get-Content -LiteralPath (Join-Path $runtime 'node_modules\swsd-mcp\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($pkg.version -ne $Version -or -not (Test-Path -LiteralPath (Join-Path $runtime 'node_modules\swsd-mcp\dist\cli.js') -PathType Leaf)) { throw 'The SWSD server installation is incomplete.' }
+    if ((Get-SwsdRuntimeVersion (Get-SwsdRuntimePaths $runtime) -RequireEntry) -ne $Version) { throw 'The SWSD server installation is incomplete.' }
+    Assert-SwsdRuntimePointer
     $temporary = Join-Path $script:SwsdHome ('runtime\active-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Set-Content -LiteralPath $temporary -Value $Version -Encoding ASCII
         $active=Join-Path $script:SwsdHome 'runtime\active.txt'
-        Assert-SwsdSafePath $active
-        Assert-SwsdSafePath (Join-Path $script:SwsdHome 'runtime\previous.txt')
         if (Test-Path -LiteralPath $active -PathType Leaf) { [IO.File]::Replace($temporary,$active,(Join-Path $script:SwsdHome 'runtime\previous.txt')) }
         else { [IO.File]::Move($temporary,$active) }
     } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
@@ -611,13 +651,9 @@ function Get-SwsdVerifiedIdentity {
 
 function Get-SwsdInstalledVersion {
     $version = Get-SwsdActiveVersion
-    $packageJson = Join-Path $script:SwsdHome "runtime\$version\node_modules\swsd-mcp\package.json"
-    if (-not (Test-Path -LiteralPath $packageJson)) { return $null }
-    try {
-        $pkg = Get-Content -LiteralPath $packageJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($pkg.version -eq $version) { return $pkg.version }
-        return $null
-    } catch { return $null }
+    if ($version -and (Get-SwsdRuntimeVersion (Get-SwsdRuntimePaths (Join-Path $script:SwsdHome "runtime\$version"))) -eq $version) {
+        return $version
+    }
 }
 
 function Get-SwsdLatestVersion {
@@ -718,30 +754,23 @@ function Install-SwsdNode {
 }
 
 function Get-SwsdStatus {
+    param([switch]$IncludeDesktop, [string]$ShortcutDirectory, [string]$LauncherDirectory)
     $node = Get-SwsdNodeInfo
     $entryPoint = Get-SwsdEntryPoint
-    $toolsInstalled = Test-Path -LiteralPath $entryPoint -PathType Leaf
-    $installedVersion = $null
-    if ($toolsInstalled) {
-        try {
-            $manifestPath = Join-Path (Split-Path (Split-Path $entryPoint)) 'package.json'
-            $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            $installedVersion = [string]$manifest.version
-            $toolsInstalled = ($installedVersion -eq (Get-SwsdActiveVersion))
-        } catch { $toolsInstalled = $false }
-    }
+    $installedVersion = Get-SwsdInstalledVersion
+    $toolsInstalled = [bool]($installedVersion -and [IO.File]::Exists($entryPoint))
     if (-not $installedVersion) {
         # An older or newer runtime may be installed side by side; report it as needing repair, not missing.
         try {
-            $other = Get-ChildItem -LiteralPath (Join-Path $script:SwsdHome 'runtime') -Directory -ErrorAction Stop |
-                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'node_modules\swsd-mcp\dist\cli.js') -PathType Leaf } |
-                Select-Object -First 1
-            if ($other) {
-                $otherPkg = Get-Content -LiteralPath (Join-Path $other.FullName 'node_modules\swsd-mcp\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ([string]$otherPkg.version -match '^\d+\.\d+\.\d+$') { $installedVersion = [string]$otherPkg.version }
+            $runtimeRoot = Join-Path $script:SwsdHome 'runtime'
+            Assert-SwsdSafePath $runtimeRoot
+            foreach ($other in Get-ChildItem -LiteralPath $runtimeRoot -Directory -ErrorAction Stop) {
+                $reported = Get-SwsdRuntimeVersion (Get-SwsdRuntimePaths $other.FullName) -RequireEntry
+                if ($reported -and $reported -eq $other.Name) { $installedVersion = $reported; break }
             }
         } catch {}
     }
+    $desktop = if ($IncludeDesktop) { Get-SwsdDesktopStatus $ShortcutDirectory $LauncherDirectory }
     $credentialSaved = $false
     $credentialAvailable = $true
     try { $credentialSaved = [SwsdDesktop.Credentials]::Exists($script:SwsdCredentialTarget) }
@@ -753,6 +782,9 @@ function Get-SwsdStatus {
         nodeSupported   = $node.supported
         nodeVersion     = [string]$node.version
         toolsInstalled  = $toolsInstalled
+        runtimeNeedsRepair = -not $entryPoint
+        clientReady     = $IncludeDesktop -and $desktop.ClientReady
+        launcherReady   = $IncludeDesktop -and $desktop.LauncherReady
         credentialSaved = $credentialSaved
         credentialAvailable = $credentialAvailable
         packageVersion  = $script:SwsdPackageVersion
@@ -893,7 +925,10 @@ function Get-SwsdReleaseNotes([string]$AssetRoot = (Get-SwsdAssetRoot), [switch]
             if ($version) { $result += $version; $version = $null }
             if ($section) { $result += $section; $section = $null }
             if ($subheading) { $result += $subheading; $subheading = $null }
-            $item = @{kind='item'; text=$Matches[1]}
+            $body = $Matches[1]
+            $tag = ' <!-- swsd-setup -->'
+            $item = @{kind='item'; text=$body; display=$body.EndsWith($tag)}
+            if ($item.display) { $item.text = $body.Substring(0, $body.Length - $tag.Length) }
             $result += $item
         } elseif ($item -and $line -match '^\s{2,}(\S.*)$') {
             $item.text += ' ' + $Matches[1]
@@ -901,17 +936,13 @@ function Get-SwsdReleaseNotes([string]$AssetRoot = (Get-SwsdAssetRoot), [switch]
     }
     if (-not $ForDisplay) { return $result }
     $version = $section = $subheading = $null
-    $skipGroup = $false
     foreach ($part in $result) {
         switch ($part.kind) {
-            version { $version=$part; $section=$subheading=$null; $skipGroup=$false }
-            section { $section=$part; $subheading=$null; $skipGroup=$false }
-            subheading {
-                $subheading=$part
-                $skipGroup=$part.text -match '^(Internal\b|Tests\b)'
-            }
+            version { $version=$part; $section=$subheading=$null }
+            section { $section=$part; $subheading=$null }
+            subheading { $subheading=$part }
             item {
-                if ($skipGroup -or $part.text -match '\b(tests|AI agents?|developers?|plugin promotion|administrator promotion)\b') { continue }
+                if (-not $part.display) { continue }
                 if ($version) { $version; $version=$null }
                 if ($section) { $section; $section=$null }
                 if ($subheading) { $subheading; $subheading=$null }
@@ -954,13 +985,13 @@ function Update-SwsdRuntimeInstallation {
     $latest = Get-SwsdLatestVersion
     if (-not $latest -or $latest -notmatch '^\d+\.\d+\.\d+$') { throw 'Tool installation failed: Could not check the latest published version. Try again.' }
     $runtimeRoot = Join-Path $script:SwsdHome 'runtime'
-    Assert-SwsdSafePath $runtimeRoot
+    Assert-SwsdRuntimePointer
     New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
     $integrity = Invoke-SwsdNpm -Arguments ("view swsd-mcp@$latest dist.integrity") -WorkingDirectory $runtimeRoot
     if ($integrity -notmatch '^sha512-[A-Za-z0-9+/]+={0,2}$') { throw 'Tool installation failed: The npm registry did not supply valid package integrity. Try again later.' }
     $runtime = Join-Path $runtimeRoot $latest
     if (Test-Path -LiteralPath $runtime) {
-        if ((Get-SwsdActiveVersion) -eq $latest -and (Get-SwsdInstalledVersion) -eq $latest -and (Test-Path -LiteralPath (Get-SwsdEntryPoint) -PathType Leaf)) { return }
+        if ((Get-SwsdInstalledVersion) -eq $latest -and [IO.File]::Exists((Get-SwsdEntryPoint))) { return }
         throw 'Tool installation failed: That version already has an incomplete or inactive installation. Your current tools remain available.'
     }
     # Install in isolation, then rename into the exact version directory. No
@@ -985,9 +1016,8 @@ function Update-SwsdRuntimeInstallation {
     $lockHash=(Get-FileHash -LiteralPath (Join-Path $stage 'package-lock.json') -Algorithm SHA256).Hash
     $null = Invoke-SwsdNpm -Arguments 'ci --ignore-scripts --strict-peer-deps --no-audit --no-fund' -WorkingDirectory $stage
     try {
-        $pkg = Get-Content -LiteralPath (Join-Path $stage 'node_modules\swsd-mcp\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($pkg.version -ne $latest -or $lockHash -ne (Get-FileHash -LiteralPath (Join-Path $stage 'package-lock.json') -Algorithm SHA256).Hash -or
-            -not (Test-Path -LiteralPath (Join-Path $stage 'node_modules\swsd-mcp\dist\cli.js') -PathType Leaf)) { throw 'invalid installation' }
+        if ((Get-SwsdRuntimeVersion (Get-SwsdRuntimePaths $stage) -RequireEntry) -ne $latest -or
+            $lockHash -ne (Get-FileHash -LiteralPath (Join-Path $stage 'package-lock.json') -Algorithm SHA256).Hash) { throw 'invalid installation' }
     } catch { throw 'Tool installation failed: The installed tools did not pass version and integrity checks. Your previous tools remain available.' }
     try {
         Move-Item -LiteralPath $stage -Destination $runtime
@@ -1103,7 +1133,19 @@ function Get-SwsdPowerShellPath {
     return Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 }
 
-function Test-SwsdOwnedShortcut($Link, [string]$Launcher) {
+function Get-SwsdLauncherInstallDirectory {
+    try { return Get-SwsdLauncherDirectory }
+    catch { return Join-Path (Split-Path $script:SwsdHome) 'Programs\SWSD Setup' }
+}
+
+function Move-SwsdWorkingDirectory {
+    # PowerShell's provider location and the process's Win32 directory can differ.
+    $profileDirectory = [Environment]::GetFolderPath('UserProfile')
+    Set-Location -LiteralPath $profileDirectory
+    [Environment]::CurrentDirectory = $profileDirectory
+}
+
+function Test-SwsdOwnedShortcut($Link, [string]$Launcher, [switch]$LegacyName) {
     try {
         $target = [IO.Path]::GetFullPath($Link.TargetPath)
         if ($target -eq $Launcher -and -not $Link.Arguments) { return $true }
@@ -1111,59 +1153,84 @@ function Test-SwsdOwnedShortcut($Link, [string]$Launcher) {
             $Link.Arguments -notmatch '^\s*-NoProfile\s+-STA\s+-WindowStyle\s+Hidden\s+-File\s+"([^"]+)"\s*$') { return $false }
         $scriptPath = [IO.Path]::GetFullPath($Matches[1])
         $clientRoot = Join-Path $script:SwsdHome 'client'
+        $legacyScript = Join-Path (Split-Path $script:SwsdHome) 'GAIConsultants\SWSD-MCP\client\2.3.3\Manage-Swsd.ps1'
+        if ($LegacyName -and $Link.Arguments -eq ('-NoProfile -STA -WindowStyle Hidden -File "' + $legacyScript + '"')) {
+            return $true
+        }
         return $scriptPath -match ('^' + [regex]::Escape($clientRoot) + '\\\d+\.\d+\.\d+\\Manage-Swsd\.ps1$')
     } catch { return $false }
 }
 
 function Set-SwsdShortcut {
-    param([string]$Directory, [string]$Launcher, [string]$SetupScript, [string]$LauncherDirectory, [string]$PackageScript)
+    param([string]$Directory, [string]$Launcher, [string]$LauncherDirectory, [string]$PackageScript, [string]$PreviousPackageScript)
     Assert-SwsdSafePath $Directory
     [void][IO.Directory]::CreateDirectory($Directory)
     $powerShell = Get-SwsdPowerShellPath
     $target = if ($Launcher) { $Launcher } else { $powerShell }
-    $working = if ($Launcher) { [IO.Path]::GetDirectoryName($Launcher) } else { [IO.Path]::GetDirectoryName($SetupScript) }
-    $arguments = if ($Launcher) { '' } else { '-NoProfile -STA -WindowStyle Hidden -File "' + $SetupScript + '"' }
+    $working = [Environment]::GetFolderPath('UserProfile')
+    $arguments = if ($Launcher) { '' } else { '-NoProfile -STA -WindowStyle Hidden -File "' + $PackageScript + '"' }
     $shell = New-Object -ComObject WScript.Shell
     $path = Join-Path $Directory 'SWSD Setup.lnk'
     Assert-SwsdSafePath $path
     $ownerTarget = if ($Launcher) { $Launcher } else { Join-Path $LauncherDirectory 'SwsdSetup.exe' }
     if ([IO.File]::Exists($path)) {
         $existing = $shell.CreateShortcut($path)
+        $packageOwned = $existing.TargetPath -eq $powerShell -and @($PackageScript, $PreviousPackageScript).Where({
+            $_ -and $existing.Arguments -ceq ('-NoProfile -STA -WindowStyle Hidden -File "' + $_ + '"')
+        }).Count
         if (-not (Test-SwsdOwnedShortcut $existing $ownerTarget) -and
-            -not ($PackageScript -and $existing.TargetPath -eq $powerShell -and
-                $existing.Arguments -eq ('-NoProfile -STA -WindowStyle Hidden -File "' + $PackageScript + '"'))) {
+            -not $packageOwned) {
             throw 'An existing Start shortcut named SWSD Setup belongs to another app. Rename it and try again.'
         }
+        $linkCurrent = $existing.TargetPath -eq $target -and $existing.WorkingDirectory -eq $working -and
+            $existing.Arguments -ceq $arguments -and $existing.IconLocation -eq "$powerShell,0"
     }
-    $stage = Join-Path $Directory ('swsd-' + [guid]::NewGuid().ToString('N') + '.lnk')
-    try {
-        $link = $shell.CreateShortcut($stage)
-        $link.TargetPath = $target
-        $link.WorkingDirectory = $working
-        $link.Arguments = $arguments
-        $link.IconLocation = "$powerShell,0"
-        $link.Description = 'Set up, test, replace, or remove your SWSD connection'
-        $link.Save()
-        foreach ($check in @($stage, $path)) {
-            if ($check -eq $path) {
-                if ([IO.File]::Exists($path)) { [IO.File]::Replace($stage, $path, ($stage + ".bak")); [IO.File]::Delete($stage + ".bak") }
-                else { [IO.File]::Move($stage, $path) }
+    if (-not [IO.File]::Exists($path) -or -not $linkCurrent) {
+        $stage = Join-Path $Directory ('swsd-' + [guid]::NewGuid().ToString('N') + '.lnk')
+        try {
+            $link = $shell.CreateShortcut($stage)
+            $link.TargetPath = $target
+            $link.WorkingDirectory = $working
+            $link.Arguments = $arguments
+            $link.IconLocation = "$powerShell,0"
+            $link.Description = 'Set up, test, replace, or remove your SWSD connection'
+            $link.Save()
+            foreach ($check in @($stage, $path)) {
+                if ($check -eq $path) {
+                    if ([IO.File]::Exists($path)) { [IO.File]::Replace($stage, $path, ($stage + ".bak")); [IO.File]::Delete($stage + ".bak") }
+                    else { [IO.File]::Move($stage, $path) }
+                }
+                $saved = $shell.CreateShortcut($check)
+                if (-not [IO.File]::Exists($check) -or $saved.TargetPath -ne $target -or $saved.WorkingDirectory -ne $working -or
+                    $saved.Arguments -cne $arguments -or $saved.IconLocation -ne "$powerShell,0") {
+                    throw 'SWSD setup could not verify its Start shortcut. Ask IT to check the per-user Programs folder.'
+                }
             }
-            $saved = $shell.CreateShortcut($check)
-            if (-not [IO.File]::Exists($check) -or $saved.TargetPath -ne $target -or $saved.WorkingDirectory -ne $working -or
-                $saved.Arguments -cne $arguments -or $saved.IconLocation -ne "$powerShell,0") {
-                throw 'SWSD setup could not verify its Start shortcut. Ask IT to check the per-user Programs folder.'
-            }
-        }
-    } finally { [IO.File]::Delete($stage) }
+        } finally { [IO.File]::Delete($stage) }
+    }
     $legacy = Join-Path $Directory 'SolarWinds Service Desk Setup.lnk'
     if ([IO.File]::Exists($legacy)) {
         try { Assert-SwsdSafePath $legacy } catch { return }
-        if (Test-SwsdOwnedShortcut ($shell.CreateShortcut($legacy)) $ownerTarget) { [IO.File]::Delete($legacy) }
+        if (Test-SwsdOwnedShortcut ($shell.CreateShortcut($legacy)) $ownerTarget -LegacyName) { [IO.File]::Delete($legacy) }
     }
 }
 
-function Install-SwsdLauncher([string]$Directory, [string]$Scripts, [bool]$PackageSource) {
+function Get-SwsdVerifiedLauncher([string]$Directory, [string]$Source) {
+    try {
+        $launcher = Join-Path $Directory 'SwsdSetup.exe'
+        $hashFile = Join-Path $Directory 'launcher.sha256'
+        $homeFile = Join-Path $Directory 'setup-home.txt'
+        foreach ($file in @($launcher, $hashFile, $homeFile)) { Assert-SwsdSafePath $file }
+        if ([IO.File]::ReadAllText($homeFile).TrimEnd("`r", "`n") -ne $script:SwsdHome) { return $null }
+        $hashes = [IO.File]::ReadAllText($hashFile).Trim() -split ' '
+        if ($hashes.Count -ne 2 -or $hashes[0] -notmatch '^[A-F0-9]{64}$' -or
+            $hashes[1] -ne (Get-FileHash -LiteralPath $launcher).Hash) { return $null }
+        if ($Source -and $hashes[0] -ne (Get-FileHash -LiteralPath $Source).Hash) { return $null }
+        return $launcher
+    } catch { return $null }
+}
+
+function Install-SwsdLauncher([string]$Directory, [string]$Scripts) {
     Assert-SwsdSafePath $Directory
     [void][IO.Directory]::CreateDirectory($Directory)
     $launcher = Join-Path $Directory 'SwsdSetup.exe'
@@ -1171,10 +1238,12 @@ function Install-SwsdLauncher([string]$Directory, [string]$Scripts, [bool]$Packa
     $hashFile = Join-Path $Directory 'launcher.sha256'
     Assert-SwsdSafePath $launcher
     Assert-SwsdSafePath $hashFile
+    Write-SwsdAtomicText (Join-Path $Directory 'setup-home.txt') $script:SwsdHome
     $hash = (Get-FileHash -LiteralPath $source).Hash
     if (-not ([IO.File]::Exists($launcher) -and [IO.File]::Exists($hashFile) -and
         [IO.File]::ReadAllText($hashFile).Trim() -eq "$hash $((Get-FileHash -LiteralPath $launcher).Hash)")) {
         $stage = Join-Path $Directory ('compile-' + [guid]::NewGuid().ToString('N') + '.exe')
+        $backup = $stage + '.bak'
         try {
             $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
             $start = New-Object Diagnostics.ProcessStartInfo
@@ -1189,19 +1258,100 @@ function Install-SwsdLauncher([string]$Directory, [string]$Scripts, [bool]$Packa
                 if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Compiler timed out.' }
                 if ($process.ExitCode -ne 0 -or -not [IO.File]::Exists($stage)) { throw "Compiler did not produce a Windows application (exit $($process.ExitCode))." }
             } finally { $process.Dispose() }
-            if ([IO.File]::Exists($launcher)) { [IO.File]::Replace($stage, $launcher, ($stage + ".bak")); [IO.File]::Delete($stage + ".bak") }
+            $binaryHash = (Get-FileHash -LiteralPath $stage).Hash
+            if ([IO.File]::Exists($launcher)) { [IO.File]::Replace($stage, $launcher, $backup) }
             else { [IO.File]::Move($stage, $launcher) }
-            Write-SwsdAtomicText $hashFile "$hash $((Get-FileHash -LiteralPath $launcher).Hash)"
+            try { Write-SwsdAtomicText $hashFile "$hash $binaryHash" }
+            catch {
+                if ([IO.File]::Exists($backup)) { [IO.File]::Replace($backup, $launcher, $stage) }
+                else { [IO.File]::Delete($launcher) }
+                throw
+            }
+            [IO.File]::Delete($backup)
         } finally { [IO.File]::Delete($stage) }
     }
-    Write-SwsdAtomicText (Join-Path $Directory 'setup-home.txt') $script:SwsdHome
-    if ($PackageSource) { Write-SwsdAtomicText (Join-Path $Directory 'plugin-source.txt') $Scripts }
     return $launcher
+}
+
+function Get-SwsdRecordedSetupScript([string]$Directory) {
+    $record = Join-Path $Directory 'plugin-source.txt'
+    Assert-SwsdSafePath $record
+    if ([IO.File]::Exists($record)) {
+        $scripts = [IO.File]::ReadAllText($record).TrimEnd("`r", "`n")
+        Assert-SwsdSafePath $scripts
+        if ([IO.Path]::GetFileName($scripts) -eq 'scripts') {
+            return Join-Path $scripts 'Manage-Swsd.ps1'
+        }
+    }
+}
+
+function Get-SwsdRepairLayout([string]$LauncherDirectory) {
+    try {
+        $setup = Get-SwsdRecordedSetupScript $LauncherDirectory
+        if ($setup) {
+            $root = Split-Path (Split-Path $setup)
+            $client = (Join-Path $script:SwsdHome 'client') + '\'
+            $runtime = (Join-Path $script:SwsdHome 'runtime') + '\'
+            if (-not ($root + '\').StartsWith($client, [StringComparison]::OrdinalIgnoreCase) -and
+                -not ($root + '\').StartsWith($runtime, [StringComparison]::OrdinalIgnoreCase)) {
+                $layout = Get-SwsdInstallLayout $root
+                if ($layout.Package) { return $layout }
+            }
+        }
+    } catch {}
+    throw 'The SWSD repair package is missing, incomplete, or the wrong version. Open setup from the matching installed SWSD plugin, or ask IT to restore it.'
+}
+
+function Test-SwsdStartupClient([string]$Directory, [string]$Version) {
+    try {
+        foreach ($name in 'Manage-Swsd.ps1', 'Common.ps1', 'Start-Swsd.ps1', 'Initialize-SwsdPowerShell.ps1', 'launcher\SwsdSetup.cs',
+            'assets\tool-catalog.json', 'assets\CHANGELOG.md', 'runtime\package.json', 'runtime\package-lock.json', 'client-version.txt') {
+            $file = Join-Path $Directory $name
+            Assert-SwsdSafePath $file
+            if (-not [IO.File]::Exists($file)) { return $false }
+        }
+        return [IO.File]::ReadAllText((Join-Path $Directory 'client-version.txt')).TrimEnd("`r", "`n") -ceq $Version
+    } catch { return $false }
+}
+
+function Get-SwsdDesktopStatus([string]$ShortcutDirectory, [string]$LauncherDirectory) {
+    $result = @{ClientReady=$false; LauncherReady=$false}
+    $source = Join-Path $PSScriptRoot 'launcher\SwsdSetup.cs'
+    try {
+        $root = Join-Path $script:SwsdHome 'client'
+        $pointer = Join-Path $root 'active.txt'
+        Assert-SwsdSafePath $pointer
+        $active = [IO.File]::ReadAllText($pointer).TrimEnd("`r", "`n")
+        $version = $null
+        if ($active -match '^\d+\.\d+\.\d+$' -and [version]::TryParse($active, [ref]$version) -and
+            $version -ge [version]$script:SwsdClientVersion) {
+            $client = Join-Path $root $active
+            if ($active -eq $script:SwsdClientVersion) { $null = Get-SwsdInstallLayout $client }
+            $result.ClientReady = Test-SwsdStartupClient $client $active
+            if ($result.ClientReady) { $source = Join-Path $client 'launcher\SwsdSetup.cs' }
+        }
+    } catch {}
+    try {
+        if (-not $ShortcutDirectory) { $ShortcutDirectory = [Environment]::GetFolderPath('Programs') }
+        if (-not $LauncherDirectory) { $LauncherDirectory = Get-SwsdLauncherInstallDirectory }
+        $launcher = Get-SwsdVerifiedLauncher $LauncherDirectory $source
+        $path = Join-Path $ShortcutDirectory 'SWSD Setup.lnk'
+        Assert-SwsdSafePath $path
+        if ($launcher -and [IO.File]::Exists($path)) {
+            $shell = New-Object -ComObject WScript.Shell
+            $link = $shell.CreateShortcut($path)
+            $result.LauncherReady = $link.TargetPath -eq $launcher -and -not $link.Arguments -and
+                $link.WorkingDirectory -eq [Environment]::GetFolderPath('UserProfile')
+        }
+    } catch {}
+    return $result
 }
 
 function Get-SwsdInstallLayout([string]$Root) {
     Assert-SwsdSafePath $Root
-    $package = Test-Path -LiteralPath (Join-Path $Root '.codex-plugin\plugin.json') -PathType Leaf
+    $manifestPath = Join-Path $Root '.codex-plugin\plugin.json'
+    Assert-SwsdSafePath $manifestPath
+    $package = [IO.File]::Exists($manifestPath)
     $scripts = if ($package) { Join-Path $Root 'scripts' } else { $Root }
     # Reject mismatched recipes before changing any deployed files.
     try {
@@ -1216,8 +1366,6 @@ function Get-SwsdInstallLayout([string]$Root) {
     } catch { throw 'The SWSD runtime recipe does not match this setup version. Ask IT to sync the reviewed plugin package.' }
 
     if ($package) {
-        $manifestPath = Join-Path $Root '.codex-plugin\plugin.json'
-        Assert-SwsdSafePath $manifestPath
         $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
         if ($manifest.name -cne 'swsd' -or $manifest.version -cne $script:SwsdClientVersion) { throw 'The SWSD setup package version does not match. Ask IT to sync the reviewed plugin package.' }
     } else {
@@ -1241,6 +1389,9 @@ function Publish-SwsdClient([hashtable]$Layout) {
     $root = Join-Path $script:SwsdHome 'client'
     $client = Join-Path $root $script:SwsdClientVersion
     Assert-SwsdSafePath $client
+    $active = Join-Path $root 'active.txt'
+    Assert-SwsdSafePath $active
+    if ([IO.Directory]::Exists($active)) { throw 'SWSD setup could not update the active client. Ask IT to review the installation.' }
     [void][IO.Directory]::CreateDirectory($root)
     $stage = Join-Path $root ('stage-' + [guid]::NewGuid().ToString('N'))
     $previous = Join-Path $root ('previous-' + [guid]::NewGuid().ToString('N'))
@@ -1276,14 +1427,13 @@ function Publish-SwsdClient([hashtable]$Layout) {
             }
             Remove-SwsdOwnedTree $root $previous
         }
-        $active = Join-Path $root 'active.txt'
-        Assert-SwsdSafePath $active
         $activeVersion = $null
         if ([IO.File]::Exists($active)) {
-            $saved = [IO.File]::ReadAllText($active).Trim()
+            $saved = [IO.File]::ReadAllText($active).TrimEnd("`r", "`n")
             if ($saved -match '^\d+\.\d+\.\d+$') { [void][version]::TryParse($saved, [ref]$activeVersion) }
         }
-        if (-not $activeVersion -or $activeVersion -le [version]$script:SwsdClientVersion) {
+        if (-not $activeVersion -or $activeVersion -le [version]$script:SwsdClientVersion -or
+            -not (Test-SwsdStartupClient (Join-Path $root $saved) $saved)) {
             Write-SwsdAtomicText $active $script:SwsdClientVersion
         }
         return $client
@@ -1298,20 +1448,22 @@ function Install-SwsdTools {
         [switch]$Force
     )
     Invoke-SwsdDeployment {
-        $layout = Get-SwsdInstallLayout $SourceRoot
         Assert-SwsdSafePath $script:SwsdHome
-        if (-not $LauncherDirectory) {
-            try { $LauncherDirectory = Get-SwsdLauncherDirectory }
-            catch { $LauncherDirectory = Join-Path (Split-Path $script:SwsdHome) 'Programs\SWSD Setup' }
-        }
-            $setup = $layout.Files['Manage-Swsd.ps1']
-        $packageScript = if ($layout.Package) { $setup } else {
-            $record = Join-Path $LauncherDirectory 'plugin-source.txt'
-            Assert-SwsdSafePath $record
-            if ([IO.File]::Exists($record)) { Join-Path ([IO.File]::ReadAllText($record).TrimEnd("`r", "`n")) 'Manage-Swsd.ps1' }
-        }
+        if (-not $LauncherDirectory) { $LauncherDirectory = Get-SwsdLauncherInstallDirectory }
+        $clientRoot = (Join-Path $script:SwsdHome 'client') + '\'
+        Assert-SwsdSafePath $SourceRoot
+        $layout = if ($SourceRoot.StartsWith($clientRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            Get-SwsdRepairLayout $LauncherDirectory
+        } else { Get-SwsdInstallLayout $SourceRoot }
+        if (-not $layout.Package) { throw 'Open setup from the installed SWSD plugin to install or repair SWSD.' }
+        Assert-SwsdRuntimePointer
+        $packageScript = $layout.Files['Manage-Swsd.ps1']
+        $packageRecord = Join-Path $LauncherDirectory 'plugin-source.txt'
+        Assert-SwsdSafePath $packageRecord
+        $previousPackageScript = try { Get-SwsdRecordedSetupScript $LauncherDirectory } catch { $null }
+        $null = Publish-SwsdClient $layout
         $launcher = $null
-        try { $launcher = Install-SwsdLauncher $LauncherDirectory $layout.Scripts $layout.Package }
+        try { $launcher = Install-SwsdLauncher $LauncherDirectory $layout.Scripts }
         catch {
             $reason = $_.Exception.GetBaseException()
             $detail = switch -Regex ($reason.Message) {
@@ -1323,24 +1475,27 @@ function Install-SwsdTools {
                 }
             }
             $null = Write-SwsdSetupLog 'install' "launcher-deployment-failed $detail"
-            Write-Warning 'SWSD Setup could not build or save its launcher. The Start shortcut will open Windows PowerShell. See the SWSD setup log for details.'
+            $launcher = Get-SwsdVerifiedLauncher $LauncherDirectory
+            if ($launcher) {
+                Write-Warning 'SWSD Setup could not update its Start launcher. The existing launcher is still available. Ask IT to check the setup log.'
+            } else {
+                Write-Warning 'SWSD Setup could not install its Start launcher. The Start shortcut opens setup from the installed SWSD plugin. Ask IT to check the setup log.'
+            }
         }
-        $client = Publish-SwsdClient $layout
-        Set-SwsdShortcut -Directory $ShortcutDirectory -Launcher $launcher -LauncherDirectory $LauncherDirectory -SetupScript (Join-Path $client 'Manage-Swsd.ps1') -PackageScript $packageScript
+        Set-SwsdShortcut -Directory $ShortcutDirectory -Launcher $launcher -LauncherDirectory $LauncherDirectory -PackageScript $packageScript -PreviousPackageScript $previousPackageScript
+        Write-SwsdAtomicText $packageRecord $layout.Scripts
 
-        $active = Get-SwsdActiveVersion
-        if ([version]$active -gt [version]$script:SwsdPackageVersion -and (Get-SwsdInstalledVersion) -eq $active -and
-            (Test-Path -LiteralPath (Get-SwsdEntryPoint) -PathType Leaf)) { return }
+        $installed = Get-SwsdInstalledVersion
+        if ($installed -and [version]$installed -gt [version]$script:SwsdPackageVersion -and [IO.File]::Exists((Get-SwsdEntryPoint))) { return }
         $runtimeRoot = Join-Path $script:SwsdHome 'runtime'
         $runtime = Join-Path $runtimeRoot $script:SwsdPackageVersion
         Assert-SwsdSafePath $runtime
         $installedLock = Join-Path $runtime 'package-lock.json'
         Assert-SwsdSafePath $installedLock
-        $installedVersion = $null
-        try { $installedVersion = (Get-Content -LiteralPath (Join-Path $runtime 'node_modules\swsd-mcp\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version } catch {}
+        $installedVersion = Get-SwsdRuntimeVersion (Get-SwsdRuntimePaths $runtime) -RequireEntry
         $bundledLock = $layout.Files['runtime\package-lock.json']
         if (-not $Force -and $installedVersion -eq $script:SwsdPackageVersion -and
-            [IO.File]::Exists((Join-Path $runtime 'node_modules\swsd-mcp\dist\cli.js')) -and [IO.File]::Exists($installedLock) -and
+            [IO.File]::Exists($installedLock) -and
             (Get-FileHash -LiteralPath $installedLock).Hash -eq (Get-FileHash -LiteralPath $bundledLock).Hash) {
             Set-SwsdActiveVersion $script:SwsdPackageVersion
             return
@@ -1352,8 +1507,7 @@ function Install-SwsdTools {
             [void][IO.Directory]::CreateDirectory($stage)
             Copy-Item -LiteralPath $layout.Files['runtime\package.json'], $bundledLock -Destination $stage
             $null = Invoke-SwsdNpm -Arguments 'ci --ignore-scripts --strict-peer-deps --no-audit --no-fund' -WorkingDirectory $stage
-            $pkg = Get-Content -LiteralPath (Join-Path $stage 'node_modules\swsd-mcp\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($pkg.version -ne $script:SwsdPackageVersion -or -not [IO.File]::Exists((Join-Path $stage 'node_modules\swsd-mcp\dist\cli.js'))) {
+            if ((Get-SwsdRuntimeVersion (Get-SwsdRuntimePaths $stage) -RequireEntry) -ne $script:SwsdPackageVersion) {
                 throw 'The SWSD server installation is incomplete.'
             }
             if ([IO.Directory]::Exists($runtime)) { [IO.Directory]::Move($runtime, $previous) }
@@ -1382,22 +1536,21 @@ function Uninstall-SwsdSetup {
     $removeSettings = (& $ConfirmSettings) -eq 'Yes'
     $removeCredential = (& $ConfirmCredential) -eq 'Yes'
     Invoke-SwsdDeployment {
-        if (-not $LauncherDirectory) {
-            try { $LauncherDirectory = Get-SwsdLauncherDirectory }
-            catch { $LauncherDirectory = Join-Path (Split-Path $script:SwsdHome) 'Programs\SWSD Setup' }
-        }
+        if (-not $LauncherDirectory) { $LauncherDirectory = Get-SwsdLauncherInstallDirectory }
         if ([IO.Path]::GetFileName($script:SwsdHome) -ne 'swsd-mcp' -or [IO.Path]::GetFileName($LauncherDirectory) -ne 'SWSD Setup') {
             throw 'SWSD setup could not verify its installation folders.'
         }
         foreach ($directory in @($script:SwsdHome, $LauncherDirectory, $ShortcutDirectory)) { Assert-SwsdSafePath $directory }
         $launcher = Join-Path $LauncherDirectory 'SwsdSetup.exe'
-        $packageRecord = Join-Path $LauncherDirectory 'plugin-source.txt'
-        Assert-SwsdSafePath $packageRecord
-        $packageScript = if ([IO.File]::Exists($packageRecord)) { Join-Path ([IO.File]::ReadAllText($packageRecord).TrimEnd("`r", "`n")) 'Manage-Swsd.ps1' }
+        $packageScript = try { Get-SwsdRecordedSetupScript $LauncherDirectory } catch { $null }
+        $runtime = Join-Path $script:SwsdHome 'runtime'
+        $client = Join-Path $script:SwsdHome 'client'
+        $profiles = Join-Path $script:SwsdHome 'profiles'
+        Move-SwsdWorkingDirectory
         # Keep the shortcut until the data removal succeeds so a failed uninstall can be retried.
-        foreach ($name in @('client', 'runtime', 'repair-source')) { Remove-SwsdOwnedTree $script:SwsdHome (Join-Path $script:SwsdHome $name) }
+        foreach ($directory in @($runtime, $client)) { Remove-SwsdOwnedTree $script:SwsdHome $directory }
         if ($removeSettings) {
-            Remove-SwsdOwnedTree $script:SwsdHome (Join-Path $script:SwsdHome 'profiles')
+            Remove-SwsdOwnedTree $script:SwsdHome $profiles
             $settings = Join-Path $script:SwsdHome 'settings.json'
             Assert-SwsdSafePath $settings
             if ([IO.File]::Exists($settings)) { [IO.File]::Delete($settings) }
@@ -1409,7 +1562,7 @@ function Uninstall-SwsdSetup {
             if (-not [IO.File]::Exists($path)) { continue }
             try { Assert-SwsdSafePath $path } catch { continue }
             $link = $shell.CreateShortcut($path)
-            if ((Test-SwsdOwnedShortcut $link $launcher) -or
+            if ((Test-SwsdOwnedShortcut $link $launcher -LegacyName:($name -eq 'SolarWinds Service Desk Setup.lnk')) -or
                 ($name -eq 'SWSD Setup.lnk' -and $packageScript -and $link.TargetPath -eq (Get-SwsdPowerShellPath) -and
                     $link.Arguments -eq ('-NoProfile -STA -WindowStyle Hidden -File "' + $packageScript + '"'))) { [IO.File]::Delete($path) }
         }

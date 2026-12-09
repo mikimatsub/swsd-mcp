@@ -17,7 +17,7 @@ internal static class SwsdSetup
 {
     private const string Title = "SWSD Setup";
     private const string Recovery = "Open the installed SWSD plugin and choose Set up SWSD on this computer. If setup still cannot open, ask IT to repair the installation.";
-    private static readonly string[] Scripts = { "Manage-Swsd.ps1", "Common.ps1", "Start-Swsd.ps1", @"launcher\SwsdSetup.cs" };
+    private static readonly string[] Scripts = { "Manage-Swsd.ps1", "Common.ps1", "Start-Swsd.ps1", "Initialize-SwsdPowerShell.ps1", @"launcher\SwsdSetup.cs" };
     private static readonly string[] Assets = { "tool-catalog.json", "CHANGELOG.md" };
     private static readonly Regex VersionPattern = new Regex(@"^\d+\.\d+\.\d+$", RegexOptions.CultureInvariant);
 
@@ -217,7 +217,7 @@ internal static class SwsdSetup
             child.StartInfo = new ProcessStartInfo {
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                 Arguments = "-NoProfile -STA -File \"" + script + "\"",
-                WorkingDirectory = Path.GetDirectoryName(script),
+                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -234,9 +234,9 @@ internal static class SwsdSetup
             var timer = Stopwatch.StartNew();
             while (timer.Elapsed < TimeSpan.FromSeconds(40))
             {
-                if (ready.WaitOne(100)) return 0;
+                if (ready.WaitOne(100)) return CompleteLaunch(home, script, version);
                 if (!child.HasExited) continue;
-                if (ready.WaitOne(0)) return 0;
+                if (ready.WaitOne(0)) return CompleteLaunch(home, script, version);
                 string category = stderr.Wait(1000) ? stderr.Result : "early-exit";
                 return Report(home, category, StartupMessage(category), version, child.ExitCode);
             }
@@ -244,6 +244,43 @@ internal static class SwsdSetup
             catch (InvalidOperationException) { }
             return Report(home, "timeout", "SWSD Setup did not open in time. " + Recovery, version);
         }
+    }
+
+    private static int CompleteLaunch(string home, string script, string version)
+    {
+        string root = Path.Combine(home, "client");
+        string client = Path.Combine(root, version);
+        if (!String.Equals(script, Path.Combine(client, Scripts[0]), StringComparison.OrdinalIgnoreCase))
+            return 0; // A package launch cannot activate an installed generation.
+
+        try
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            using (var deployment = new Mutex(false, @"Local\Swsd.Setup.Deployment." + identity.User.Value))
+            {
+                if (!TryAcquire(deployment)) return 0;
+                try
+                {
+                    string pointer = Path.Combine(root, "active.txt");
+                    if (!IsSafePath(pointer) || !IsClient(client, version)) return 0;
+                    string current = ReadLine(pointer);
+                    if (ParseVersion(current) != null && IsClient(Path.Combine(root, current), current)) return 0;
+
+                    string temporary = Path.Combine(root, "active-" + Guid.NewGuid().ToString("N") + ".tmp");
+                    try
+                    {
+                        File.WriteAllText(temporary, version + Environment.NewLine);
+                        if (File.Exists(pointer)) File.Replace(temporary, pointer, null);
+                        else File.Move(temporary, pointer);
+                    }
+                    finally { File.Delete(temporary); }
+                }
+                finally { deployment.ReleaseMutex(); }
+            }
+        }
+        catch (IOException) { } // Setup is already open; retry pointer recovery on the next launch.
+        catch (UnauthorizedAccessException) { }
+        return 0;
     }
 
     private static async Task<string> ClassifyError(StreamReader error)

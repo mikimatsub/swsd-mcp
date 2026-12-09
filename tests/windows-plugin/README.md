@@ -5,7 +5,8 @@ installation. They require no elevation, desktop configuration changes, token
 entry, or Windows Credential Manager writes:
 
 CI builds and packs the current checkout, then runs `node
-tests/windows-plugin/check-candidate.mjs`. The runner temporarily resolves only
+tests/windows-plugin/check-candidate.mjs`. Pass `--headless` to skip the
+visible Start and DPI checks regardless of the environment. The runner temporarily resolves only
 the server archive to that local tarball with npm's reported integrity, runs
 the isolated install/repair and UI suites, and restores the runtime lockfile
 byte for byte in `finally`. This verifies an unpublished release candidate

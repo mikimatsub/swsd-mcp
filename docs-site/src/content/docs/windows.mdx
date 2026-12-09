@@ -24,7 +24,11 @@ Settings, custom profiles, and the installed tools live under `%LOCALAPPDATA%\sw
 
 The **SWSD Setup** shortcut restores an open setup window. After you install or repair from the updated plugin, the shortcut can reopen the plugin's copy of setup even if the local app folder is missing.
 
-If an older Start shortcut flashes a PowerShell window and closes, open setup from the updated SWSD plugin and choose **Install tools** or **Repair** once. The new launcher shows a recovery dialog and logs startup failures in `%LOCALAPPDATA%\swsd-mcp\logs\swsd-settings.log`. If the dialog reports an execution policy block, ask IT to review the script-signing policy and whether Windows marked the files as downloaded from the Internet.
+If an older Start shortcut flashes a PowerShell window and closes, open setup from the updated SWSD plugin and choose **Install tools** or **Repair**. You can repair the Start shortcut before saving a JSON Web Token.
+
+On stock Windows 11, Windows PowerShell's **Restricted** policy blocks all scripts, including signed scripts. Ask IT to approve and deploy the setup scripts under your organization's policy before first-time setup or recovery from a broken older shortcut. IT can sign the scripts where the approved policy requires it. The scripts must run to install the launcher. [Windows PowerShell execution policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
+
+Once installed, the launcher shows a recovery dialog when setup cannot start, including when Windows blocks its scripts. It logs redacted details in `%LOCALAPPDATA%\swsd-mcp\logs\swsd-settings.log` when it can write to that folder. If **Repair** reports a missing package, open setup from the matching installed SWSD plugin or ask IT to restore it.
 
 ## Connection and status
 
@@ -99,7 +103,7 @@ Dracula, Catppuccin Mocha, Catppuccin Macchiato, Catppuccin Frappe, Catppuccin L
 
 **Check now** looks for a newer published release. When one is available, **Update** installs it after checking the package, and keeps your current tools if the install does not finish.
 
-**What's new** opens the release notes on this PC, including changes that are not published yet.
+**What's new** opens selected release notes on this PC, including upcoming changes. [Full project changelog](https://github.com/mikimatsub/swsd-mcp/blob/main/CHANGELOG.md)
 
 ![Release notes inside SWSD for AI apps.](/windows/whats-new.png)
 

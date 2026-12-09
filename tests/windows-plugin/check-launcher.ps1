@@ -72,6 +72,19 @@ public static class SwsdDialogProbe {
         return (int)method.Invoke(null, new object[] { home, "test-error", "fixture", null, null });
     }
 
+    public static string Resolve(string home, string location, out string version) {
+        var method = typeof(SwsdSetup).GetMethod("ResolveScript", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        object[] args = { home, location, null };
+        string result = (string)method.Invoke(null, args);
+        version = (string)args[2];
+        return result;
+    }
+
+    public static int Open(string home, string script, string version) {
+        var method = typeof(SwsdSetup).GetMethod("Open", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        return (int)method.Invoke(null, new object[] { home, script, version });
+    }
+
     public static void Verify(string home) {
         var first = Task.Factory.StartNew(() => Report(home));
         try {
@@ -90,6 +103,118 @@ public static class SwsdDialogProbe {
     Add-Type -ReferencedAssemblies System.Web.Extensions -TypeDefinition ($launcherSource + [Environment]::NewLine + $dialogProbe)
     [SwsdDialogProbe]::Verify($temporary)
     Write-Output 'PASS: one modal launcher error at a time, verified with a stubbed MessageBox.'
+
+    $clientRoot = Join-Path $temporary 'client'
+    $launcherDirectory = Join-Path $temporary 'launcher'
+    [void][IO.Directory]::CreateDirectory($launcherDirectory)
+    $package = Join-Path $temporary 'plugin'
+    $packageScripts = Join-Path $package 'scripts'
+    $workingClient = Join-Path $clientRoot '3.4.6'
+    $brokenClient = Join-Path $clientRoot '99.0.0'
+    function New-LauncherFixture([string]$Scripts, [string]$Assets, [string]$Version) {
+        foreach ($name in @('Manage-Swsd.ps1', 'Common.ps1', 'Initialize-SwsdPowerShell.ps1', 'Start-Swsd.ps1', 'launcher\SwsdSetup.cs')) {
+            $file = Join-Path $Scripts $name
+            [void][IO.Directory]::CreateDirectory((Split-Path $file))
+            Set-Content -LiteralPath $file '# Launcher fixture'
+        }
+        foreach ($name in @('assets\tool-catalog.json','assets\CHANGELOG.md','runtime\package.json','runtime\package-lock.json')) {
+            $file = Join-Path $Assets $name
+            [void][IO.Directory]::CreateDirectory((Split-Path $file))
+            Set-Content -LiteralPath $file 'Launcher fixture'
+        }
+        if ($Scripts -eq $Assets) {
+            Write-SwsdAtomicText (Join-Path $Scripts 'client-version.txt') $Version
+        } else {
+            $manifest = Join-Path $Assets '.codex-plugin\plugin.json'
+            [void][IO.Directory]::CreateDirectory((Split-Path $manifest))
+            @{ name='swsd'; version=$Version } | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding UTF8
+        }
+    }
+    New-LauncherFixture $workingClient $workingClient '3.4.6'
+    New-LauncherFixture $brokenClient $brokenClient '99.0.0'
+    New-LauncherFixture $packageScripts $package '3.4.6'
+    Write-SwsdAtomicText (Join-Path $launcherDirectory 'plugin-source.txt') $packageScripts
+    $pointer = Join-Path $clientRoot 'active.txt'
+    Write-SwsdAtomicText $pointer '99.0.0'
+    [IO.File]::Delete((Join-Path $brokenClient 'Initialize-SwsdPowerShell.ps1'))
+    $version = $null
+    $workingScript = Join-Path $workingClient 'Manage-Swsd.ps1'
+    if ([SwsdDialogProbe]::Resolve($temporary, $launcherDirectory, [ref]$version) -ne $workingScript -or $version -ne '3.4.6') {
+        throw 'An active client missing only Initialize-SwsdPowerShell.ps1 blocked fallback to the healthy client.'
+    }
+    $readyScript = @'
+$ErrorActionPreference = 'Stop'
+if ([Environment]::CurrentDirectory -ne [Environment]::GetFolderPath('UserProfile')) { exit 2 }
+$ready = [Threading.EventWaitHandle]::OpenExisting($env:SWSD_SETUP_READY)
+try { [void]$ready.Set() } finally { $ready.Dispose() }
+'@
+    Set-Content -LiteralPath $workingScript $readyScript -Encoding UTF8
+    if ([SwsdDialogProbe]::Open($temporary, $workingScript, '3.4.6') -ne 0 -or [IO.File]::ReadAllText($pointer).Trim() -ne '3.4.6') {
+        throw 'A ready fallback client did not start from a safe working directory and replace the stale pointer.'
+    }
+    Set-Content -LiteralPath (Join-Path $brokenClient 'Initialize-SwsdPowerShell.ps1') '# Restored'
+    Write-SwsdAtomicText $pointer '99.0.0'
+    if ([SwsdDialogProbe]::Open($temporary, $workingScript, '3.4.6') -ne 0 -or [IO.File]::ReadAllText($pointer).Trim() -ne '99.0.0') {
+        throw 'Fallback startup overrode a newer pointer deployed since script resolution.'
+    }
+    [IO.File]::Delete((Join-Path $brokenClient 'Initialize-SwsdPowerShell.ps1'))
+    [IO.File]::Delete((Join-Path $workingClient 'Initialize-SwsdPowerShell.ps1'))
+    if ([SwsdDialogProbe]::Resolve($temporary, $launcherDirectory, [ref]$version) -ne (Join-Path $packageScripts 'Manage-Swsd.ps1')) { throw 'The recorded plugin package was not used.' }
+    [IO.File]::Delete((Join-Path $packageScripts 'Initialize-SwsdPowerShell.ps1'))
+    if ([SwsdDialogProbe]::Resolve($temporary, $launcherDirectory, [ref]$version)) { throw 'An incomplete recorded package was accepted.' }
+    Write-Output 'PASS: headless launcher chooses complete clients and packages, starts outside the client, and repairs stale pointers after readiness.'
+
+    $redirected = Join-Path $temporary 'redirected'
+    $testHome = Join-Path $temporary 'runtime-home'
+    $runtimeRoot = Join-Path $testHome 'runtime'
+    $runtime = Join-Path $runtimeRoot "$script:SwsdPackageVersion\node_modules\swsd-mcp"
+    $config = Join-Path $runtime 'dist\config'
+    [void][IO.Directory]::CreateDirectory((Split-Path $config))
+    [void][IO.Directory]::CreateDirectory($redirected)
+    Set-Content -LiteralPath (Join-Path $redirected 'profiles.js') 'console.log("redirected profile module")'
+    Set-Content -LiteralPath (Join-Path $runtime 'dist\cli.js') '// Fixture'
+    @{ version=$script:SwsdPackageVersion } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runtime 'package.json')
+    $script:SwsdHome = $testHome
+    $bundled = @(Get-SwsdRuntimeCatalog)
+    New-Item -ItemType Junction -Path $config -Target $redirected | Out-Null
+    try {
+        $actual = @(Get-SwsdRuntimeCatalog)
+        if (-not $script:SwsdCatalogEstimated -or (Get-SwsdInstalledVersion) -or (Get-SwsdEntryPoint) -or
+            ($actual.name -join ',') -cne ($bundled.name -join ',')) { throw 'Setup accepted a redirected profile module.' }
+    } finally { [IO.Directory]::Delete($config) }
+    $relocatedRuntime = Join-Path $temporary 'redirected-runtime'
+    [IO.Directory]::Move($runtimeRoot, $relocatedRuntime)
+    Set-Content -LiteralPath (Join-Path $relocatedRuntime 'active.txt') $script:SwsdPackageVersion
+    New-Item -ItemType Junction -Path $runtimeRoot -Target $relocatedRuntime | Out-Null
+    try {
+        if ((Get-SwsdActiveVersion) -or (Get-SwsdEntryPoint) -or (Get-SwsdInstalledVersion)) { throw 'Setup accepted a redirected runtime pointer.' }
+    } finally { [IO.Directory]::Delete($runtimeRoot) }
+    $script:SwsdHome = $temporary
+    Write-Output 'PASS: redirected runtime pointer and profile module leave the bundled catalog and require repair.'
+
+    # Run the early startup logger in a fresh runspace with no Common functions,
+    # then load Common and check that its component guard still rejects the log.
+    $manage = Join-Path (Split-Path $commonPath) 'Manage-Swsd.ps1'
+    $ast = [Management.Automation.Language.Parser]::ParseFile($manage, [ref]$null, [ref]$null)
+    $logger = $ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-SwsdStartupLog'}, $true)
+    $worker = [PowerShell]::Create()
+    $logs = Join-Path $testHome 'logs'
+    New-Item -ItemType Junction -Path $logs -Target $redirected | Out-Null
+    try {
+        [void]$worker.AddScript([scriptblock]::Create($logger.Extent.Text)).AddScript({
+            param($HomePath, $CommonPath)
+            $script:SwsdStartupLogHome = $HomePath
+            if (Get-SwsdStartupLog 'startup-error') { throw 'Early logging must skip an unverified destination.' }
+            . $CommonPath
+            $script:SwsdHome = $HomePath
+            if (Get-SwsdStartupLog 'startup-error') { throw 'Guarded logging must skip a redirected destination.' }
+        }).AddArgument($testHome).AddArgument($commonPath)
+        $null = $worker.Invoke()
+        if ($worker.HadErrors -or [IO.File]::Exists((Join-Path $redirected 'swsd-settings.log'))) {
+            throw "Startup wrote to a redirected log or failed: $($worker.Streams.Error)"
+        }
+    } finally { $worker.Dispose(); [IO.Directory]::Delete($logs) }
+    Write-Output 'PASS: early and initialized startup logging skip redirected destinations.'
 
     $common=(Resolve-Path (Join-Path $PSScriptRoot '../../plugins/swsd/scripts/Common.ps1')).Path.Replace("'","''")
     @"

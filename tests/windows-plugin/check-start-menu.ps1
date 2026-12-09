@@ -182,6 +182,9 @@ namespace SwsdDesktop {
     $firstLine = $source.IndexOf([char]10) + 1
     $observe = "[IO.File]::WriteAllText('" + $observedSource.Replace("'", "''") + "', " + '$PSScriptRoot)' + [Environment]::NewLine
     $fixtureManage = $source.Insert($firstLine, $observe)
+    $fixtureManage = $fixtureManage.Replace('if (-not ($isolatedUi -or $CheckOnly)) { Move-SwsdWorkingDirectory }',
+        ('$script:SwsdShortcutDirectory = ''{0}''; $script:SwsdLauncherDirectory = ''{1}''; Move-SwsdWorkingDirectory' -f
+            $shortcuts.Replace("'", "''"), $launcherDirectory.Replace("'", "''")))
     [IO.File]::WriteAllText($manage, $fixtureManage, [Text.UTF8Encoding]::new($true))
     . $common
     function Invoke-SwsdNpm { throw 'Fixture stopped before tool installation.' }
@@ -193,7 +196,7 @@ namespace SwsdDesktop {
     $shell = New-Object -ComObject WScript.Shell
     $saved = $shell.CreateShortcut($shortcut)
     if ($saved.TargetPath -ne (Join-Path $launcherDirectory 'SwsdSetup.exe') -or
-        $saved.WorkingDirectory -ne $launcherDirectory -or $saved.Arguments) { throw 'Installer did not save the compiled Start shortcut.' }
+        $saved.WorkingDirectory -ne [Environment]::GetFolderPath('UserProfile') -or $saved.Arguments) { throw 'Installer did not save the compiled Start shortcut.' }
     $first = Open-SwsdShortcut
     $window = Wait-SwsdSetupWindow
     if (-not $first.WaitForExit(10000) -or $first.ExitCode) { throw 'Launcher did not receive the ready event.' }
@@ -260,11 +263,9 @@ namespace SwsdDesktop {
     try { Install-SwsdTools -SourceRoot $package -LauncherDirectory $launcherDirectory -ShortcutDirectory $shortcuts }
     catch { if ($_.Exception.Message -ne 'Fixture stopped before tool installation.') { throw } }
     $fallback = $shell.CreateShortcut($shortcut)
-    $clientScript = Join-Path $client 'Manage-Swsd.ps1'
-    if ($fallback.TargetPath -ne (Get-SwsdPowerShellPath) -or
-        $fallback.Arguments -ne ('-NoProfile -STA -WindowStyle Hidden -File "' + $clientScript + '"') -or
+    if ($fallback.TargetPath -ne (Join-Path $launcherDirectory 'SwsdSetup.exe') -or $fallback.Arguments -or
         (Get-Content -LiteralPath $log -Tail 1) -notmatch 'launcher-deployment-failed compiler-exit=') {
-        throw 'Compiler failure did not log the reason and preserve the interactive PowerShell shortcut.'
+        throw 'Compiler failure did not log the reason and preserve the verified launcher shortcut.'
     }
     Write-Output 'PASS: shell-opened Start shortcut, restored one WPF window, recovered by numeric client and plugin source without Node, dismissed redacted errors, and verified compiler fallback.'
 } finally {

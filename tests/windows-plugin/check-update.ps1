@@ -222,6 +222,23 @@ exit /b 1
     }
     if (-not (Test-Path -LiteralPath (Join-Path $shortcuts 'SWSD Setup.lnk'))) { throw 'Skipped install did not refresh its shortcut.' }
     if ((Get-Content -LiteralPath $settingsPath -Raw) -cne $settingsBefore) { throw 'Skipped install modified settings.' }
+    $unsafeVersion = '99.99.0'
+    $runtimeRoot = Join-Path $script:SwsdHome 'runtime'
+    $redirectedVersion = Join-Path $runtimeRoot $unsafeVersion
+    $outsideRuntime = Join-Path $temporary 'outside-runtime'
+    $outsideModule = Join-Path $outsideRuntime 'node_modules\swsd-mcp'
+    [void][IO.Directory]::CreateDirectory((Join-Path $outsideModule 'dist'))
+    @{ version=$unsafeVersion } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outsideModule 'package.json')
+    Set-Content -LiteralPath (Join-Path $outsideModule 'dist\cli.js') '// Redirected installation'
+    New-Item -ItemType Junction -Path $redirectedVersion -Target $outsideRuntime | Out-Null
+    try {
+        Write-SwsdAtomicText (Join-Path $runtimeRoot 'active.txt') $unsafeVersion
+        Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory
+        if ((Get-SwsdActiveVersion) -ne $script:SwsdPackageVersion -or (Test-Path -LiteralPath $installLog) -or
+            -not [IO.File]::Exists((Join-Path $outsideModule 'dist\cli.js'))) {
+            throw 'Install retained a redirected newer runtime or modified its target instead of reactivating the safe bundled installation.'
+        }
+    } finally { [IO.Directory]::Delete($redirectedVersion) }
     Assert-Fails { Install-SwsdTools -SourceRoot $root -ShortcutDirectory $shortcuts -LauncherDirectory $launcherDirectory -Force } 'Tool installation failed'
     if (-not (Test-Path -LiteralPath $installLog)) { throw 'Forced repair did not invoke mocked npm.' }
     Remove-Item -LiteralPath $installLog, $entryPoint -Force
