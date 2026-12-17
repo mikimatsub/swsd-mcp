@@ -50,7 +50,7 @@ The Windows screenshots show companion 3.3.0, with 145 available tools and 51 in
 
 <img src="./docs-site/public/windows/tools.png" alt="Tool guide for the Agent profile, with an example prompt." width="1000">
 
-The source tool reference and the Windows plugin's published 3.7.0 runtime expose 149 tools.
+The source tool reference and the Windows plugin's published 3.7.1 runtime expose 149 tools.
 
 *See which tools a profile includes, and copy an example prompt.*
 

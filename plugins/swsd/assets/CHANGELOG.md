@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Update the Windows plugin and companion to 3.4.7 with the published
+  swsd-mcp 3.7.1 runtime. The Operations profile still includes 149 tools.
+
 ## [3.7.1] - 2026-12-17
 
 ### Changed
