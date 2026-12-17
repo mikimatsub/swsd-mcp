@@ -22,6 +22,9 @@
   "overrides": {
     "esbuild": "0.28.2",
     "http-cache-semantics": "$http-cache-semantics",
-    "postcss-selector-parser": "7.2.1"
+    "postcss-selector-parser": "7.2.1",
+    "svgo": {
+      "css-what": "8.1.0"
+    }
   }
 }
