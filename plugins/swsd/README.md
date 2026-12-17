@@ -1,6 +1,6 @@
 # SolarWinds Service Desk for Windows
 
-The plugin and companion source candidate **3.4.6** bundles the published **swsd-mcp 3.7.0** runtime. The runtime exposes 149 tools, including incident attachment reads, requester-aware incident queries, ticket workflow tools, and guarded attachment deletion. Ten MCP Apps widgets provide incident, knowledge, comments, audit, catalog, custom-field, SLA, statistics, and change-calendar views in compatible hosts.
+The plugin and companion source candidate **3.4.7** bundles the published **swsd-mcp 3.7.1** runtime. The runtime exposes 149 tools, including incident attachment reads, requester-aware incident queries, ticket workflow tools, and guarded attachment deletion. Ten MCP Apps widgets provide incident, knowledge, comments, audit, catalog, custom-field, SLA, statistics, and change-calendar views in compatible hosts.
 
 ## First use or upgrade
 

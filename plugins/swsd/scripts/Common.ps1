@@ -121,8 +121,8 @@ function Get-SwsdThemePalette([string]$Id) {
     return $p
 }
 
-$script:SwsdPackageVersion = '3.7.0'
-$script:SwsdClientVersion = '3.4.6'
+$script:SwsdPackageVersion = '3.7.1'
+$script:SwsdClientVersion = '3.4.7'
 $script:SwsdCredentialTarget = 'swsd-mcp/api-token'
 $script:SwsdHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'swsd-mcp'
 $script:SwsdManifestPath = $null
