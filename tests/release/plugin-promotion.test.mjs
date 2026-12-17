@@ -52,6 +52,7 @@ function fixture() {
 }
 
 function harness({ samePlugin = false, marketplaceChanged = false, diverged = false, advanced = false,
+  pluginDiff = 'plugins/swsd/scripts/Common.ps1', notesMatch = true,
   mainRace = false, deploymentRace = false, unconfirmedWrite = false, apiFailure = false,
   npmFailure = false, deployedVersion = '3.4.0', releaseNotAncestor = false,
   workflowResponses = {}, jobResponses = {}, readError } = {}) {
@@ -89,6 +90,10 @@ function harness({ samePlugin = false, marketplaceChanged = false, diverged = fa
     throw new Error('Unexpected API path: ' + path);
   };
   const git = (...args) => {
+    if (args[0] === 'diff') {
+      assert.deepEqual(args, ['diff', '--name-only', previous, sha, '--', 'plugins/swsd']);
+      return pluginDiff;
+    }
     if (args[0] === 'show') return JSON.stringify({ version: deployedVersion });
     if (args[0] === 'merge-base') return diverged ? release
       : releaseNotAncestor && args[1] === release ? previous : args[1];
@@ -105,6 +110,10 @@ function harness({ samePlugin = false, marketplaceChanged = false, diverged = fa
     'plugins/swsd/runtime/package.json': f.recipe, 'plugins/swsd/runtime/package-lock.json': f.lock,
   };
   const read = path => {
+    if (path === 'CHANGELOG.md' || path === 'plugins/swsd/assets/CHANGELOG.md') {
+      return readFileSync(new URL('../../' + path, import.meta.url), 'utf8') +
+        (!notesMatch && path === 'CHANGELOG.md' ? 'changed' : '');
+    }
     if (readError && path === 'package.json') throw readError;
     if (path === 'plugins/swsd/scripts/Common.ps1') return f.common;
     if (path === 'plugins/swsd/.mcp.json') return f.mcp;
@@ -163,6 +172,25 @@ for (const [option, error] of [
   });
 }
 
+const notesOnly = { deployedVersion: '3.4.1', pluginDiff: 'plugins/swsd/assets/CHANGELOG.md' };
+for (const apply of [false, true]) {
+  test('a mirrored server changelog waits for a plugin release without writing, apply=' + apply, async () => {
+    const h = harness(notesOnly);
+    assert.equal((await promote({ ...h.input, apply })).status, 'waiting');
+    assert.equal(h.writes.length, 0);
+  });
+}
+for (const [change, options] of [
+  ['different notes', { notesMatch: false }],
+  ['marketplace change', { marketplaceChanged: true }],
+  ['another plugin file', { pluginDiff: notesOnly.pluginDiff + '\nplugins/swsd/scripts/Common.ps1' }],
+]) {
+  test('changelog with ' + change + ' still requires a client bump', async () => {
+    const h = harness({ ...notesOnly, ...options });
+    await assert.rejects(promote({ ...h.input, apply: true }), /higher client version/);
+    assert.equal(h.writes.length, 0);
+  });
+}
 for (const deployedVersion of ['3.4.1', '3.5.0']) {
   test('changed plugin rejects deployed client version ' + deployedVersion + ' without writing', async () => {
     const h = harness({ deployedVersion });

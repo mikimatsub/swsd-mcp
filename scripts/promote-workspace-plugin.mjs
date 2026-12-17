@@ -116,6 +116,13 @@ export async function promote({ api, git, read, npmRegistry, apply = false }) {
     const previous = JSON.parse(git('show', deployed.object.sha + ':plugins/swsd/.codex-plugin/plugin.json'));
     requireThat(versionPattern.test(previous.version) && versionPattern.test(plugin.version),
       'Both deployed and candidate client versions must be stable semantic versions.');
+    // Server releases mirror the changelog before npm has a runtime to pin.
+    const notes = 'plugins/swsd/assets/CHANGELOG.md';
+    if (previous.version === plugin.version && marketplace(deployed.object.sha) === marketplaceBlob &&
+        git('diff', '--name-only', deployed.object.sha, sha, '--', 'plugins/swsd') === notes &&
+        read(notes) === read('CHANGELOG.md')) {
+      return { status: 'waiting', reason: 'Only the server changelog changed. Awaiting a plugin release.' };
+    }
     const oldParts = previous.version.split('.').map(BigInt);
     const newParts = plugin.version.split('.').map(BigInt);
     const firstDifference = newParts.findIndex((part, i) => part !== oldParts[i]);
