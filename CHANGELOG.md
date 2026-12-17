@@ -7,10 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.1] - 2026-12-17
+
 ### Changed
 
 - Refresh the Windows plugin and companion source to the published 3.7.0
   runtime, which adds guarded attachment deletion for 149 tools in Operations.
+- Refresh the Node Alpine image and the locked versions of Helmet,
+  express-rate-limit and the Node type definitions (#280–#283).
+- Remove the age and acceptance gates from automatic workspace promotion
+  while retaining release integrity and CI checks (#279).
+
+### Fixed
+
+- Keep the workspace plugin on its current release when only its copy of
+  the server changelog changes. The runtime update follows npm publication.
+
+### Security
+
+- Update the docs site's CSS selector parser under SVGO to address three
+  advisories affecting selector parsing and serialization (#280).
 
 ## [3.7.0] - 2026-12-09
 
@@ -1444,7 +1460,8 @@ Detailed history available via `git log`.
 * **2026-05-03**: `0.1.0`: initial dual-transport foundation +
   incident reads (4 tools)
 
-[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.7.0...HEAD
+[Unreleased]: https://github.com/mikimatsub/swsd-mcp/compare/v3.7.1...HEAD
+[3.7.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.7.0...v3.7.1
 [3.7.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.1...v3.6.0
 [3.5.1]: https://github.com/mikimatsub/swsd-mcp/compare/v3.5.0...v3.5.1

@@ -177,6 +177,9 @@ protection can reject promotion and is never bypassed. The promotion workflow
 runs only trusted main commits, never pull-request artifacts or code.
 
 Commits that leave the plugin tree and marketplace unchanged do nothing.
+When the only plugin change is the identical copy of the root changelog
+and the marketplace is unchanged, promotion waits for the plugin release.
+The deployment branch stays on its previous commit.
 After promotion, OpenAI still performs its daily marketplace sync (or an
 administrator can use Sync now). Verify the downloaded version, restart the
 desktop app, and check health as described in the admin guide. The workflow
